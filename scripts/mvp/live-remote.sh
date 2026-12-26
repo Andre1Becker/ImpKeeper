@@ -22,7 +22,7 @@
 #
 # After the client enrolls, re-authenticates, submits the task and streams the
 # events up to the durable approval wait, it decides the one-time read
-# approval and resumes the task. That durable approval/resume checkpoint is
+# approval; the task then resumes by itself. That durable approval checkpoint is
 # what this script waits for: it stops the first service through its stop
 # file, starts a second service on the same database and run-local stores
 # (still no injection or extra seed), waits until the task completed and
@@ -60,7 +60,7 @@
 #   product_api_ready and stopped through the stop file with exit zero;
 # - the task completed with the cited answer in exactly one service run (one
 #   waiting tick, one completed tick, one effect_confirmed);
-# - the audit log records the submission, the approval decision, the resume,
+# - the audit log records the submission, the approval decision, no resume,
 #   two enrollments (second device re-enrollment after the restart) and the
 #   session revocation;
 # - the stored events are contiguous from sequence 1 with one effect_confirmed
@@ -307,7 +307,7 @@ start_serve() {
     --api-owner-reauth-file "$DIR/owner.reauth" \
     --api-tls-cert "$DIR/tls/lan-cert.pem" \
     --api-tls-key "$DIR/tls/lan-key.pem" \
-    --api-write >"$DIR/serve-$label.out" 2>"$DIR/serve-$label.err" &
+    --api-write --ask-read >"$DIR/serve-$label.out" 2>"$DIR/serve-$label.err" &
   SERVE_PID=$!
 }
 
@@ -397,7 +397,7 @@ for line in lines:
 PY
 }
 
-# --- Run 1: TLS service, waiting for the client's approval/resume checkpoint ---
+# --- Run 1: TLS service, waiting for the client's approval checkpoint ---
 start_serve 1
 PID1=$SERVE_PID
 ADDRESS1=$(wait_ready "first" "$PID1" "$DIR/serve-1.out")
@@ -440,7 +440,7 @@ owner instructions (no secret value is printed by this script; only file paths):
     then on the second device:
     SERVER=https://$API_ADDR CACERT=~/.config/impkeeper/lan-cert.pem TOKEN_FILE=~/.config/impkeeper/enroll.token REAUTH_FILE=~/.config/impkeeper/owner.reauth bash live-remote-client.sh
   browser (owner manual step): open https://$API_ADDR in a browser that trusts $DIR/tls/lan-cert.pem
-  restart: this script stops the first service after the approval/resume checkpoint and starts a second service on the same database
+  restart: this script stops the first service after the approval checkpoint and starts a second service on the same database
 EOF
 
 python3 - "$DIR/api-audit.db" "$PID1" "$WAIT_TIMEOUT" "$DIR/serve-1.out" "$DIR/service.stop" <<'PY'
@@ -490,7 +490,7 @@ def quota_wait_tick():
 
 
 def counts(path):
-    counts = {"approval_approve": 0, "resume": 0}
+    counts = {"approval_approve": 0}
     try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
     except sqlite3.Error:
@@ -520,13 +520,13 @@ while time.time() < deadline:
             + json.dumps(wait_tick, sort_keys=True)
         )
     seen = counts(audit_db)
-    if seen["approval_approve"] == 1 and seen["resume"] == 1:
+    if seen["approval_approve"] == 1:
         sys.exit(0)
     if not alive(pid):
-        sys.exit("FAIL first service exited before the approval/resume checkpoint")
+        sys.exit("FAIL first service exited before the approval checkpoint")
     time.sleep(0.05)
 sys.exit(
-    f"FAIL timed out after {timeout}s waiting for the approval/resume checkpoint "
+    f"FAIL timed out after {timeout}s waiting for the approval checkpoint "
     f"(audit rows: {seen})"
 )
 PY
@@ -908,7 +908,7 @@ try:
 except (OSError, ValueError, sqlite3.Error):
     checks["task completed with the cited answer in exactly one service run"] = False
 
-# 7. Audit log: submit, approval decision, resume, re-enrollment and revocation.
+# 7. Audit log: submit, approval decision, no resume, re-enrollment and revocation.
 try:
     audit_db = run_dir / "api-audit.db"
 
@@ -931,17 +931,17 @@ try:
     resume = audit_count("remote_session", "allowed", '%"action":"resume"%')
     revoked = audit_count("session_revoked", "allowed", '%"target_session"%')
     checks[
-        "audit log records submission, approval decision, resume, re-enrollment after the restart and revocation"
+        "audit log records submission, approval decision, no resume, re-enrollment after the restart and revocation"
     ] = (
         enrollments == 2
         and submit == 1
         and approve == 1
-        and resume == 1
+        and resume == 0
         and revoked == 1
     )
 except (OSError, ValueError, sqlite3.Error):
     checks[
-        "audit log records submission, approval decision, resume, re-enrollment after the restart and revocation"
+        "audit log records submission, approval decision, no resume, re-enrollment after the restart and revocation"
     ] = False
 
 # 8. Stored events contiguous with one effect_confirmed and a completed event.

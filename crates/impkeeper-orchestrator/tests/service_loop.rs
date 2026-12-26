@@ -18,9 +18,9 @@ use impkeeper_orchestrator::{CheckpointDraft, Orchestrator, TaskRevalidation};
 use impkeeper_providers::fixture_server::{FixtureResponse, FixtureServer};
 use impkeeper_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use impkeeper_security::approvals::{
-    ApprovalOutcome, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
+    Approval, ApprovalOutcome, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
 };
-use impkeeper_storage::{JournalState, ReplayOutcome, Task, WaitRequest};
+use impkeeper_storage::{EmergencyTaskRef, JournalState, ReplayOutcome, Task, WaitRequest};
 use serde_json::{Value, json};
 
 const PROJECT: &str = "project-a";
@@ -194,6 +194,14 @@ fn assert_exact_keys(value: &Value, expected: &[&str]) {
 }
 
 struct SwitchClock(AtomicI64);
+
+struct SharedClock(Arc<SwitchClock>);
+
+impl Clock for SharedClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
 
 impl SwitchClock {
     fn set(&self, now: i64) {
@@ -2584,4 +2592,203 @@ fn shared_approval_store_reuses_the_scope_record_and_consumes_one_decision() {
         0
     );
     assert_eq!(server.request_count(), 8);
+}
+
+/// Runs one opt-out tick so the seed task waits for its read approval in the
+/// shared durable store; returns the store and the pending record.
+fn waiting_for_read_approval(
+    orch: &mut Orchestrator,
+    db_path: &Path,
+    root: &Path,
+    request: &ServeRequest<'_>,
+    switch: &Arc<SwitchClock>,
+) -> Approval {
+    let store = request.approvals.expect("shared approvals");
+    store
+        .attach_durable(db_path, Redactor::empty())
+        .expect("durable approvals");
+    let clock: Arc<dyn Clock> = switch.clone();
+    let first = serve_tick(
+        orch,
+        request,
+        file_job(root, None),
+        clock,
+        &Redactor::empty(),
+        1,
+    )
+    .expect("waiting tick");
+    assert_eq!(first.runner.expect("runner").outcome, "waiting");
+    let mut pending = store.try_list_pending().expect("pending");
+    assert_eq!(pending.len(), 1);
+    pending.remove(0)
+}
+
+fn owner_approves(store: &ApprovalStore, approval: &Approval) {
+    store
+        .approve(&approval.id, &approval.scope, "owner", None)
+        .expect("approve");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Decision {
+    Approve,
+    Pending,
+    Deny,
+    Expired,
+    OtherScope,
+    ApproveThenStop,
+    ApproveThenStopReleasedAndSelected,
+    ApproveThenPause,
+    ApproveThenCancel,
+    /// Another producer's approval wait: its checkpoint is not the runner's.
+    ApproveForeignWait,
+    ApproveThenBreakStore,
+}
+
+/// Returns the second tick and the task afterwards.
+fn tick_after_decision(decision: Decision) -> (ServeTick, Task, usize) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let store = ApprovalStore::new(Box::new(SharedClock(switch.clone())));
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(
+        &root,
+        &base_url,
+        false,
+        Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+    );
+    request.approvals = Some(&store);
+    let approval = waiting_for_read_approval(&mut orch, &db_path, &root, &request, &switch);
+    switch.set(1_001);
+    let version = |orch: &Orchestrator| orch.database().get_task(PROJECT, TASK).unwrap().version;
+    match decision {
+        Decision::Approve => owner_approves(&store, &approval),
+        Decision::Pending => {}
+        Decision::Deny => store.deny(&approval.id).expect("deny"),
+        Decision::Expired => {
+            let id = store
+                .submit(approval.scope.clone(), Some(1_010), true)
+                .expect("expiring request");
+            store
+                .approve(&id, &approval.scope, "owner", None)
+                .expect("approve");
+            switch.set(1_010);
+        }
+        Decision::OtherScope => {
+            let mut scope = approval.scope.clone();
+            scope.target.push_str("-other");
+            let id = store.submit(scope.clone(), None, true).expect("other");
+            store.approve(&id, &scope, "owner", None).expect("approve");
+        }
+        Decision::ApproveThenStop => {
+            owner_approves(&store, &approval);
+            orch.database_mut()
+                .activate_emergency_stop("owner", clock.as_ref())
+                .expect("stop");
+        }
+        Decision::ApproveThenStopReleasedAndSelected => {
+            owner_approves(&store, &approval);
+            let state = orch
+                .database_mut()
+                .activate_emergency_stop("owner", clock.as_ref())
+                .expect("stop");
+            switch.set(1_002);
+            orch.database_mut()
+                .release_emergency_stop(
+                    "owner",
+                    state.state.version,
+                    &[EmergencyTaskRef {
+                        project_id: PROJECT.into(),
+                        task_id: TASK.into(),
+                    }],
+                    clock.as_ref(),
+                )
+                .expect("release");
+        }
+        Decision::ApproveThenPause => {
+            owner_approves(&store, &approval);
+            let current = version(&orch);
+            orch.database_mut()
+                .pause_task(PROJECT, TASK, current, clock.as_ref(), &redactor)
+                .expect("pause");
+        }
+        Decision::ApproveThenCancel => {
+            owner_approves(&store, &approval);
+            let current = version(&orch);
+            orch.cancel(PROJECT, TASK, current, clock.as_ref(), &redactor)
+                .expect("cancel");
+        }
+        Decision::ApproveForeignWait => {
+            owner_approves(&store, &approval);
+            save_goal_checkpoint(&mut orch, TASK, "other work", clock.as_ref(), &redactor);
+            let draft = CheckpointDraft::minimal(2, GOAL, "wait for the workflow approval");
+            orch.checkpoint(PROJECT, TASK, &draft, clock.as_ref(), &redactor)
+                .expect("foreign checkpoint");
+        }
+        Decision::ApproveThenBreakStore => {
+            owner_approves(&store, &approval);
+            rusqlite::Connection::open(&db_path)
+                .expect("open")
+                .execute_batch("DROP TABLE approvals;")
+                .expect("break approval store");
+        }
+    }
+    let second = serve_tick(
+        &mut orch,
+        &request,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        2,
+    )
+    .expect("second tick");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    (second, task, server.request_count())
+}
+
+#[test]
+fn granted_read_approval_resumes_the_waiting_task_without_a_manual_resume() {
+    let (tick, task, requests) = tick_after_decision(Decision::Approve);
+    assert_eq!(tick.kind, "ran");
+    assert_eq!(tick.reason.as_deref(), Some("approval_granted"));
+    assert_eq!(tick.runner.expect("runner").outcome, "completed");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(requests, 3);
+}
+
+#[test]
+fn anything_but_a_live_grant_of_the_exact_scope_leaves_the_task_alone() {
+    for (decision, status) in [
+        (Decision::Pending, TaskStatus::Waiting),
+        (Decision::Deny, TaskStatus::Waiting),
+        (Decision::Expired, TaskStatus::Waiting),
+        (Decision::OtherScope, TaskStatus::Waiting),
+        (Decision::ApproveThenStop, TaskStatus::Waiting),
+        (
+            Decision::ApproveThenStopReleasedAndSelected,
+            TaskStatus::Waiting,
+        ),
+        (Decision::ApproveThenPause, TaskStatus::Paused),
+        (Decision::ApproveThenCancel, TaskStatus::Cancelled),
+        (Decision::ApproveForeignWait, TaskStatus::Waiting),
+        (Decision::ApproveThenBreakStore, TaskStatus::Waiting),
+    ] {
+        let (tick, task, requests) = tick_after_decision(decision);
+        assert!(!matches!(tick.kind, "ran" | "error"), "{decision:?}");
+        assert_eq!(task.status, status, "{decision:?}");
+        assert_eq!(requests, 1, "{decision:?}");
+    }
 }

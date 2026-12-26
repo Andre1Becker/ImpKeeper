@@ -4,12 +4,18 @@ import { waitReasonLabel } from '../events';
 import { formatLiveTimestamp, type LiveTaskList, type LiveTaskSummary } from '../live';
 import { StatusPill } from './StatusPill';
 
+/** The service resumes an approval wait itself once the approval is granted. */
+function resumeLabel(task: LiveTaskSummary): string {
+  if (task.status === 'waiting' && task.wait_reason === 'approval') return 'Resumes when approved';
+  return task.resume_policy === 'auto' ? 'Auto resume' : 'Manual resume';
+}
+
 function taskMeta(task: LiveTaskSummary): string[] {
   const parts = [
     `Step ${task.step}`,
     `Version ${task.version}`,
     `Attempt ${task.attempt}`,
-    task.resume_policy === 'auto' ? 'Auto resume' : 'Manual resume',
+    resumeLabel(task),
     `Updated ${formatLiveTimestamp(task.updated_at)}`,
   ];
   if (task.wait_reason !== null) {

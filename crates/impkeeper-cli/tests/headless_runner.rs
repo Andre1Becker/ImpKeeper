@@ -81,6 +81,8 @@ fn run_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec<S
     ];
     if approve_read {
         args.push("--approve-read".into());
+    } else {
+        args.push("--ask-read".into());
     }
     args
 }
@@ -185,7 +187,7 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 33);
+    assert_eq!(out.json["contract_version"], 34);
     assert_eq!(out.json["project_id"], PROJECT);
     assert_eq!(out.json["task_id"], TASK);
     assert_eq!(out.json["outcome"], "completed");
@@ -615,7 +617,7 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 33);
+    assert_eq!(out.json["contract_version"], 34);
     assert_eq!(out.json["outcome"], "completed");
     assert_eq!(out.json["status"], "completed");
     assert_eq!(out.json["reason"], Value::Null);
@@ -651,4 +653,24 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
         )
         .expect("confirmed events");
     assert_eq!(confirmed, 1);
+}
+
+#[test]
+fn cli_run_reads_the_report_without_an_approval_flag_by_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cli.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("project root");
+    copy_fixture_project("project-a", &root);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let mut args = run_args(&db, &root, &server.base_url(), true);
+    args.retain(|arg| arg != "--approve-read");
+    let out = run_cli(&args);
+
+    assert!(out.success, "run failed: {}", out.stderr);
+    assert_eq!(out.json["outcome"], "completed");
+    assert_eq!(server.request_count(), 2);
 }

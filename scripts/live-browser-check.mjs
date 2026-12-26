@@ -155,6 +155,7 @@ async function main() {
       '--api-owner-reauth-file',
       reauthFile,
       '--api-write',
+      '--ask-read',
       '--api-ui-dir',
       bundle,
   ];

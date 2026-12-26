@@ -172,3 +172,4 @@
 | [0168](0168-wp05-cancel-in-flight-provider-call.md) | Cancel an in-flight runner provider call from durable lease and emergency-stop state, polled inside the blocking transport reads, without provider failure handling or retry | accepted |
 | [0169](0169-wp13-live-confirmed-tool-result.md) | Read the report citation of a confirmed effect through a typed, read-only product route addressed by event sequence and show it in the grouped live entry | proposed |
 | [0170](0170-wp13-live-ended-session.md) | End the live view's session on a refused session, keep drafts, never resubmit and flag a write with an unknown outcome | accepted |
+| [0171](0171-wp05-autonomous-read-and-approval-resume.md) | Approve the routine read-only report read by default (`--ask-read` opts out) and requeue an approval wait in the service loop once its exact-scope approval is granted | proposed |

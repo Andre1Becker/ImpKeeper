@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 33` |
+| Contract | `RUNNER_CONTRACT_VERSION = 34` |
 | SQLite schema | 37 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
 | Latest change | Version 33, 2026-12-26, [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md): cancel an in-flight provider call on a task control or emergency stop |
@@ -95,7 +95,7 @@ The runner and service use explicit OpenAI-compatible routes configured by the h
 3. **Claim:** `claim_next` claims the project FIFO head with the owner and lease epoch; the attempt is not changed by a reclaim. When no eligible task exists the outcome is `no_eligible_task`. When the claimed head differs from the requested task, the claimed head is blocked with reason `queue_head_mismatch` (releasing its lease) and the invocation returns outcome `failed` with reason `queue_head_mismatch` before any provider or tool call; the requested task is untouched. No claim follows a refused resume (`resume_*` error, `lease_active`); the `dispatched`-unconfirmed path claims before returning `reconciliation_required` and performs no provider turn, tool dispatch or checkpoint. The `queue_head_mismatch` path claims the wrong head and blocks it as described above.
 4. **Phase A — durable verified report read (Fresh only):**
    - Save the initial goal checkpoint (`step = 1`, goal, next step `read the bound test report and verify the citation`).
-   - Bind one one-time `ApprovalScope` for `read_test_report`: `project_id`, `task_id`, tool and operation `read_test_report`, target `{project}:{report}`, parameters `{"project": project, "project_root": canonical_project_root, "report": report}`, empty credential scope, `R0Observe`. It is submitted pending; only an owner-approved invocation (`approve_read = true`) approves it with `reject_model_authority("owner")` and an owner `ReauthProof` from session `headless-owner-session`.
+   - Bind one one-time `ApprovalScope` for `read_test_report`: `project_id`, `task_id`, tool and operation `read_test_report`, target `{project}:{report}`, parameters `{"project": project, "project_root": canonical_project_root, "report": report}`, empty credential scope, `R0Observe`. It is submitted pending; only an invocation with `approve_read = true` (the CLI default; `--ask-read` sets it to false) approves it with `reject_model_authority("owner")` and an owner `ReauthProof` from session `headless-owner-session`.
    - Run one provider turn through the `openai_compatible` adapter with the loopback-only `FixtureHttpTransport`, the synthetic fixture credential source (`loopback-fixture-key` / `loopback-fixture-only`), the fixed loopback consent gate and streaming-plus-tools capabilities.
      - Each provider turn is one provider call; a provider error event or client error maps to a fixed label (`credential`, `credential_unavailable`, `consent_required`, `experimental_opt_in_required`, `provider_policy_denied`, `pinned_model_mismatch`, `unsupported_feature`, `invalid_request`, `transport_denied`, `adapter_error`, `credential_denied`) and is never retried or routed elsewhere.
    - The WP04 loop evaluates WP02 policy and the approval binding, then the cancellation check.
@@ -126,7 +126,7 @@ The runner and service use explicit OpenAI-compatible routes configured by the h
 
 - **Completed:** `answer` is the verified answer text, `journal_state = confirmed`. A fresh completion reports `checkpoints = 3`, `checkpoint_version = 3`, `provider_turns = 2`, `tool_dispatched = true`, task version 6 and lease epoch 1. A Continue completion reports `checkpoints = 1`, `checkpoint_version = 3`, `provider_turns = 1`, `tool_dispatched = false`. A Finalize completion reports `checkpoints = 0`, `checkpoint_version` = the retained completion checkpoint version, `provider_turns = 0`, `tool_dispatched = false`.
 - **Waiting:** runtime `Waiting` on approval or credential becomes `mark_waiting` with `ResumePolicy::Manual`, wait reason `approval` or `credential` (no next eligible time); a provider rate-limit/quota response becomes wait reason `quota` with `next_eligible_at` from the provider reset time or retry-after, and auth expiry/revocation becomes `credential`.
-  - A quota wait with a known `next_eligible_at` strictly in the future (`> now`) is recorded with `ResumePolicy::Auto`; a quota wait with no known due time or a due time at or before `now` and every approval, credential or input wait stay `ResumePolicy::Manual`.
+  - A quota wait with a known `next_eligible_at` strictly in the future (`> now`) is recorded with `ResumePolicy::Auto`; a quota wait with no known due time or a due time at or before `now` and every approval, credential or input wait stay `ResumePolicy::Manual`; the service loop requeues an approval wait once its approval is [granted](runner-service-contracts.md#service-shared-approval-source).
   - A wait before dispatch leaves no journal row; a provider wait in the continuation leaves the confirmed effect confirmed and the task `waiting` with its `wait_reason` and the confirmed journal state, so a later resume continues from the confirmed citation.
 - **Failed:** policy or approval denials before dispatch (`cross_project`, `project_policy_denied`, `approval_invalid`, `approval_consumed`, `approval_required`), gate failures before dispatch (`lease_lost`, `redaction_failed`, `journal_prepare_failed`, `journal_conflict`, `journal_dispatch_failed`), provider failures, invalid streams, missing evidence, `report_unavailable` and tool timeouts before confirmation finish `failed` with the fixed reason label; a dispatched effect that is not confirmed is marked uncertain through `mark_effect_uncertain`, which sets the task to status `reconciling` with wait reason `reconciliation_required` and journal state `uncertain`, with no failed finish.
   - After a confirmed read, continuation failures (citation mismatch, invalid stream, missing evidence, cancellation, provider failure, answer redaction refusal) finish `failed` with their fixed label and leave the effect confirmed.
@@ -158,7 +158,7 @@ The runner and service use explicit OpenAI-compatible routes configured by the h
   - `ran` ticks count their runner outcome (`completed`, `waiting`, `failed`, `no_eligible_task`); `idle`, `busy` and `skipped` count tick kinds; `last_task_id` and `last_reason` mirror the latest tick.
   - `serve_tick` returns a validation error as `Err(RunnerError::InvalidInput(label))`; `serve_loop` validates the request once and then runs the internal unvalidated tick, so a storage error during discovery or a runner error (including a runner input refusal after validation, for example a project root removed mid-loop) is an `error` tick carrying that error's fixed `label()`, writes nothing further from the loop and still ends with a summary.
 - Loop order and graceful stop: `serve_loop` validates the request once, then before every tick checks the stop file (`exists()` -> `stop_requested`, no further tick or write) and the tick bound (`ticks == max_ticks` -> `tick_limit`), runs the internal unvalidated tick with `tick = ticks + 1`, records the tick, reports it to the sink and continues: `idle` and `busy` ticks sleep `poll_interval_millis` (no sleep when 0) unless a stop condition is already met (stop file present or tick bound reached), so reaching `max_ticks` or an existing stop file never waits through the poll interval; `ran` ticks continue immediately; a `skipped` tick with reason `retrying_head` stops with `head_skipped`, a `skipped` refused wake sleeps like an `idle` tick and continues, and an `error` tick stops with `runner_error`; `busy` ticks (including `goal_missing` and `emergency_stop_active`) sleep `poll_interval_millis` and keep polling, so a goal-less candidate or an active emergency stop never terminates the loop and the product API stays reachable.
-  - A runner `waiting` outcome leaves the task `waiting`; a `Manual` wait or a not-yet-due `Auto` wait is never auto-resumed and the loop keeps polling until its stop condition, while a due `Auto` wait is woken by the due-waiting wake-up described above.
+  - A runner `waiting` outcome leaves the task `waiting`; a `Manual` wait (except an approval wait whose [approval is granted](runner-service-contracts.md#service-shared-approval-source)) or a not-yet-due `Auto` wait is never auto-resumed and the loop keeps polling until its stop condition, while a due `Auto` wait is woken by the due-waiting wake-up described above.
 
 ## `impkeeper run` command
 
@@ -168,13 +168,13 @@ impkeeper run --db <path> --project <id> --task <id> --goal <text>
   (--base-url <loopback-url> --model <id> --model-version <version>
    | --provider-route <path>)
   [--owner <name>] [--lease-seconds <n>] [--tool-timeout-seconds <n>]
-  [--max-output-tokens <n>] [--approve-read] [--worker <path>]
+  [--max-output-tokens <n>] [--ask-read | --approve-read] [--worker <path>]
   [--inject-quota-at-request <n>]
 ```
 
 The command canonicalizes the project root and worker path, validates every runner input (including the project-root binding) before opening or migrating the database, resolves an executable `impkeeper-report-worker` beside the current binary unless `--worker` is given, builds one process job (`--project-root <canonical dir> --report <name>`, working directory = canonical project root; the worker applies the WP02 `read` sandbox profile before report I/O and verifies the cited source line as described in [report worker citation verification](runner-execution-contracts.md#report-worker-citation-verification)), runs one invocation and prints only the outcome JSON.
 
-- A second invocation with the same arguments after a killed process performs the targeted recovery and resume; `--approve-read` is only needed for a fresh read.
+- A second invocation with the same arguments after a killed process performs the targeted recovery and resume; The read is approved by default; `--ask-read` makes a fresh read wait for the owner, and `--approve-read` is accepted for older scripts.
 - It exits 0 for every `RunnerOutcome` (including `failed`, `waiting` and `no_eligible_task`) and non-zero for usage, invalid-input, resume refusal, worker-binary or storage errors.
 - Defaults: owner `headless-runner`, lease 60 seconds, output tokens 256, tool deadline 30 seconds.
 - The CLI redactor is empty without `--provider-route` and holds the vault passphrase with it; no project-B path, canary or raw report body is read, logged or exported outside a same-project verified answer.
@@ -186,7 +186,7 @@ impkeeper serve --db <path> --project <id> --project-root <dir> --report <relati
   (--base-url <loopback-url> --model <id> --model-version <version>
    | --provider-route <path>)
   [--owner <name>] [--lease-seconds <n>] [--tool-timeout-seconds <n>]
-  [--max-output-tokens <n>] [--approve-read] [--worker <path>]
+  [--max-output-tokens <n>] [--ask-read | --approve-read] [--worker <path>]
   [--task <id> --goal <text>] [--poll-millis <n>] [--max-ticks <n>] [--stop-file <path>]
   [--api-addr <socket-addr>] [--api-allowed-origin <origin>]...
   [--api-audit-db <path>] [--api-enrollment-token-file <path>]

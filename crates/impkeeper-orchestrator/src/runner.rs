@@ -65,7 +65,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 33;
+pub const RUNNER_CONTRACT_VERSION: u32 = 34;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -86,6 +86,8 @@ const TOOL_NAME: &str = "read_test_report";
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
 const READ_BACK_UNAVAILABLE: &str = "read_back_unavailable";
+/// Next step of the checkpoint saved before the read approval is requested.
+pub(crate) const READ_NEXT_STEP: &str = "read the bound test report and verify the citation";
 const SAFE_POINT_FRESH_STEPS: [i64; 2] = [1, 2];
 const SAFE_POINT_CONTINUE_STEPS: [i64; 2] = [2, 3];
 const EMERGENCY_STOP_LABELS: [&str; 2] = ["emergency_stop_active", "emergency_stop_not_released"];
@@ -753,7 +755,7 @@ fn valid_failover_model(value: &str) -> bool {
 /// Canonical absolute project root bound into the approval scope. The
 /// directory basename must equal the project id so an approved read cannot
 /// silently target another project's directory.
-fn canonical_project_root(request: &RunnerRequest<'_>) -> Result<String, RunnerError> {
+pub(crate) fn canonical_project_root(request: &RunnerRequest<'_>) -> Result<String, RunnerError> {
     let canonical = std::fs::canonicalize(request.project_root)
         .map_err(|_| RunnerError::InvalidInput("project_root"))?;
     if !canonical.is_dir() {
@@ -895,7 +897,7 @@ fn redaction_would_change(redactor: &dyn PayloadRedactor, value: &Value) -> bool
     }
 }
 
-fn approval_scope(request: &RunnerRequest<'_>, project_root: &str) -> ApprovalScope {
+pub(crate) fn approval_scope(request: &RunnerRequest<'_>, project_root: &str) -> ApprovalScope {
     ApprovalScope {
         project_id: request.project_id.to_string(),
         task_id: request.task_id.to_string(),
@@ -1981,11 +1983,7 @@ fn run_fresh(
         );
     }
     let (client, context) = runner_client(request, active);
-    let initial = CheckpointDraft::minimal(
-        1,
-        request.goal,
-        "read the bound test report and verify the citation",
-    );
+    let initial = CheckpointDraft::minimal(1, request.goal, READ_NEXT_STEP);
     let first_checkpoint = orch.checkpoint(
         request.project_id,
         request.task_id,

@@ -939,6 +939,28 @@ impl ApprovalStore {
         }
     }
 
+    /// Read-only: whether the latest record of exactly this scope is a grant
+    /// that is still usable (approved, not expired and, per ADR 0160, not
+    /// older than the latest emergency stop). Never decides or consumes.
+    pub fn is_granted(&self, scope: &ApprovalScope) -> Result<bool, ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let scope_hash = scope.request_hash();
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let watermark = backend.emergency_watermark()?;
+        Ok(backend
+            .list()?
+            .into_iter()
+            .filter(|approval| approval.scope_hash == scope_hash)
+            .max_by_key(|approval| approval_counter(&approval.id))
+            .is_some_and(|approval| {
+                matches!(approval.status, ApprovalStatus::Approved { .. })
+                    && approval
+                        .expires_at
+                        .is_none_or(|expires_at| now < expires_at)
+                    && !predates_stop(watermark, approval.created_at)
+            }))
+    }
+
     /// Current time of the store's injected clock (read-only).
     pub fn now_unix_seconds(&self) -> i64 {
         self.clock.now_unix_seconds()

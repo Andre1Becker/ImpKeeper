@@ -147,4 +147,4 @@ Expected results:
 
 ## 8. Record the evidence
 
-Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `32`). Do not commit the certificate, private key or secret files.
+Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `34`). Do not commit the certificate, private key or secret files.

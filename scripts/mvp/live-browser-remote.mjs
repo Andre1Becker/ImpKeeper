@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Drives the live web UI in a headless Chromium on a second LAN device over
 // LAN TLS against a real `impkeeper serve`: submit, close the UI, restart the
-// service, approve and resume, close the browser while the task runs, reconnect.
+// service, approve (the task resumes by itself), close the browser while the task runs, reconnect.
 //
 // Run:        node scripts/mvp/live-browser-remote.mjs          (fixture provider, no spend)
 // Owner-run:  node scripts/mvp/live-browser-remote.mjs --live   (real provider calls)
@@ -186,7 +186,7 @@ async function main() {
       '--poll-millis', '8000', '--max-ticks', '60', '--stop-file', stopFile,
       '--api-addr', `${HOST}:${PORT}`, '--api-allowed-origin', origin,
       '--api-tls-cert', cert, '--api-tls-key', key, '--api-audit-db', path.join(run, 'audit.db'),
-      '--api-enrollment-token-file', tokenFile, '--api-owner-reauth-file', reauthFile, '--api-write',
+      '--api-enrollment-token-file', tokenFile, '--api-owner-reauth-file', reauthFile, '--api-write', '--ask-read',
       '--api-ui-dir', path.join(repo, 'ui/dist/web')], log);
   };
   let service = await serve();
@@ -238,7 +238,7 @@ async function main() {
   ok(b.problems.length === 0, `no page/CSP/cross-origin problems ${b.problems}`);
   await b.kill();
 
-  // Phase 2: restart the service, reopen the UI, approve and resume.
+  // Phase 2: restart the service, reopen the UI and approve; no resume is sent.
   await stop(service.child);
   service = await serve();
   ok(true, 'service restarted with the UI closed');
@@ -253,10 +253,6 @@ async function main() {
   await id('live-approval-confirm').click();
   await id('live-approval-status').waitFor();
   ok(true, 'approval decided after restart');
-  await waitRow(b.page, /waiting/i);
-  await id('live-control-resume').click();
-  await id('live-control-confirm').click();
-  await id('live-control-status').waitFor();
   ok(b.problems.length === 0, `no page/CSP/cross-origin problems ${b.problems}`);
 
   // Phase 3: kill the remote browser before the service has run the task.

@@ -7,7 +7,8 @@
 //! checkpoint, and runs at most one invocation of the accepted single-task
 //! runner. A due `waiting_for_quota` candidate wakes through the accepted WP06
 //! revalidated quota-wait resume with the host-supplied `RunnerFailover` route
-//! candidates and requirements. No product-API server, live HTTPS route or
+//! candidates and requirements. A task waiting for approval is requeued once
+//! the shared approval store holds a usable grant of its exact scope. No product-API server, live HTTPS route or
 //! credential unlock is reachable from here; failover is reachable only
 //! through the explicit host-supplied `RunnerFailover` forwarded from
 //! `ServeRequest`.
@@ -19,7 +20,7 @@ use std::time::Duration;
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::PayloadRedactor;
-use impkeeper_core::task::{ResumePolicy, TaskStatus};
+use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_providers::contract::{ProviderKind, RouteClass};
 use impkeeper_providers::quota_failover::{QuotaState, RouteCandidate};
 use impkeeper_runtime::ToolJob;
@@ -28,9 +29,10 @@ use impkeeper_storage::{StorageError, Task};
 use serde::Serialize;
 
 use crate::runner::{
-    FAILOVER_CANDIDATE_CONTEXT_TOKENS, FAILOVER_CANDIDATE_QUALITY_TIER, RUNNER_CONTRACT_VERSION,
-    RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
-    RunnerRequest, RunnerRoute, run_next_task_with_approvals, validate_request,
+    FAILOVER_CANDIDATE_CONTEXT_TOKENS, FAILOVER_CANDIDATE_QUALITY_TIER, READ_NEXT_STEP,
+    RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerFailover, RunnerOutcome,
+    RunnerProviderAuth, RunnerRequest, RunnerRoute, approval_scope, canonical_project_root,
+    run_next_task_with_approvals, validate_request,
 };
 use crate::{
     Orchestrator, OrchestratorError, QuotaResumeDraft, TaskAuthorityRefs, TaskRevalidation,
@@ -157,6 +159,8 @@ impl ServeSummary {
 enum Discovery {
     Runnable(Task),
     WaitingDue(Task),
+    /// Waiting for an approval that the owner has since granted.
+    Approved(Task),
     Busy {
         task_id: String,
     },
@@ -257,8 +261,42 @@ impl RefusedWakes {
     }
 }
 
+/// Whether an approval wait is the runner's own wait for its report read and
+/// the shared approval store holds a usable grant of exactly that scope. Other
+/// approval waits (an extension workflow) keep their own resume path. A grant
+/// that cannot be checked counts as absent: the task stays waiting and the
+/// loop keeps serving.
+fn waits_for_granted_read(
+    orch: &Orchestrator,
+    request: &ServeRequest<'_>,
+    task_id: &str,
+) -> Result<bool, RunnerError> {
+    let Some(store) = request.approvals else {
+        return Ok(false);
+    };
+    let checkpoint = orch
+        .database()
+        .latest_checkpoint_version(request.project_id, task_id)?;
+    if checkpoint
+        .as_ref()
+        .and_then(|checkpoint| checkpoint.state.get("next_step"))
+        .and_then(|step| step.as_str())
+        != Some(READ_NEXT_STEP)
+    {
+        return Ok(false);
+    }
+    let runner = runner_request(request, task_id, DEFAULT_PLACEHOLDER_GOAL);
+    let Ok(project_root) = canonical_project_root(&runner) else {
+        return Ok(false);
+    };
+    Ok(store
+        .is_granted(&approval_scope(&runner, &project_root))
+        .unwrap_or(false))
+}
+
 /// Read-only queue discovery: the earliest task that is the claimable queue
-/// head, a crashed-worker task or a due auto waiting task decides the tick.
+/// head, a crashed-worker task, a due auto waiting task or an approval wait
+/// with a granted approval decides the tick.
 /// A task whose refused wake is still deferred is not due yet.
 fn discover(
     orch: &Orchestrator,
@@ -293,6 +331,13 @@ fn discover(
             && !deferred.defers(&task.task_id);
         if waiting_due {
             return Ok(Discovery::WaitingDue(task));
+        }
+        if task.status == TaskStatus::Waiting
+            && task.wait_reason.as_deref() == Some(WaitReason::Approval.as_str())
+            && !deferred.defers(&task.task_id)
+            && waits_for_granted_read(orch, request, &task.task_id)?
+        {
+            return Ok(Discovery::Approved(task));
         }
         if !is_head && !crashed {
             continue;
@@ -520,6 +565,54 @@ fn wake_quota_wait(
     }
 }
 
+/// Result of requeueing an approval wait whose approval was granted.
+enum ApprovalWake {
+    Requeued,
+    Refused(&'static str),
+    Error(&'static str),
+}
+
+/// Requeues an approval wait through the guarded `requeue_waiting`
+/// transition, which refuses an active or unreleased emergency stop, a
+/// stagnation block and any task that a control moved or changed since
+/// discovery. Never clears an emergency halt.
+fn wake_approved(
+    orch: &mut Orchestrator,
+    task: &Task,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> ApprovalWake {
+    match orch
+        .database()
+        .has_uncertain_journal(&task.project_id, &task.task_id)
+    {
+        Ok(false) => {}
+        Ok(true) => return ApprovalWake::Refused("reconciliation_required"),
+        Err(err) => return ApprovalWake::Error(OrchestratorError::Storage(err).label()),
+    }
+    // A stagnation block is a normal refusal, not a service-stopping error.
+    match orch.database().stagnation_recovery_block(task) {
+        Ok(None) => {}
+        Ok(Some(label)) => return ApprovalWake::Refused(label),
+        Err(err) => return ApprovalWake::Error(OrchestratorError::Storage(err).label()),
+    }
+    match orch.database_mut().requeue_waiting(
+        &task.project_id,
+        &task.task_id,
+        task.version,
+        clock,
+        redactor,
+    ) {
+        Ok(_queued) => ApprovalWake::Requeued,
+        Err(StorageError::Emergency(label)) => ApprovalWake::Refused(label),
+        Err(StorageError::VersionConflict { .. } | StorageError::InvalidTaskTransition { .. }) => {
+            ApprovalWake::Refused("task_changed")
+        }
+        Err(StorageError::MissingCheckpoint { .. }) => ApprovalWake::Refused("missing_checkpoint"),
+        Err(err) => ApprovalWake::Error(OrchestratorError::Storage(err).label()),
+    }
+}
+
 /// Executes one read-only discovery step and at most one runner invocation
 /// for an already validated request. Never returns an error: a storage error
 /// during discovery or a runner error is an `error` tick with its fixed label.
@@ -610,6 +703,38 @@ fn tick_once(
                         return tick(tick_index, "skipped", Some(task.task_id), Some(label), None);
                     }
                     Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
+                }
+            }
+        }
+        Discovery::Approved(task) => {
+            let goal = match candidate_goal(orch, request, &task.task_id) {
+                Ok(Some(goal)) => goal,
+                Ok(None) => {
+                    return tick(
+                        tick_index,
+                        "busy",
+                        Some(task.task_id),
+                        Some("goal_missing".to_string()),
+                        None,
+                    );
+                }
+                Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
+            };
+            match wake_approved(orch, &task, clock.as_ref(), redactor) {
+                ApprovalWake::Requeued => {
+                    (task.task_id, goal, Some("approval_granted".to_string()))
+                }
+                ApprovalWake::Refused(label) => {
+                    return tick(
+                        tick_index,
+                        "skipped",
+                        Some(task.task_id),
+                        Some(label.to_string()),
+                        None,
+                    );
+                }
+                ApprovalWake::Error(label) => {
+                    return error_tick(tick_index, Some(task.task_id), label);
                 }
             }
         }

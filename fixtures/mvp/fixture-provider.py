@@ -8,10 +8,10 @@ with no network egress, no credentials and no live provider call. Each POST to
 
 - `tool-then-citation`: the tool-call turn, then the citation turn (the
   provider-A flow of `fixtures/wp04/tool-turn.sse` and `citation-turn.sse`)
-  for a service started with `--approve-read`.
+  for the default service, which needs no approval.
 - `approval-then-citation`: the tool-call turn, then the tool-call turn again
   on the resumed invocation after an approved decision, then the citation turn
-  (the explicit approval-inbox flow where the runner re-asks the tool call
+  (the approval-inbox flow of a service started with `--ask-read`, where the runner re-asks the tool call
   before the confirmed read is dispatched once).
 - `tool-then-quota`: the tool-call turn, then the documented quota error
   response (`429` with an `insufficient_quota` error body) on the continuation

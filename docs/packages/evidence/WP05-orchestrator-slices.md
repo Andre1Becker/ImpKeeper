@@ -1199,6 +1199,24 @@ The owner approved the [source-labelled ETA values slice](#accepted-slice--sourc
 - **CI:** [51960799531](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51960799531) on `620161b` failed `checks` only: the new resume after an emergency release parked on approval, because authority created in the activation second counts as older than the stop. The test now waits that second out (25 of 25 local repeats); no product code changed. [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` passed all four jobs.
 - **Limits:** connection setup and the request write are not interrupted, and name resolution is not bounded by the request timeout; a broker audits a cancelled exchange as credential use `worker_failed`; a provider may keep generating and charging; no live provider call was made. Open: no runner-level test of a control landing between the emergency-stop signal and its block (storage-level test only).
 
+## Current slice — autonomous read and resume on a granted approval
+
+**Status: implemented** under the standing owner approval ([ADR 0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md)), fixture-backed and independently reviewed; CI record pending. WP05 and Gate C remain open.
+
+- **Objective:** owner feedback of 2026-12-26 and [Round 25](../../round-25-decisions.md) Q308/Q310: the routine read-only report read needs no approval by default, and a granted approval resumes the waiting task without a manual Resume.
+- **Contract:** runner contract 34, interface contract 45; new flag `--ask-read`. Schema, event types, routes, response keys and dependencies unchanged.
+- **Touched paths:** `crates/impkeeper-cli/`, `crates/impkeeper-orchestrator/src/{runner,service}.rs`, `ApprovalStore::is_granted` in `crates/impkeeper-security/`, the live task row in `ui/`, MVP scripts, runbooks and contracts.
+- **Non-goals:** auto-approving anything else, requeueing extension-workflow or budget approvals, persistent grants and autonomy levels, live provider calls.
+- **Acceptance:** real-process `serve` completes with no approval and no resume by default; with `--ask-read` the approval alone completes the task; pending, denied, expired, other-scope, emergency-stopped (also after release), paused and cancelled tasks are not resumed. All Rust, documentation and UI gates pass.
+- **Budget:** maximum three agent-hours, EUR 0.
+
+### Implementation result (2026-12-26)
+
+- **Test-first:** on unchanged code the default real-process run returned `waiting`, and the orchestrator tests did not compile against the missing behaviour; the live-row test failed with `Manual resume` before the change.
+- **Fixtures:** `cli_serve_completes_without_approval_or_resume_by_default` and `cli_run_reads_the_report_without_an_approval_flag_by_default`; `cli_serve_api_write_shared_approval_source_decides_waiting_task` (approval alone completes; a denied task stays at the same version) and the restart test without resume; `granted_read_approval_resumes_the_waiting_task_without_a_manual_resume` and `anything_but_a_live_grant_of_the_exact_scope_leaves_the_task_alone`.
+- **Review:** an independent review asked for changes (other approval waits were requeued; a failing grant check stopped the service), both fixed with tests; the re-review approved. Accepted minor limit: a storage error while reading the checkpoint ends the service like any other discovery storage error.
+- **Limits:** fixture provider only, no live provider call. The owner-run scripts were changed and run only against loopback fixtures; `scripts/mvp/live-browser-remote.mjs` was not run.
+
 ## Runner contract verification and version record
 
 Sentences moved verbatim from the [runner contract](../../contracts/runner-contracts.md) when it was split into topic files (ADR 0116): test inventories, evidence statements and per-version compatibility records. Version numbers in them are historical, not current.

@@ -20,8 +20,8 @@
 # paid fallback request). It enrolls
 # with the one-time token file, re-authenticates as owner, submits one task
 # with its required goal, streams the task events until the approval-waiting
-# checkpoint and disconnects, decides the exact-scope read approval and
-# resumes the task, waits for the service restart (old session refused,
+# checkpoint and disconnects, decides the exact-scope read approval (the
+# task resumes by itself), waits for the service restart (old session refused,
 # service healthy again), re-enrolls with the token file and reconnects the
 # event stream with the saved signed cursor, checks the replayed events have
 # no gaps or duplicates and reach completed, checks the foreign-project
@@ -33,7 +33,7 @@
 # - task submission with the required goal succeeds (queued at version 2);
 # - the event stream replays task_created and the approval-waiting checkpoint with a signed cursor;
 # - the owner approval decision of the exact scope hash succeeds;
-# - resume control moves the waiting task back to queued;
+# - the approved task resumes without a resume control;
 # - the restart is observed (old session refused, service healthy again) and
 #   the token file re-enrolls a second session;
 # - reconnecting with the saved signed cursor replays the remaining events with
@@ -450,30 +450,19 @@ if not approval_ok:
 record(True, approval_name)
 
 
-# --- 6. Resume the waiting task ---
-resume_name = "resume control moves the waiting task back to queued"
-status, detail, _ = api.request("GET", f"/api/v1/projects/{project}/tasks/{task_id}")
-waiting_task = detail.get("task") if isinstance(detail, dict) else None
-if status != 200 or not isinstance(waiting_task, dict):
-    fatal(resume_name, f"task read status={status}")
-if waiting_task.get("status") != "waiting" or waiting_task.get("wait_reason") != "approval":
-    fatal(resume_name, f"task status={waiting_task.get('status')}")
-version = waiting_task.get("version")
-status, body, _ = api.request(
-    "POST",
-    f"/api/v1/projects/{project}/tasks/{task_id}/control",
-    body={"action": "resume", "expected_version": version},
-    csrf=True,
-)
-resumed = body.get("task") if isinstance(body, dict) else None
-resume_ok = (
-    status == 200
-    and isinstance(resumed, dict)
-    and resumed.get("status") == "queued"
-    and resumed.get("version") == version + 1
-)
-if not resume_ok:
-    fatal(resume_name, f"status={status}")
+# --- 6. The granted approval resumes the task; no resume control is sent ---
+resume_name = "the approved task resumes without a resume control"
+deadline = time.time() + TIMEOUT
+while time.time() < deadline:
+    status, detail, _ = api.request("GET", f"/api/v1/projects/{project}/tasks/{task_id}")
+    current = detail.get("task") if isinstance(detail, dict) else None
+    if status != 200 or not isinstance(current, dict):
+        fatal(resume_name, f"task read status={status}")
+    if current.get("status") != "waiting":
+        break
+    time.sleep(0.05)
+else:
+    fatal(resume_name, "task still waiting after the approval")
 record(True, resume_name)
 
 

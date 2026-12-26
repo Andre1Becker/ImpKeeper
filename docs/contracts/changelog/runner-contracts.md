@@ -41,3 +41,4 @@ Schema is the SQLite schema version at the implementing commit.
 | 31 | 2026-12-25 | [0159](../../adr/0159-wp05-quota-wake-retry.md) | Bound the quota-wake retry and keep serving after refused wakes (`4a06b41`) | 37 | — | — |
 | 32 | 2026-12-26 | [0163](../../adr/0163-wp10-provider-token-usage-evidence.md) | Record provider-reported token usage of runner turns (`1d24bfd`) | 37 | — | — |
 | 33 | 2026-12-26 | [0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md) | Cancel an in-flight provider call on a released claim or the emergency stop | 37 | — | — |
+| 34 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | Approve the routine report read by default (`--ask-read` opts out) and requeue a granted approval wait in the service loop | 37 | — | — |

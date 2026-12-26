@@ -92,8 +92,11 @@ pub struct ServeArgs {
     /// Maximum output tokens requested from the route.
     #[arg(long, default_value_t = 256)]
     pub max_output_tokens: u32,
-    /// Owner approval for the exact one-time read scope; without it the task waits.
+    /// Ask the owner before the routine read-only report read; the task waits for the decision.
     #[arg(long)]
+    pub ask_read: bool,
+    /// Accepted for older scripts: approving the read automatically is the default.
+    #[arg(long, conflicts_with = "ask_read")]
     pub approve_read: bool,
     /// Report worker binary; defaults to `impkeeper-report-worker` beside this binary.
     #[arg(long)]
@@ -632,7 +635,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             owner: &args.owner,
             lease_seconds: args.lease_seconds,
             tool_deadline_seconds: Some(args.tool_timeout_seconds),
-            approve_read: args.approve_read,
+            approve_read: args.approve_read || !args.ask_read,
             route: RunnerRoute {
                 base_url: if provider_config.is_some() {
                     placeholder
@@ -759,7 +762,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         owner: &args.owner,
         lease_seconds: args.lease_seconds,
         tool_deadline_seconds: Some(args.tool_timeout_seconds),
-        approve_read: args.approve_read,
+        approve_read: args.approve_read || !args.ask_read,
         route: RunnerRoute {
             base_url: &route_fields.0,
             model_id: &route_fields.1,

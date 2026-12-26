@@ -24,8 +24,8 @@
 #   and the release keeps every unselected halted task halted;
 # - the approval requested before the emergency stop is refused after release
 #   with 409 emergency_stop_authority (ADR 0160), stays pending, and a fresh
-#   approval requested after the watermark lets the released task resume and
-#   complete;
+#   approval requested after the watermark, once granted, lets the released
+#   task resume by itself and complete;
 # - the source route file and its store files are unchanged, including an
 #   initially absent source broker_audit_db path and any new -wal/-shm sidecar
 #   beside the source route or its stores;
@@ -39,8 +39,9 @@
 #
 # Running it authorizes the provider calls: at most seven short chat-completion
 # requests to the route file's primary provider (route A). The control task
-# reaches the one-time read approval (one initial tool turn), is approved and
-# resumed (resumed tool turn and citation turn), which is three requests. The
+# reaches the one-time read approval (one initial tool turn), is paused,
+# approved and resumed (resumed tool turn and citation turn), which is three
+# requests. The
 # finding task reaches the one-time read approval, resumes once with the refused
 # pre-stop approval still pending (one more initial tool turn and wait), then a
 # fresh post-stop approval is decided and the task completes (resumed tool turn
@@ -257,7 +258,7 @@ trap cleanup EXIT
   --api-audit-db "$RUN/audit.db" \
   --api-enrollment-token-file "$RUN/enroll.token" \
   --api-owner-reauth-file "$RUN/owner.reauth" \
-  --api-write >"$RUN/serve.out" 2>"$RUN/serve.err" &
+  --api-write --ask-read >"$RUN/serve.out" 2>"$RUN/serve.err" &
 PID=$!
 
 ADDR=$(python3 - "$RUN/serve.out" "$PID" "$WAIT_TIMEOUT" <<'PY'
@@ -810,17 +811,6 @@ try:
         "error": body.get("error") if isinstance(body, dict) else None,
     }
 
-    # Approve the exact scope hash.
-    reauth()
-    status, body, _, _ = client.raw(
-        "POST",
-        f"/api/v1/projects/{project}/approvals/{approval_id}/decision",
-        body={"decision": "approve", "expected_scope_hash": scope_hash},
-    )
-    control_flow["approve"] = sanitize_decision(body)
-    control_flow["approve"]["status"] = status
-    expect(status == 200, f"approval decision failed: {status}")
-
     # Pause at a runner-supplied safe-point checkpoint.
     reauth()
     checkpoint = {
@@ -850,6 +840,17 @@ try:
     control_flow["pause"] = {"status": status, "task": paused}
     expect(status == 200 and paused is not None, f"pause failed: {status}")
     paused_version = paused["version"]
+
+    # Approve the exact scope hash while paused, so nothing resumes early.
+    reauth()
+    status, body, _, _ = client.raw(
+        "POST",
+        f"/api/v1/projects/{project}/approvals/{approval_id}/decision",
+        body={"decision": "approve", "expected_scope_hash": scope_hash},
+    )
+    control_flow["approve"] = sanitize_decision(body)
+    control_flow["approve"]["status"] = status
+    expect(status == 200, f"approval decision failed: {status}")
 
     # Stale resume is refused; the exact expected_version resumes and completes.
     status, body, _, _ = client.raw(
@@ -1191,26 +1192,7 @@ try:
     finding_flow["approve_fresh"] = sanitize_decision(body)
     finding_flow["approve_fresh"]["status"] = status
     expect(status == 200, f"post-release fresh approval failed: {status}")
-    status, body, _, _ = client.raw(
-        "GET", f"/api/v1/projects/{project}/tasks/task-finding"
-    )
-    finding_current = task_summary(body) or {}
-    finding_version = finding_current.get("version")
-    expect(
-        isinstance(finding_version, int),
-        "task-finding version after the re-wait is missing",
-    )
-    reauth()
-    status, body, _, _ = client.raw(
-        "POST",
-        f"/api/v1/projects/{project}/tasks/task-finding/control",
-        body={"action": "resume", "expected_version": finding_version},
-    )
-    finding_flow["resume_after_release"] = {
-        "status": status,
-        "task": task_summary(body),
-    }
-    expect(status == 200, f"post-release resume failed: {status}")
+    # The granted approval resumes the waiting task; no resume is sent.
     tick = ticks.wait_next(
         lambda value: value.get("kind") == "ran"
         and value.get("task_id") == "task-finding"
@@ -1579,8 +1561,6 @@ approve_after_error = approve_after.get("error")
 approved_after = approve_after.get("approval") or {}
 approve_fresh = ff.get("approve_fresh", {})
 approved_fresh = approve_fresh.get("approval") or {}
-resume_after = ff.get("resume_after_release", {})
-resumed_after = resume_after.get("task") or {}
 completed_finding = ff.get("completed_tick", {})
 completed_finding_runner = completed_finding.get("runner") or {}
 checks[
@@ -1594,8 +1574,6 @@ checks[
     and approve_fresh.get("contract_version") == 17
     and approved_fresh.get("status") == "approved"
     and str(approved_fresh.get("decided_by") or "").startswith("remote:")
-    and resume_after.get("status") == 200
-    and resumed_after.get("status") == "queued"
     and completed_finding.get("kind") == "ran"
     and completed_finding.get("task_id") == "task-finding"
     and completed_finding_runner.get("outcome") == "completed"

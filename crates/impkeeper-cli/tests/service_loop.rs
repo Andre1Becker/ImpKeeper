@@ -97,6 +97,8 @@ fn serve_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec
     ];
     if approve_read {
         args.push("--approve-read".into());
+    } else {
+        args.push("--ask-read".into());
     }
     args
 }
@@ -215,7 +217,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     let summary = &lines[3];
     for (index, tick) in ticks.iter().enumerate() {
         assert_exact_keys(tick, &TICK_KEYS, "tick");
-        assert_eq!(tick["contract_version"], 33);
+        assert_eq!(tick["contract_version"], 34);
         assert_eq!(tick["tick"], index as i64 + 1);
     }
     let first = &ticks[0];
@@ -224,7 +226,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     assert_eq!(first["reason"], Value::Null);
     let runner = &first["runner"];
     assert_exact_keys(runner, &OUTCOME_KEYS, "runner outcome");
-    assert_eq!(runner["contract_version"], 33);
+    assert_eq!(runner["contract_version"], 34);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["status"], "completed");
     assert_eq!(runner["answer"], ANSWER);
@@ -242,7 +244,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
         assert_eq!(tick["runner"], Value::Null);
     }
     assert_exact_keys(summary, &SUMMARY_KEYS, "summary");
-    assert_eq!(summary["contract_version"], 33);
+    assert_eq!(summary["contract_version"], 34);
     assert_eq!(summary["stop_reason"], "tick_limit");
     assert_eq!(summary["ticks"], 3);
     assert_eq!(summary["completed"], 1);
@@ -403,7 +405,7 @@ fn cli_serve_restart_after_kill_resumes_without_task_arguments() {
     assert_eq!(first["kind"], "ran");
     assert_eq!(first["task_id"], TASK);
     let runner = &first["runner"];
-    assert_eq!(runner["contract_version"], 33);
+    assert_eq!(runner["contract_version"], 34);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["provider_turns"], 1);
@@ -596,4 +598,27 @@ fn cli_serve_active_emergency_stop_reports_busy_ticks_and_tick_limit() {
     assert_eq!(summary["last_task_id"], Value::Null);
     assert_eq!(summary["last_reason"], "emergency_stop_active");
     assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn cli_serve_completes_without_approval_or_resume_by_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db, root) = prepare_project(&dir);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let mut args = serve_args(&db, &root, &server.base_url(), true);
+    args.retain(|arg| arg != "--approve-read");
+    args.extend(seed_args(TASK, GOAL));
+    args.extend(["--poll-millis", "0", "--max-ticks", "2"].map(String::from));
+    let out = serve_cli(&args);
+
+    assert!(out.success, "serve failed: {}", out.stderr);
+    let lines = json_lines(&out.stdout);
+    assert_eq!(lines[0]["runner"]["outcome"], "completed");
+    assert_eq!(lines[0]["runner"]["answer"], ANSWER);
+    assert_eq!(lines[2]["completed"], 1);
+    assert_eq!(lines[2]["waiting"], 0);
+    assert_eq!(server.request_count(), 2);
 }

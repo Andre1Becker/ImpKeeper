@@ -84,3 +84,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 42 | 2026-12-26 | [0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md) | Pause confirmation states that an in-flight provider call is cancelled | — |
 | 43 | 2026-12-26 | [0169](../../adr/0169-wp13-live-confirmed-tool-result.md) | An opened effect entry in the live stream loads and shows its confirmed report citation; live product API mirror at version 17 | — |
 | 44 | 2026-12-26 | [0170](../../adr/0170-wp13-live-ended-session.md) | A refused session returns the live view to the connect form, drops loaded data and the CSRF token, keeps drafts and flags a write with an unknown outcome | `50a0e92` |
+| 45 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | A live task row waiting for approval says it resumes when approved instead of manual resume | — |
