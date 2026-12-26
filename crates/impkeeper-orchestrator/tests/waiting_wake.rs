@@ -391,7 +391,7 @@ fn wake_refuses_emergency_stop_tasks_without_mutation() {
 
     let state = orch.emergency_stop_state().expect("state");
     assert!(state.active);
-    orch.release_emergency_stop("owner", state.version, &[], &clock)
+    orch.release_emergency_stop("owner", state.version, &[], None, &clock)
         .expect("release without selection");
     match wake(&mut orch, "halted", Some(&clear), &clock, &redactor) {
         WaitingResume::Refused { task, label } => {
@@ -412,6 +412,7 @@ fn wake_refuses_emergency_stop_tasks_without_mutation() {
             project_id: PROJECT.to_string(),
             task_id: "halted".to_string(),
         }],
+        None,
         &clock,
     )
     .expect("release selected");

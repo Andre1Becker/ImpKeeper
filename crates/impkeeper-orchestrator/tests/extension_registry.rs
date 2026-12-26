@@ -2266,7 +2266,7 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
     }
     assert_eq!(impkeeper_core::EXTENSION_CONTRACT_VERSION, 6);
     assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 37);
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 40);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 41);
     assert_eq!(
         impkeeper_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         impkeeper_core::EXTENSION_CONTRACT_VERSION

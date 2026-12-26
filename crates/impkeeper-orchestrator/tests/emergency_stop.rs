@@ -21,7 +21,7 @@ use impkeeper_orchestrator::{
 };
 use impkeeper_security::approvals::{ApprovalScope, ApprovalStore};
 use impkeeper_security::audit::AuditLog;
-use impkeeper_security::broker::{Broker, Grant, TargetRule};
+use impkeeper_security::broker::{Broker, Grant, GrantStore, TargetRule};
 use impkeeper_security::policy::RiskTier;
 use impkeeper_security::vault::{KdfParams, UnlockMode, Vault};
 use impkeeper_storage::{
@@ -171,12 +171,14 @@ fn build_stores(dir: &Path, clock: &Arc<FixedClock>) -> (Arc<ApprovalStore>, Bro
             b"fixture-secret",
         )
         .unwrap();
-    let broker = Broker::new(
+    let store = Arc::new(GrantStore::open(&dir.join("grants.sqlite")).unwrap());
+    let broker = Broker::with_grant_store(
         vault,
         approvals.clone(),
         audit,
         clock_dyn,
         Redactor::empty(),
+        store,
     );
     (approvals, broker)
 }
@@ -581,31 +583,31 @@ fn release_is_selective_and_never_mass_resumes() {
 
     // Ordered release validation leaves state untouched on every refusal.
     assert_eq!(
-        orch.release_emergency_stop("owner", 2, &[], &clock)
+        orch.release_emergency_stop("owner", 2, &[], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_version_conflict"
     );
     assert_eq!(
-        orch.release_emergency_stop("bad actor!", 1, &[], &clock)
+        orch.release_emergency_stop("bad actor!", 1, &[], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_actor"
     );
     assert_eq!(
-        orch.release_emergency_stop("owner", 1, &[task_ref(PROJECT, "missing")], &clock)
+        orch.release_emergency_stop("owner", 1, &[task_ref(PROJECT, "missing")], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_task_ineligible"
     );
     assert_eq!(
-        orch.release_emergency_stop("owner", 1, &[task_ref(OTHER, "task-a")], &clock)
+        orch.release_emergency_stop("owner", 1, &[task_ref(OTHER, "task-a")], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_task_ineligible"
     );
     assert_eq!(
-        orch.release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-t")], &clock)
+        orch.release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-t")], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_task_ineligible"
@@ -615,6 +617,7 @@ fn release_is_selective_and_never_mass_resumes() {
             "owner",
             1,
             &[task_ref(PROJECT, "task-a"), task_ref(PROJECT, "task-a")],
+            None,
             &clock
         )
         .unwrap_err()
@@ -629,6 +632,7 @@ fn release_is_selective_and_never_mass_resumes() {
                 project_id: "bad id".to_string(),
                 task_id: "task-a".to_string(),
             }],
+            None,
             &clock
         )
         .unwrap_err()
@@ -647,7 +651,7 @@ fn release_is_selective_and_never_mass_resumes() {
 
     // Owner release selecting only task-a.
     let report = orch
-        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], &clock)
+        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], None, &clock)
         .expect("release");
     assert!(!report.state.active);
     assert_eq!((report.state.version, report.state.stop_epoch), (2, 1));
@@ -753,7 +757,7 @@ fn release_is_selective_and_never_mass_resumes() {
     assert_eq!(history[1].selected_tasks.len(), 1);
     assert_eq!(history[1].selected_tasks[0].task_id, "task-a");
     assert_eq!(
-        orch.release_emergency_stop("owner", 2, &[], &clock)
+        orch.release_emergency_stop("owner", 2, &[], None, &clock)
             .unwrap_err()
             .label(),
         "emergency_stop_not_active"
@@ -769,7 +773,7 @@ fn release_is_selective_and_never_mass_resumes() {
     orch.activate_emergency_stop("owner", None, &clock)
         .expect("activate");
     let report = orch
-        .release_emergency_stop("owner", 1, &[], &clock)
+        .release_emergency_stop("owner", 1, &[], None, &clock)
         .expect("empty release");
     assert!(!report.state.active);
     assert!(report.interrupted.iter().all(|task| !task.released));
@@ -869,8 +873,14 @@ fn activation_revokes_temporary_grants_and_watermark_blocks_old_authority() {
             .expect("pre-revoked grant")
             .revoked
     );
-    orch.release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], clock.as_ref())
-        .expect("release");
+    orch.release_emergency_stop(
+        "owner",
+        1,
+        &[task_ref(PROJECT, "task-a")],
+        Some(&broker),
+        clock.as_ref(),
+    )
+    .expect("release");
     let mut refs = HashMap::new();
     refs.insert(
         "task-a".to_string(),
@@ -987,6 +997,7 @@ fn activation_revokes_temporary_grants_and_watermark_blocks_old_authority() {
     approvals2
         .approve(&approval_new, &scope_new, "owner", None)
         .unwrap();
+    // Exercise the watermark without broker-side revocation for this case.
     orch2
         .release_emergency_stop(
             "owner",
@@ -998,6 +1009,7 @@ fn activation_revokes_temporary_grants_and_watermark_blocks_old_authority() {
                 task_ref(PROJECT, "task-denied"),
                 task_ref(PROJECT, "task-new"),
             ],
+            None,
             clock2.as_ref(),
         )
         .expect("release");
@@ -1292,7 +1304,7 @@ fn activation_and_release_roll_back_on_late_storage_failure() {
         .expect("release trigger");
     }
     let failed = orch
-        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], &clock)
+        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], None, &clock)
         .unwrap_err();
     assert_eq!(failed.label(), "storage_error");
     let state = orch.emergency_stop_state().expect("state");
@@ -1317,7 +1329,7 @@ fn activation_and_release_roll_back_on_late_storage_failure() {
             .expect("drop release trigger");
     }
     let report = orch
-        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], &clock)
+        .release_emergency_stop("owner", 1, &[task_ref(PROJECT, "task-a")], None, &clock)
         .expect("release succeeds after rollback");
     assert!(!report.state.active);
     assert_eq!(report.state.version, 2);
@@ -1706,7 +1718,7 @@ fn released_halted_task_stays_blocked_on_every_start_path() {
     // Empty-selection release leaves every halted task blocked on all start
     // paths of the storage and orchestrator boundary.
     let report = orch
-        .release_emergency_stop("owner", 1, &[], &clock)
+        .release_emergency_stop("owner", 1, &[], None, &clock)
         .expect("empty release");
     assert!(!report.state.active);
     assert_eq!(report.state.version, 2);
@@ -1993,20 +2005,24 @@ fn grant_revocation_failure_keeps_stop_active_with_fixed_label() {
     let path = dir.path().join("revocation.sqlite");
     let clock = Arc::new(FixedClock::new(NOW));
     let redactor = Redactor::empty();
-    let (approvals, broker) = build_stores(dir.path(), &clock);
+    let (_, broker) = build_stores(dir.path(), &clock);
     broker
         .store_grant(grant("g-temp", NOW, Some(NOW + 3600), false))
         .expect("store temp grant");
-    {
-        let raw = Connection::open(dir.path().join("audit.sqlite")).expect("audit sqlite");
-        raw.execute_batch(
-            "CREATE TRIGGER fail_audit_insert BEFORE INSERT ON audit_log
-             BEGIN SELECT RAISE(ABORT, 'injected_audit_failure'); END;",
-        )
-        .expect("audit trigger");
-    }
+    let raw = Connection::open(dir.path().join("grants.sqlite")).expect("grant sqlite");
+    raw.execute_batch(
+        "CREATE TRIGGER refuse_revoke BEFORE UPDATE OF revoked ON broker_grants
+         BEGIN SELECT RAISE(ABORT, 'injected_revoke_failure'); END;",
+    )
+    .expect("install failure trigger");
     let mut orch = open_orch(&path, &clock);
     create_task(&mut orch, clock.as_ref(), &redactor, PROJECT, "task-a");
+    assert_eq!(
+        orch.release_emergency_stop("owner", 1, &[], Some(&broker), clock.as_ref())
+            .unwrap_err()
+            .label(),
+        "emergency_stop_not_active"
+    );
     let error = orch
         .activate_emergency_stop("owner", Some(&broker), clock.as_ref())
         .unwrap_err();
@@ -2014,18 +2030,76 @@ fn grant_revocation_failure_keeps_stop_active_with_fixed_label() {
     let state = orch.emergency_stop_state().expect("state");
     assert!(state.active);
     assert_eq!(state.version, 1);
-    assert!(orch.emergency_stop_report().expect("report").state.active);
-    let _ = approvals;
-    {
-        let raw = Connection::open(dir.path().join("audit.sqlite")).expect("audit sqlite");
-        raw.execute_batch("DROP TRIGGER fail_audit_insert;")
-            .expect("drop trigger");
+    let history = orch.emergency_stop_history().expect("history");
+    let selected = [task_ref(PROJECT, "task-a")];
+    assert_eq!(
+        orch.release_emergency_stop("owner", 2, &selected, Some(&broker), clock.as_ref())
+            .unwrap_err()
+            .label(),
+        "emergency_stop_version_conflict"
+    );
+    assert_eq!(
+        orch.release_emergency_stop("owner", 1, &selected, Some(&broker), clock.as_ref())
+            .unwrap_err()
+            .label(),
+        "emergency_stop_grant_revoke_failed"
+    );
+    assert_eq!(orch.emergency_stop_state().expect("state"), state);
+    assert_eq!(orch.emergency_stop_history().expect("history"), history);
+    assert_eq!(
+        orch.emergency_stop_task_gate(PROJECT, "task-a").unwrap(),
+        Some("emergency_stop_active")
+    );
+    let revoked = |id: &str| {
+        broker
+            .list_grants()
+            .unwrap()
+            .into_iter()
+            .find(|grant| grant.id == id)
+            .unwrap()
+            .revoked
+    };
+    assert!(!revoked("g-temp"));
+
+    raw.execute_batch("DROP TRIGGER refuse_revoke;")
+        .expect("remove failure trigger");
+    raw.execute_batch("ALTER TABLE broker_grants RENAME TO unavailable_grants;")
+        .expect("make grant listing unavailable");
+    assert_eq!(
+        orch.release_emergency_stop("owner", 1, &selected, Some(&broker), clock.as_ref())
+            .unwrap_err()
+            .label(),
+        "emergency_stop_grant_revoke_failed"
+    );
+    assert_eq!(orch.emergency_stop_state().expect("state"), state);
+    assert_eq!(orch.emergency_stop_history().expect("history"), history);
+    raw.execute_batch("ALTER TABLE unavailable_grants RENAME TO broker_grants;")
+        .expect("restore grant listing");
+    clock.advance(1);
+    for (id, created_at, one_time) in [
+        ("g-future", NOW + 2, true),
+        ("g-new", NOW + 1, true),
+        ("g-permanent", NOW, false),
+    ] {
+        broker
+            .store_grant(grant(id, created_at, None, one_time))
+            .unwrap();
     }
     let released = orch
-        .release_emergency_stop("owner", 1, &[], clock.as_ref())
-        .expect("release after revocation failure");
+        .release_emergency_stop("owner", 1, &selected, Some(&broker), clock.as_ref())
+        .expect("release after grant store repair");
     assert!(!released.state.active);
     assert_eq!(released.state.version, 2);
+    assert!(
+        released
+            .interrupted
+            .iter()
+            .any(|entry| entry.task_id == "task-a" && entry.released)
+    );
+    assert!(revoked("g-temp"));
+    assert!(revoked("g-future"));
+    assert!(!revoked("g-new"));
+    assert!(!revoked("g-permanent"));
 }
 
 #[test]
@@ -2057,7 +2131,7 @@ fn stop_history_and_report_are_bounded_and_reactivation_advances_epoch_and_water
         MAX_EMERGENCY_REPORT_ROWS
     );
     assert_eq!(
-        orch.release_emergency_stop("owner", 1, &[], &clock)
+        orch.release_emergency_stop("owner", 1, &[], None, &clock)
             .expect("release")
             .state
             .version,
@@ -2076,7 +2150,7 @@ fn stop_history_and_report_are_bounded_and_reactivation_advances_epoch_and_water
         Some(NOW + 100)
     );
     assert_eq!(
-        orch.release_emergency_stop("owner", 3, &[], &clock)
+        orch.release_emergency_stop("owner", 3, &[], None, &clock)
             .expect("second release")
             .state
             .version,
@@ -2091,7 +2165,7 @@ fn stop_history_and_report_are_bounded_and_reactivation_advances_epoch_and_water
         version += 1;
         assert_eq!(activated.state.version, version);
         let released = orch
-            .release_emergency_stop("owner", version, &[], &clock)
+            .release_emergency_stop("owner", version, &[], None, &clock)
             .expect("release cycle");
         version += 1;
         assert_eq!(released.state.version, version);

@@ -881,7 +881,7 @@ fn ineligible_emergency_and_unreleased_tasks_refuse_handover_without_mutation() 
     );
     assert_eq!(snapshot_state(&orch), before);
     // Release with empty selection: task stays halted and unreleased.
-    orch.release_emergency_stop("owner", 1, &[], &clock)
+    orch.release_emergency_stop("owner", 1, &[], None, &clock)
         .expect("release");
     let stale = base_draft(
         "eligible",

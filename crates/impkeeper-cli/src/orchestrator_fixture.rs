@@ -4975,7 +4975,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
         "canary_absent_from_storage": canary_absent_from_storage,
     });
     let expected = json!({
-        "contract_version": 40,
+        "contract_version": 41,
         "schema_version": 37,
         "drift": {
             "in_scope_unchanged": true,
@@ -5847,9 +5847,20 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
                 .list_delegations(PROJECT, "task-run", &reopen_clock)?
         );
 
-    let stale_release = error_label(orch.release_emergency_stop("owner", 9, &[], &reopen_clock));
-    let actor_release =
-        error_label(orch.release_emergency_stop("bad actor!", 1, &[], &reopen_clock));
+    let stale_release = error_label(orch.release_emergency_stop(
+        "owner",
+        9,
+        &[],
+        Some(&security.broker),
+        &reopen_clock,
+    ));
+    let actor_release = error_label(orch.release_emergency_stop(
+        "bad actor!",
+        1,
+        &[],
+        Some(&security.broker),
+        &reopen_clock,
+    ));
     let ineligible_release = error_label(orch.release_emergency_stop(
         "owner",
         1,
@@ -5857,6 +5868,7 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: PROJECT.to_string(),
             task_id: "missing".to_string(),
         }],
+        Some(&security.broker),
         &reopen_clock,
     ));
     let duplicate_release = error_label(orch.release_emergency_stop(
@@ -5872,6 +5884,7 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
                 task_id: "task-a".to_string(),
             },
         ],
+        Some(&security.broker),
         &reopen_clock,
     ));
     let release = orch.release_emergency_stop(
@@ -5881,6 +5894,7 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: PROJECT.to_string(),
             task_id: "task-a".to_string(),
         }],
+        Some(&security.broker),
         &reopen_clock,
     )?;
     let released_stop_inactive = !release.state.active;
@@ -5934,7 +5948,13 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
     let claim_after_b = orch
         .claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor)?
         .map(|claimed| claimed.task.task_id);
-    let second_release = error_label(orch.release_emergency_stop("owner", 2, &[], &reopen_clock));
+    let second_release = error_label(orch.release_emergency_stop(
+        "owner",
+        2,
+        &[],
+        Some(&security.broker),
+        &reopen_clock,
+    ));
 
     let files: Vec<PathBuf> = std::fs::read_dir(dir.path())?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

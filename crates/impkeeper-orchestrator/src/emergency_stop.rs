@@ -55,14 +55,40 @@ impl Orchestrator {
     }
 
     /// Explicit owner release with a selective task list; release never
-    /// resumes work, schedules, triggers, approvals or grants.
+    /// resumes work, schedules, triggers, approvals or grants. Supply the
+    /// broker for the deployment's grant store; `None` is for brokerless hosts.
+    /// A failed revocation leaves the durable stop active (ADR 0166).
     pub fn release_emergency_stop(
         &mut self,
         actor: &str,
         expected_version: u32,
         selected: &[EmergencyTaskRef],
+        broker: Option<&Broker>,
         clock: &dyn Clock,
     ) -> Result<EmergencyStopReport, OrchestratorError> {
+        if let Some(broker) = broker {
+            let state = self.db.emergency_stop_state()?;
+            // Refuse here rather than letting a later transaction accept a
+            // version we never checked if another connection activates a stop.
+            if !state.active {
+                return Err(impkeeper_storage::StorageError::Emergency(
+                    "emergency_stop_not_active",
+                )
+                .into());
+            }
+            if state.version != expected_version {
+                return Err(impkeeper_storage::StorageError::Emergency(
+                    "emergency_stop_version_conflict",
+                )
+                .into());
+            }
+            broker
+                .revoke_temporary_grants_for_release(
+                    state.activated_at.unwrap_or(i64::MAX),
+                    clock.now_unix_seconds(),
+                )
+                .map_err(|_| OrchestratorError::Authority("emergency_stop_grant_revoke_failed"))?;
+        }
         Ok(self
             .db
             .release_emergency_stop(actor, expected_version, selected, clock)?)

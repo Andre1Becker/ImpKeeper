@@ -845,8 +845,14 @@ fn emergency_stop_at_confirmation_blocks_before_continuation_turn() {
     let activated = orch
         .activate_emergency_stop("fixture", None, clock.as_ref())
         .expect("activate stop");
-    orch.release_emergency_stop("fixture", activated.state.version, &[], clock.as_ref())
-        .expect("release stop");
+    orch.release_emergency_stop(
+        "fixture",
+        activated.state.version,
+        &[],
+        None,
+        clock.as_ref(),
+    )
+    .expect("release stop");
     {
         let conn = rusqlite::Connection::open(&db_path).expect("raw connection");
         conn.execute_batch(
@@ -1079,8 +1085,14 @@ fn emergency_start_errors_map_to_fixed_labels() {
     let activated = orch
         .activate_emergency_stop("fixture", None, clock.as_ref())
         .expect("activate stop");
-    orch.release_emergency_stop("fixture", activated.state.version, &[], clock.as_ref())
-        .expect("release stop");
+    orch.release_emergency_stop(
+        "fixture",
+        activated.state.version,
+        &[],
+        None,
+        clock.as_ref(),
+    )
+    .expect("release stop");
     switch.set(1_002);
     let server = FixtureServer::start(Vec::new());
     let base_url = server.base_url();
@@ -1109,8 +1121,14 @@ fn finalize_under_active_stop_completes_already_finished_work() {
     let activated = orch
         .activate_emergency_stop("fixture", None, clock.as_ref())
         .expect("activate stop");
-    orch.release_emergency_stop("fixture", activated.state.version, &[], clock.as_ref())
-        .expect("release stop");
+    orch.release_emergency_stop(
+        "fixture",
+        activated.state.version,
+        &[],
+        None,
+        clock.as_ref(),
+    )
+    .expect("release stop");
     crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
     switch.set(1_100);
     orch.database_mut()

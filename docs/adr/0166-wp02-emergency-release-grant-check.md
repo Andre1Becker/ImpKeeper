@@ -20,8 +20,9 @@
 - A release can now be blocked by a broken grant store until the store works again.
 - The revocation runs before the selection is validated, so a release refused for its selection has still revoked the pre-stop temporary grants. They were due for revocation anyway.
 - A revocation failure on one grant stops the loop, as on activation.
-- Open: the trusted-host `Orchestrator::release_emergency_stop` takes no broker and does not repeat the check; an instance started without `--provider-route`, or with a route naming another grant store, skips the check although the grants still exist.
-- Open: the grant store and the state database are not updated atomically together. A grant added by another process during a release, or a release naming a future version while another writer reactivates, escapes the check.
+- Trusted-host follow-up (orchestrator contract 41): `Orchestrator::release_emergency_stop` now takes an explicit `Option<&Broker>` and repeats the same grant check with the supplied broker. It returns `emergency_stop_grant_revoke_failed` to the host without an HTTP blocked-action audit entry. See the [WP02 slice evidence](../packages/evidence/WP02-security-vault-slices.md#slice--trusted-host-emergency-stop-release-grant-check).
+- Open: a host can still omit or bind the wrong grant store. The trusted-host caller is responsible for supplying the deployment's broker and using `None` only when there is no broker. Direct calls to the lower-level `Database::release_emergency_stop`, including through `Orchestrator::database_mut`, do not check grants. The Product API still skips the check if `serve` starts without `--provider-route`, and another route may address another store.
+- Open: the grant store and the state database are not updated atomically together. A grant added by another process during a release may escape the check. The Product API also retains the race in which a request names a future version that becomes active before the storage write; the trusted-host path refuses a mismatched version before making any grant changes or attempting a release.
 
 ## Rejected alternatives
 

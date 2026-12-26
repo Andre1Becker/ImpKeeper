@@ -2619,7 +2619,7 @@ fn quota_wait_resume_revalidates_and_recovery_preserves_wait_state() {
         TaskStatus::WaitingForQuota
     );
     let stop_state = orch.emergency_stop_state().unwrap();
-    orch.release_emergency_stop("owner", stop_state.version, &[], &clock)
+    orch.release_emergency_stop("owner", stop_state.version, &[], None, &clock)
         .expect("release stop");
     assert_eq!(
         orch.emergency_stop_task_gate(PROJECT, "task-1").unwrap(),
@@ -3091,7 +3091,7 @@ fn failover_handler_covers_unreleased_halt_journal_states_and_wait_rollback() {
     orch.activate_emergency_stop("owner", None, &clock)
         .expect("activate stop");
     let stop_state = orch.emergency_stop_state().unwrap();
-    orch.release_emergency_stop("owner", stop_state.version, &[], &clock)
+    orch.release_emergency_stop("owner", stop_state.version, &[], None, &clock)
         .expect("release stop with empty selection");
     let baseline_events = events(&orch, "task-1").len();
     let candidates = [candidate(ProviderKind::OpenAi, "acct-a", "gpt")];

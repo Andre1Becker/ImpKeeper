@@ -2416,7 +2416,7 @@ fn stale_lease_reclaim_checks_unreleased_emergency_before_stagnation() {
     ));
     let released = fx
         .orch
-        .release_emergency_stop("owner", 1, &[], &fx.clock)
+        .release_emergency_stop("owner", 1, &[], None, &fx.clock)
         .unwrap();
     assert!(!released.state.active);
     let task_before = fx.orch.database().get_task(PROJECT, TASK).unwrap();

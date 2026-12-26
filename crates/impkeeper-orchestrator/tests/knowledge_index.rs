@@ -1018,7 +1018,7 @@ fn knowledge_fixtures_on_disk_match_embedded_sources() {
         assert_eq!(on_disk, source, "fixture {name} drifted");
     }
     assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 37);
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 40);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 41);
     assert_eq!(impkeeper_core::KNOWLEDGE_CONTRACT_VERSION, 5);
     assert_eq!(MIGRATIONS.len(), 37);
     assert_eq!(MIGRATIONS[20].name, "0021_project_knowledge");
