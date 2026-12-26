@@ -616,8 +616,10 @@ fn operator_manages_a_skill_on_the_running_service() {
 
     // The service inbox shows what the CLI process submitted, with the exact
     // scope hash, and only a fresh owner session with CSRF can decide it.
+    let before = unix_now();
     let (review_id, review_hash) = site.request(A, "review");
     let (activate_id, activate_hash) = site.request(A, "activate");
+    let after = unix_now();
     let inbox = service.inbox();
     assert_eq!(inbox.len(), 2);
     for (entry, id, hash, operation) in [
@@ -641,9 +643,11 @@ fn operator_manages_a_skill_on_the_running_service() {
         assert_eq!(entry["target"], format!("{SKILL}@{VERSION}"));
         assert_eq!(entry["risk"], "R3_sensitive");
         assert_eq!(entry["one_time"], false);
-        assert_eq!(
-            entry["expires_at"].as_i64().unwrap() - entry["created_at"].as_i64().unwrap(),
-            900
+        assert_requested_lifetime(
+            entry["created_at"].as_i64().unwrap(),
+            entry["expires_at"].as_i64().unwrap(),
+            900,
+            before..=after,
         );
     }
     let (status, body) = service.decide(&review_id, &review_hash, "approve");
@@ -1242,6 +1246,25 @@ fn a_busy_database_is_refused_after_a_bounded_wait() {
     site.request(A, "review");
 }
 
+fn unix_now() -> i64 {
+    SystemClock.now_unix_seconds()
+}
+
+/// `created_at` and `expires_at` come from separate clock reads that can
+/// straddle a second, so each is bounded by the request window on its own.
+fn assert_requested_lifetime(
+    created_at: i64,
+    expires_at: i64,
+    seconds: i64,
+    window: std::ops::RangeInclusive<i64>,
+) {
+    assert!(window.contains(&created_at), "{created_at} {window:?}");
+    assert!(
+        window.contains(&(expires_at - seconds)),
+        "{expires_at} - {seconds} {window:?}"
+    );
+}
+
 #[test]
 fn approval_requests_are_bounded_reused_and_always_expire() {
     let site = Site::migrated();
@@ -1264,6 +1287,7 @@ fn approval_requests_are_bounded_reused_and_always_expire() {
     }
     assert_eq!(site.state(), empty);
 
+    let before = unix_now();
     let first = request("600");
     assert_eq!(first["created"], true);
     // Same scope: the pending request and its original expiry are kept.
@@ -1275,10 +1299,23 @@ fn approval_requests_are_bounded_reused_and_always_expire() {
     let shorter = request("120");
     assert_eq!(shorter["created"], true);
     assert_ne!(shorter["approval_id"], first["approval_id"]);
+    let after = unix_now();
     let store = site.store();
-    for approval in store.try_list_pending().unwrap() {
-        let lifetime = approval.expires_at.unwrap() - approval.created_at;
-        assert!([120, 600].contains(&lifetime), "{lifetime}");
+    let pending = store.try_list_pending().unwrap();
+    assert_eq!(pending.len(), 2);
+    for approval in pending {
+        let seconds = if approval.id == text(&first["approval_id"]) {
+            600
+        } else {
+            assert_eq!(approval.id, text(&shorter["approval_id"]));
+            120
+        };
+        assert_requested_lifetime(
+            approval.created_at,
+            approval.expires_at.unwrap(),
+            seconds,
+            before..=after,
+        );
         assert!(!approval.one_time);
     }
 
