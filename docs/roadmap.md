@@ -85,7 +85,7 @@ Open items in the [MVP task list](mvp-task-list.md):
 | [Round 25](round-25-decisions.md) | First-run wizard, `impkeeper setup`, project and profile wizards | WP01 and owning packages |
 | [Round 26](round-26-decisions.md) | Compression-compatibility detection | WP07; WP10/13 display |
 | [Round 28](round-28-decisions.md) | Interface levels, contextual surfacing, habit adaptation (study and visual round first) | WP12 |
-| [Round 31](round-31-decisions.md) | Pairing phones (QR) and worker nodes (8-character code); identity only, no remote execution | WP02; WP05, WP12/13, WP16 |
+| [Round 31](round-31-decisions.md) | Pairing phones (QR) and worker nodes (8-character code); identity only, no remote execution; [QR pairing slice](packages/WP02-security-vault.md#next-slice--pair-a-phone-by-qr-code) proposed | WP02; WP05, WP12/13, WP16 |
 
 ## Highest risks
 
