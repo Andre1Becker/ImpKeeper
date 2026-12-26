@@ -15,7 +15,7 @@ use impkeeper_orchestrator::{CheckpointDraft, Orchestrator};
 use impkeeper_providers::fixture_server::{FixtureResponse, FixtureServer};
 use impkeeper_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use impkeeper_security::approvals::ApprovalStore;
-use impkeeper_storage::{JournalState, NewEffect, ReplayOutcome};
+use impkeeper_storage::{EmergencyTaskRef, JournalState, NewEffect, ReplayOutcome};
 use serde_json::json;
 
 const PROJECT: &str = "project-a";
@@ -344,6 +344,113 @@ fn pending_approval_waits_without_dispatch_or_report_io() {
     assert_eq!(task.resume_policy, ResumePolicy::Manual);
     let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
     assert!(orch.database().get_journal(&idem_key).is_err());
+}
+
+/// ADR 0160 same-second boundary: a runner tick in the emergency-stop
+/// activation second (the stop is already released again) refuses to submit a
+/// dead-on-arrival approval, spends no provider turn and parks the task in the
+/// normal waiting-for-approval state. After the clock second advances, a
+/// resumed tick submits a fresh post-stop approval and makes exactly one
+/// provider request before waiting for the owner again.
+#[test]
+fn same_second_emergency_stop_refusal_waits_then_resumes_after_the_second_advances() {
+    struct SharedClock(Arc<FixedClock>);
+    impl Clock for SharedClock {
+        fn now_unix_seconds(&self) -> i64 {
+            self.0.now_unix_seconds()
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("create task");
+    // Activate the stop at 1000 and release the task in that very second:
+    // the watermark is 1000 and the task is selectable again.
+    let activated = orch
+        .database_mut()
+        .activate_emergency_stop("owner", clock.as_ref())
+        .expect("activate stop");
+    orch.database_mut()
+        .release_emergency_stop(
+            "owner",
+            activated.state.version,
+            &[EmergencyTaskRef {
+                project_id: PROJECT.into(),
+                task_id: TASK.into(),
+            }],
+            clock.as_ref(),
+        )
+        .expect("release stop");
+    let approvals = ApprovalStore::open_durable(
+        &db_path,
+        Box::new(SharedClock(Arc::clone(&fixed))),
+        redactor.clone(),
+    )
+    .expect("open durable approvals");
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, false);
+
+    // Tick 1 in the activation second: no provider request, no dead pending
+    // approval row, and the task waits for approval instead of blocking.
+    let first = run_next_task_with_approvals(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        Some(&approvals),
+    )
+    .expect("same-second tick succeeds");
+    assert_eq!(first.outcome, "waiting");
+    assert_eq!(first.status.as_deref(), Some("waiting"));
+    assert_eq!(first.reason.as_deref(), Some("approval"));
+    assert_eq!(first.wait_reason.as_deref(), Some("approval"));
+    assert_eq!(first.provider_turns, 0);
+    assert_eq!(server.request_count(), 0);
+    assert!(
+        approvals.try_list_pending().expect("pending").is_empty(),
+        "no dead-on-arrival pending approval is inserted"
+    );
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.wait_reason.as_deref(), Some("approval"));
+    assert_eq!(task.resume_policy, ResumePolicy::Manual);
+
+    // Tick 2 after the clock second advances: the task is resumed by the
+    // owner, creates one fresh post-stop pending approval and spends exactly
+    // one provider request before returning to the normal approval wait.
+    fixed.set(1_001);
+    let resumed = orch
+        .resume(PROJECT, TASK, task.version, clock.as_ref(), &redactor)
+        .expect("resume waiting task");
+    assert_eq!(resumed.status, TaskStatus::Queued);
+    let second = run_next_task_with_approvals(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        Some(&approvals),
+    )
+    .expect("post-second tick succeeds");
+    assert_eq!(second.outcome, "waiting");
+    assert_eq!(second.reason.as_deref(), Some("approval"));
+    assert_eq!(second.wait_reason.as_deref(), Some("approval"));
+    assert_eq!(second.provider_turns, 1);
+    assert_eq!(server.request_count(), 1);
+    let pending = approvals.try_list_pending().expect("pending");
+    assert_eq!(pending.len(), 1, "one fresh post-stop pending approval");
+    assert_eq!(pending[0].created_at, 1_001);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.resume_policy, ResumePolicy::Manual);
 }
 
 #[test]

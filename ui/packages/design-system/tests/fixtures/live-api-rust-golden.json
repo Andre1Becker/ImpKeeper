@@ -168,6 +168,13 @@
       "content_type": "application/json",
       "status": 200
     },
+    "approval_decision_emergency_stop": {
+      "body": {
+        "error": "emergency_stop_authority"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
     "approval_decision_expired": {
       "body": {
         "error": "approval_expired"
@@ -202,6 +209,33 @@
       },
       "content_type": "application/json",
       "status": 409
+    },
+    "approval_decision_stale_deny": {
+      "body": {
+        "approval": {
+          "approval_id": "approval-000009",
+          "created_at": 1767225600,
+          "credential_scope": [],
+          "decided_at": 1767225600,
+          "decided_by": null,
+          "expires_at": null,
+          "one_time": true,
+          "operation": "run_command",
+          "parameters": {
+            "command": "cargo test --locked -p impkeeper-core"
+          },
+          "project_id": "golden-project",
+          "risk": "R1_low",
+          "scope_hash": "ed599690572ce0960d70f484d944aa6219d753ba4524162ed4b52b4c0ca16faa",
+          "status": "denied",
+          "target": "tests/golden",
+          "task_id": "task-gamma",
+          "tool": "shell"
+        },
+        "contract_version": 16
+      },
+      "content_type": "application/json",
+      "status": 200
     },
     "approvals_list": {
       "body": {
@@ -754,6 +788,13 @@
       },
       "content_type": "application/json",
       "status": 200
+    },
+    "route_scope_pin_approval_same_second": {
+      "body": {
+        "error": "emergency_stop_authority"
+      },
+      "content_type": "application/json",
+      "status": 409
     },
     "route_scope_pin_consumed": {
       "body": {

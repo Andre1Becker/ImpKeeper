@@ -38,6 +38,46 @@ fn event_count(db: &Database) -> usize {
     }
 }
 
+/// ADR 0160: the activation watermark is monotonic. A backward wall-clock
+/// step between two stop epochs must never lower the watermark, so an
+/// approval created between the stepped-back clock and the previous
+/// activation stays stale.
+#[test]
+fn emergency_stop_watermark_is_monotonic_under_a_backward_clock_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, _clock, _path) = open_db(&dir);
+
+    // First stop epoch activates at 2000.
+    db.activate_emergency_stop("owner", &FixedClock::new(2000))
+        .unwrap();
+    assert_eq!(db.emergency_authority_watermark().unwrap(), Some(2000));
+    db.release_emergency_stop("owner", 1, &[], &FixedClock::new(2001))
+        .unwrap();
+
+    // The wall clock steps back to 1900; the second activation must keep
+    // the watermark at >= 2000 (max of previous activation, history maximum
+    // and the stepped-back now).
+    db.activate_emergency_stop("owner", &FixedClock::new(1900))
+        .unwrap();
+    let watermark = db.emergency_authority_watermark().unwrap();
+    assert!(
+        watermark.is_some_and(|value| value >= 2000),
+        "watermark must not go below the previous activation: {watermark:?}"
+    );
+    assert_eq!(watermark, Some(2000));
+    // The gate variant (previous-schema skip-safe path) agrees.
+    assert_eq!(db.emergency_authority_watermark_gate().unwrap(), watermark);
+
+    // An approval created at 1950 (between the stepped-back clock and the
+    // first activation) is still stale against the watermark: the inclusive
+    // boundary rule is `created_at <= watermark`.
+    let created_at = 1950_i64;
+    assert!(
+        created_at <= watermark.unwrap(),
+        "an approval created at 1950 stays stale: 1950 <= {watermark:?}"
+    );
+}
+
 fn events(db: &Database) -> Vec<EventEnvelope> {
     match db.replay("project-a", "task-1", None).expect("replay") {
         ReplayOutcome::Events(page) => page.events,

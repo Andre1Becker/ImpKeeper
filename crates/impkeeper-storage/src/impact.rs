@@ -982,6 +982,22 @@ impl Database {
             {
                 return Err(impact_error("impact_approval_scope_mismatch"));
             }
+            // Expiry keeps its precedence over the emergency-stop watermark
+            // (matching `ApprovalStore::approve`/`revalidate` and
+            // `ExtensionAuthority::verify_extension_approval`): an expired
+            // pre-stop approved impact approval reports
+            // `impact_approval_expired`, not `impact_approval_invalidated`.
+            if matches!(record.status, ApprovalRecordStatus::Approved { .. })
+                && record
+                    .expires_at
+                    .is_some_and(|expires_at| now >= expires_at)
+            {
+                let mut expired = record.clone();
+                expired.status = ApprovalRecordStatus::Expired { at: now };
+                update_approval_record_tx(&tx, &record.status, &expired, redactor)?;
+                tx.commit()?;
+                return Err(impact_error("impact_approval_expired"));
+            }
             if matches!(
                 record.status,
                 ApprovalRecordStatus::Pending | ApprovalRecordStatus::Approved { .. }

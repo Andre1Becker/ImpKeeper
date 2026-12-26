@@ -564,6 +564,13 @@ impl ApprovalStore {
     ) -> Result<String, ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let mut backend = self.inner.lock().expect("approval store lock");
+        // ADR 0160 same-second boundary: a record created in the activation
+        // second (`now <= watermark`) would be dead on arrival, so it is never
+        // inserted; repeated requests in that second fail closed instead of
+        // accumulating unusable pending rows.
+        if predates_stop(backend.emergency_watermark()?, now) {
+            return Err(ApprovalError::EmergencyStop);
+        }
         let provisional = backend.next_id()?;
         let approval = Approval {
             id: provisional,
@@ -583,7 +590,10 @@ impl ApprovalStore {
     /// scope therefore reuses the owner's recorded decision instead of
     /// creating a duplicate request. A pending or approved record that
     /// predates the latest emergency stop (ADR 0160) is left unchanged and a
-    /// new pending request is submitted.
+    /// new pending request is submitted. A submission in the activation
+    /// second itself (`now <= watermark`) is refused with
+    /// `ApprovalError::EmergencyStop` instead of inserting a dead-on-arrival
+    /// record.
     pub fn resolve_or_submit(
         &self,
         scope: ApprovalScope,
@@ -594,6 +604,12 @@ impl ApprovalStore {
         let scope_hash = scope.request_hash();
         let mut backend = self.inner.lock().expect("approval store lock");
         let watermark = backend.emergency_watermark()?;
+        // ADR 0160 same-second boundary: a new record created in the activation
+        // second would be dead on arrival, so the submission itself is
+        // refused instead of inserting an unusable pending row.
+        if predates_stop(watermark, now) {
+            return Err(ApprovalError::EmergencyStop);
+        }
         if let Some(existing) = backend
             .list()?
             .into_iter()
@@ -628,7 +644,10 @@ impl ApprovalStore {
     /// with `ApprovalError::LimitReached`. Returns `(approval_snapshot, created)`
     /// taken under the same lock, so callers never need a second lookup.
     /// Pending records that predate the latest emergency stop (ADR 0160) can
-    /// never be decided, so they are neither reused nor counted.
+    /// never be decided, so they are neither reused nor counted. A submission
+    /// in the activation second itself (`now <= watermark`) is refused with
+    /// `ApprovalError::EmergencyStop` instead of inserting a dead-on-arrival
+    /// pending row that would bypass deduplication and the cap.
     pub fn submit_reusing_pending(
         &self,
         scope: ApprovalScope,
@@ -639,6 +658,14 @@ impl ApprovalStore {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
         let mut backend = self.inner.lock().expect("approval store lock");
+        let watermark = backend.emergency_watermark()?;
+        // ADR 0160 same-second boundary: a new record created in the
+        // activation second would be dead on arrival, so the submission is
+        // refused before any state change instead of inserting an unusable
+        // pending row that would bypass deduplication and the cap.
+        if predates_stop(watermark, now) {
+            return Err(ApprovalError::EmergencyStop);
+        }
         let mut approvals = backend.list()?;
         for approval in &mut approvals {
             if matches!(approval.status, ApprovalStatus::Pending)
@@ -650,7 +677,6 @@ impl ApprovalStore {
                 backend.update(&ApprovalStatus::Pending, approval)?;
             }
         }
-        let watermark = backend.emergency_watermark()?;
         approvals.retain(|approval| !predates_stop(watermark, approval.created_at));
         if let Some(existing) = approvals
             .iter()
@@ -2048,5 +2074,164 @@ mod tests {
         store
             .approve(&fresh_id, &s, "owner", Some(&owner_reauth(3000)))
             .expect("approve after the latest stop");
+    }
+
+    /// ADR 0160 same-second boundary: a submission whose `created_at` would
+    /// land at or before the watermark (the activation second itself) is
+    /// refused with `ApprovalError::EmergencyStop` instead of inserting a
+    /// dead-on-arrival record. Repeated requests in that second neither
+    /// deduplicate nor count against `max_pending`, and stale pending
+    /// records stay excluded while a fresh post-second submission works.
+    #[test]
+    fn same_second_submission_is_refused_and_stale_pending_is_not_counted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("same-second-gate.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let open = |clock: Arc<FixedClock>| {
+            ApprovalStore::open_durable(&path, Box::new(SharedClock(clock)), Redactor::empty())
+                .expect("open durable store")
+        };
+        let store = open(clock.clone());
+        let s = scope(RiskTier::R2Modify);
+
+        // A pre-stop pending record exists before the stop (created_at 1999).
+        clock.set(1999);
+        let stale = store
+            .submit(s.clone(), None, true)
+            .expect("pre-stop submit before activation");
+
+        // Activate the stop at 2000 while the store clock is at 2000: the
+        // activation second itself.
+        {
+            let mut db = Database::open(&path).expect("open db");
+            db.migrate(&FixedClock::new(1000)).expect("migrate");
+            db.activate_emergency_stop("owner", &FixedClock::new(2000))
+                .expect("activate stop");
+        }
+        clock.set(2000);
+        assert_eq!(
+            store.is_stale_against_emergency_stop(1999),
+            Ok(true),
+            "the pre-stop record is stale"
+        );
+        // `submit`, `resolve_or_submit` and `submit_reusing_pending` all refuse
+        // to insert a record with `created_at == watermark`.
+        assert_eq!(
+            store.submit(s.clone(), None, true).err(),
+            Some(ApprovalError::EmergencyStop)
+        );
+        assert_eq!(
+            store.resolve_or_submit(s.clone(), None, true).err(),
+            Some(ApprovalError::EmergencyStop)
+        );
+        assert_eq!(
+            store
+                .submit_reusing_pending(s.clone(), None, true, 64)
+                .err(),
+            Some(ApprovalError::EmergencyStop)
+        );
+        assert_eq!(
+            store.try_list_pending().expect("list").len(),
+            1,
+            "no dead-on-arrival pending row is inserted in the activation second"
+        );
+
+        // Repeated requests in the activation second still refuse (no dedup
+        // bypass, no accumulation).
+        for _ in 0..5 {
+            assert_eq!(
+                store
+                    .submit_reusing_pending(s.clone(), None, true, 64)
+                    .err(),
+                Some(ApprovalError::EmergencyStop)
+            );
+        }
+        assert_eq!(store.try_list_pending().expect("list").len(), 1);
+
+        // The stale pending record is excluded from dedup and the pending cap,
+        // and does not block fresh submissions.
+        // The stale record is not reused: a fresh post-second submission
+        // succeeds and counts normally against the cap.
+        clock.set(2001);
+        let (fresh, created) = store
+            .submit_reusing_pending(s.clone(), None, true, 64)
+            .expect("post-second submission works");
+        assert!(created, "the stale record is not reused");
+        assert_eq!(
+            store.resolve_or_submit(s.clone(), None, true),
+            Ok(fresh.id.clone()),
+            "the fresh record is reused by resolve_or_submit"
+        );
+        let pending = store.try_list_pending().expect("list");
+        assert_eq!(
+            pending.len(),
+            2,
+            "stale pending stays listed, fresh one added"
+        );
+        assert!(
+            pending.iter().any(|approval| approval.id == stale),
+            "the stale pending approval is still listed (deniable)"
+        );
+        // The stale record does not count against the cap: filling to the cap
+        // with fresh scopes leaves room exactly for the fresh pending records.
+        let mut other = scope(RiskTier::R2Modify);
+        other.task_id = "task-cap".into();
+        for index in 0..63 {
+            other.parameters = json!({"index": index});
+            let (approval, created) = store
+                .submit_reusing_pending(other.clone(), None, true, 64)
+                .expect("fresh pending under the cap");
+            assert!(created);
+            let _ = approval;
+        }
+        other.parameters = json!({"index": 64});
+        assert_eq!(
+            store
+                .submit_reusing_pending(other.clone(), None, true, 64)
+                .err(),
+            Some(ApprovalError::LimitReached),
+            "the stale pending record is not counted against max_pending"
+        );
+    }
+
+    /// ADR 0160: a durable store whose database lacks the emergency-stop
+    /// schema fails closed with `StoreUnavailable` (never "no watermark"), so
+    /// no approval decision, consumption or submission silently bypasses the
+    /// gate.
+    #[test]
+    fn durable_store_fails_closed_without_the_emergency_stop_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("missing-schema.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let store =
+            ApprovalStore::open_durable(&path, Box::new(SharedClock(clock)), Redactor::empty())
+                .expect("open durable store");
+        let s = scope(RiskTier::R2Modify);
+        let id = store
+            .submit(s.clone(), None, true)
+            .expect("pre-stop submit");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open raw db");
+            conn.execute_batch("DROP TABLE emergency_stop_history;")
+                .expect("drop emergency schema table");
+        }
+        assert_eq!(
+            store.is_stale_against_emergency_stop(1000),
+            Err(ApprovalError::StoreUnavailable)
+        );
+        assert_eq!(
+            store.submit(s.clone(), None, true),
+            Err(ApprovalError::StoreUnavailable)
+        );
+        assert_eq!(
+            store.approve(&id, &s, "owner", Some(&owner_reauth(1000))),
+            Err(ApprovalError::StoreUnavailable)
+        );
+        assert_eq!(
+            store.revalidate(&id, &s),
+            Err(ApprovalError::StoreUnavailable)
+        );
     }
 }

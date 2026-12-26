@@ -186,6 +186,11 @@ fn approval_label(error: ApprovalError) -> &'static str {
     match error {
         ApprovalError::LimitReached => "extension_approval_limit",
         ApprovalError::SchemaMismatch => SCHEMA_LABEL,
+        // ADR 0160: a submission in the emergency-stop activation second is
+        // dead on arrival; the closest fixed label of the closed set is the
+        // same invalidated-approval label the authority check reports for a
+        // pre-stop approval, so no internals leak.
+        ApprovalError::EmergencyStop => "extension_approval_invalidated",
         _ => APPROVAL_STORE_LABEL,
     }
 }

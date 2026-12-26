@@ -14267,6 +14267,226 @@ mod tests {
         }
 
         #[test]
+        fn product_api_approval_inbox_lists_fresh_pending_before_stale_pending() {
+            // ADR 0160: pending approvals that predate the latest emergency
+            // stop sort after fresh ones, so stale records can never crowd
+            // fresh post-stop approvals out of the 256-entry cap, while a
+            // stale pending approval stays listed (and deniable).
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("inbox-order.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 131);
+            let store = Arc::new(
+                ApprovalStore::open_durable(&db_path, box_clock(&clock), Redactor::empty())
+                    .unwrap(),
+            );
+            // Stale pending records (created at the watermark second) are
+            // submitted before the stop activates; the stop then makes every
+            // one of them stale.
+            let stale_scope = approval_scope(
+                "project-a",
+                "task-stale",
+                RiskTier::R1Low,
+                json!({"report": "stale.txt"}),
+            );
+            let stale_id = store.submit(stale_scope, None, true).unwrap();
+            for index in 0..PRODUCT_APPROVAL_LIST_LIMIT {
+                let scope = approval_scope(
+                    "project-a",
+                    &format!("task-stale-{index:03}"),
+                    RiskTier::R1Low,
+                    json!({"report": "s.txt"}),
+                );
+                store.submit(scope, None, true).unwrap();
+            }
+            writer
+                .activate_emergency_stop("owner", clock.as_ref())
+                .unwrap();
+            drop(writer);
+            // Advance the clock past the watermark and add fresh pending ones.
+            clock.set(NOW + 10);
+            let mut fresh_ids = Vec::new();
+            for index in 0..3 {
+                let scope = approval_scope(
+                    "project-a",
+                    &format!("task-fresh-{index}"),
+                    RiskTier::R1Low,
+                    json!({"report": "fresh.txt"}),
+                );
+                fresh_ids.push(store.submit(scope, None, true).unwrap());
+            }
+            let (server, cert_dir, _audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                value["truncated"], true,
+                "257 stale pending approvals plus 3 fresh exceed the cap"
+            );
+            let approvals = value["approvals"].as_array().unwrap();
+            assert_eq!(approvals.len(), PRODUCT_APPROVAL_LIST_LIMIT);
+            let ids: Vec<&str> = approvals
+                .iter()
+                .map(|item| item["approval_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                &ids[..3],
+                fresh_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                "the three fresh pending approvals come first: {ids:?}"
+            );
+            assert!(
+                approvals[..3]
+                    .iter()
+                    .all(|item| item["task_id"].as_str().unwrap().starts_with("task-fresh")),
+                "fresh pending approvals are never crowded out by stale ones"
+            );
+            // The stale pending approvals stay listed and deniable behind the
+            // fresh ones; the oldest stale record is first among them.
+            assert_eq!(
+                ids[3], stale_id,
+                "stale pending approvals follow the fresh ones in id order: {ids:?}"
+            );
+            assert_eq!(approvals[3]["task_id"], "task-stale");
+            // Denying the stale pending approval directly still works (denial
+            // is not authority); it leaves the inbox.
+            let stale_hash = store
+                .try_get(&stale_id)
+                .unwrap()
+                .unwrap()
+                .scope_hash
+                .clone();
+            reauth(&mut owner);
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &stale_id, "deny", &stale_hash);
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(value["approval"]["status"], "denied");
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_decision_allows_deny_on_stale_and_audits_the_409_refusal() {
+            // ADR 0160: `approve` on a pre-stop approval is refused
+            // `409 {"error":"emergency_stop_authority"}` with the approval left
+            // pending and a blocked audit row carrying the fixed reason;
+            // `deny` stays allowed (denial is not authority, it clears the
+            // inbox) and returns `200` with status `denied`.
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("decision-stale.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 133);
+            let store = Arc::new(
+                ApprovalStore::open_durable(&db_path, box_clock(&clock), Redactor::empty())
+                    .unwrap(),
+            );
+            let stale_scope = approval_scope(
+                "project-a",
+                "task-stale",
+                RiskTier::R1Low,
+                json!({"report": "stale.txt"}),
+            );
+            let stale_id = store.submit(stale_scope.clone(), None, true).unwrap();
+            let stale_hash = stale_scope.request_hash();
+            let deny_scope = approval_scope(
+                "project-a",
+                "task-deny",
+                RiskTier::R1Low,
+                json!({"report": "deny.txt"}),
+            );
+            let deny_id = store.submit(deny_scope.clone(), None, true).unwrap();
+            let deny_hash = deny_scope.request_hash();
+            writer
+                .activate_emergency_stop("owner", clock.as_ref())
+                .unwrap();
+            drop(writer);
+            let (server, cert_dir, audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            // approve is refused with the fixed label and no state change.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &stale_id, "approve", &stale_hash);
+            assert_eq!(status, 409, "{value}");
+            assert_eq!(value, json!({"error": "emergency_stop_authority"}));
+            assert!(matches!(
+                store.get(&stale_id).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            let refused_count: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"emergency_stop_authority\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                refused_count, 1,
+                "the 409 refusal is audited with the fixed reason"
+            );
+            // deny on the (same) stale approval is allowed: 200, status denied,
+            // audited as an allowed decision.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &stale_id, "deny", &stale_hash);
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(value["approval"]["status"], "denied");
+            assert!(matches!(
+                store.get(&stale_id).unwrap().status,
+                ApprovalStatus::Denied { .. }
+            ));
+            let allowed_count: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"approval_deny\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed_count, 1);
+            // A second deny on the now-denied approval is invalid_transition.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &stale_id, "deny", &stale_hash);
+            assert_eq!(status, 409, "{value}");
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+            // A fresh post-stop approval is decidable (positive control).
+            clock.set(NOW + 10);
+            let fresh_scope = approval_scope(
+                "project-a",
+                "task-fresh",
+                RiskTier::R1Low,
+                json!({"report": "fresh.txt"}),
+            );
+            let fresh_id = store.submit(fresh_scope.clone(), None, true).unwrap();
+            let fresh_hash = fresh_scope.request_hash();
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &fresh_id, "approve", &fresh_hash);
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(value["approval"]["status"], "approved");
+            let _ = deny_id;
+            let _ = deny_hash;
+            server.shutdown();
+        }
+
+        #[test]
         fn product_api_approval_decision_requires_fresh_reauth_and_binds_the_scope_hash() {
             let clock = Arc::new(FixedClock::new(NOW));
             let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
@@ -16639,6 +16859,354 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(limit_rows, 1, "one blocked pin_approval_limit audit row");
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_consumption_refuses_pre_stop_approval_after_emergency_stop()
+        {
+            // ADR 0160: route-scope set and clear pin-approval consumption
+            // through the product API refuses a pre-stop approved pin approval
+            // with the fixed `emergency_stop_authority` label and leaves the
+            // stored row and approval unchanged; fresh post-stop set and clear
+            // approvals still work.
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-watermark.sqlite");
+            let _ = open_writer(&clock, &db_path, 141);
+            let store = Arc::new(
+                ApprovalStore::open_durable(&db_path, box_clock(&clock), Redactor::empty())
+                    .unwrap(),
+            );
+            let mut seed = open_writer(&clock, &db_path, 143);
+            let mut draft = RouteScopeSettingDraft {
+                project_id: "project-a".to_string(),
+                scope: RouteScopeKind::Task,
+                scope_ref: "task-1".to_string(),
+                route_mode: RouteMode::Pinned,
+                policy: ProjectPolicy::Standard,
+                local_only: false,
+                allowed_providers: None,
+                pinned_provider: Some("provider-a".to_string()),
+                pinned_model: Some("model-a".to_string()),
+                paid_fallback_authorized: None,
+                pin_change_approved: true,
+            };
+            seed.set_route_scope_setting(&draft, &FixedClock::new(NOW))
+                .expect("seed pinned setting");
+            draft.pin_change_approved = false;
+
+            // Pre-stop approved set and clear approvals (created at NOW before
+            // the stop activates at NOW + 2).
+            let stale_set_scope = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                "task-1",
+                Some("provider-a"),
+                Some("model-b"),
+            );
+            let stale_set_id = store
+                .submit(stale_set_scope.clone(), None, true)
+                .expect("submit stale set");
+            store
+                .approve(&stale_set_id, &stale_set_scope, "owner", None)
+                .expect("approve stale set");
+            let stale_clear_scope =
+                pin_change_approval_scope("project-a", RouteScopeKind::Task, "task-1", None, None);
+            let stale_clear_id = store
+                .submit(stale_clear_scope.clone(), None, true)
+                .expect("submit stale clear");
+            store
+                .approve(&stale_clear_id, &stale_clear_scope, "owner", None)
+                .expect("approve stale clear");
+
+            seed.activate_emergency_stop("owner", &FixedClock::new(NOW + 2))
+                .expect("activate stop");
+            seed.release_emergency_stop("owner", 1, &[], &FixedClock::new(NOW + 3))
+                .expect("release stop");
+            drop(seed);
+
+            let (server, cert_dir, audit_dir) = start_product_pin_watermark_server(
+                Arc::clone(&clock),
+                &db_path,
+                Arc::clone(&store),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            // Stale set approval: 409 emergency_stop_authority, row and
+            // approval unchanged.
+            let stale_set_body = pin_write_body(
+                "task",
+                "task-1",
+                "pinned",
+                "standard",
+                Some("provider-a"),
+                Some("model-b"),
+                Some(&stale_set_id),
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                stale_set_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "stale set pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "emergency_stop_authority"})
+            );
+            assert!(matches!(
+                store.try_get(&stale_set_id).unwrap().unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+
+            // Stale clear approval: 409 emergency_stop_authority, pinned row
+            // and approval unchanged.
+            let stale_clear_body = json!({
+                "action": "clear",
+                "scope": "task",
+                "scope_ref": "task-1",
+                "approval_id": stale_clear_id,
+            });
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                stale_clear_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "stale clear pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "emergency_stop_authority"})
+            );
+            assert!(matches!(
+                store.try_get(&stale_clear_id).unwrap().unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let listed: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(listed["settings"][0]["pinned_model"], "model-a");
+
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"emergency_stop_authority\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                blocked, 2,
+                "both stale refusals are audited with the fixed reason"
+            );
+
+            // Fresh post-stop set approval works end to end.
+            clock.set(NOW + 5);
+            let (status, fresh_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-1", Some("provider-a"), Some("model-b")),
+            );
+            assert_eq!(status, 200, "{fresh_req}");
+            let fresh_set_id = fresh_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let fresh_set_hash = fresh_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &fresh_set_id,
+                "approve",
+                &fresh_set_hash,
+            );
+            assert_eq!(status, 200);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                fresh_set_body(&fresh_set_id).to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "fresh set pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["setting"]["pinned_model"], "model-b");
+
+            // Fresh post-stop clear approval works end to end.
+            let (status, fresh_clear_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_clear_request_body("task", "task-1"),
+            );
+            assert_eq!(status, 200, "{fresh_clear_req}");
+            let fresh_clear_id = fresh_clear_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let fresh_clear_hash = fresh_clear_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &fresh_clear_id,
+                "approve",
+                &fresh_clear_hash,
+            );
+            assert_eq!(status, 200);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                json!({
+                    "action": "clear",
+                    "scope": "task",
+                    "scope_ref": "task-1",
+                    "approval_id": fresh_clear_id,
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "fresh clear pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let listed: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(listed["settings"], json!([]));
+            server.shutdown();
+        }
+
+        fn fresh_set_body(approval_id: &str) -> Value {
+            pin_write_body(
+                "task",
+                "task-1",
+                "pinned",
+                "standard",
+                Some("provider-a"),
+                Some("model-b"),
+                Some(approval_id),
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn start_product_pin_watermark_server(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            store: Arc<ApprovalStore>,
+        ) -> (RunningServer, TempDir, TempDir) {
+            let product_db = open_writer(&clock, db_path, 145);
+            let control_db = open_writer(&clock, db_path, 147);
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn = dyn_clock(&clock);
+            let clock_control = dyn_clock(&clock);
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                allowed_projects: vec!["project-a".into()],
+                product_read_only: false,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let redactor = Redactor::empty();
+            let control = StorageProductControl::new(control_db, clock_control, redactor.clone())
+                .with_approvals(Arc::clone(&store));
+            let server = start_server_with_product_api(
+                config,
+                clock_dyn,
+                audit,
+                redactor,
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                Arc::new(StorageProductData::new(product_db)),
+                Some(Arc::new(control)),
+                Some(Arc::new(ApprovalStoreSource::new(Arc::clone(&store)))),
+                None,
+            )
+            .unwrap();
+            (server, cert_dir, audit_dir)
+        }
+
+        #[test]
+        fn product_api_approval_decision_fails_closed_without_the_emergency_stop_schema() {
+            // ADR 0160: a durable store on a database lacking the emergency-stop
+            // schema fails closed with `503 source_unavailable` and leaves the
+            // approval pending (never silently allowing the decision).
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("missing-emergency-schema.sqlite");
+            let _ = open_writer(&clock, &db_path, 149);
+            let store = Arc::new(
+                ApprovalStore::open_durable(&db_path, box_clock(&clock), Redactor::empty())
+                    .unwrap(),
+            );
+            let scope = approval_scope(
+                "project-a",
+                "task-schema",
+                RiskTier::R1Low,
+                json!({"report": "schema.txt"}),
+            );
+            let id = store.submit(scope.clone(), None, true).unwrap();
+            let hash = scope.request_hash();
+            {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                conn.execute_batch("DROP TABLE emergency_stop_history;")
+                    .expect("drop emergency schema table");
+            }
+            let (server, cert_dir, _) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &id, "approve", &hash);
+            assert_eq!(status, 503, "{value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(matches!(
+                store.try_get(&id).unwrap().unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server.shutdown();
         }
 
         #[test]

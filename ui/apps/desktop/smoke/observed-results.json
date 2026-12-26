@@ -14,12 +14,12 @@
   "artifacts": {
     "binary": {
       "label": "ui/apps/desktop/src-tauri/target/release/impkeeper-desktop",
-      "bytes": 13667712,
+      "bytes": 13667456,
       "mib": 13.03
     },
     "webDist": {
       "label": "ui/dist/web",
-      "bytes": 5162761,
+      "bytes": 5162747,
       "mib": 4.92
     }
   },
@@ -33,50 +33,50 @@
         "width": 1005,
         "height": 542
       },
-      "spawnToReadyMs": 783.5,
+      "spawnToReadyMs": 866.1,
       "boot": {
-        "shellRootMs": 186,
-        "readyMs": 409,
+        "shellRootMs": 195,
+        "readyMs": 430,
         "readySignal": {
-          "shellRootMs": 186,
-          "readyMs": 409
+          "shellRootMs": 195,
+          "readyMs": 430
         },
         "readySignalMatchesReport": true
       },
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 698532,
-          "pssKiB": 414934,
-          "hwmKiB": 698532,
-          "rootRssKiB": 260168,
-          "rootPssKiB": 145441,
-          "rootHwmKiB": 260168
+          "rssKiB": 697728,
+          "pssKiB": 412335,
+          "hwmKiB": 697728,
+          "rootRssKiB": 259568,
+          "rootPssKiB": 144911,
+          "rootHwmKiB": 259568
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 848320,
-          "pssKiB": 555617,
-          "hwmKiB": 848320,
-          "rootRssKiB": 263460,
-          "rootPssKiB": 146653,
-          "rootHwmKiB": 263460
+          "rssKiB": 841636,
+          "pssKiB": 548843,
+          "hwmKiB": 841724,
+          "rootRssKiB": 263476,
+          "rootPssKiB": 146739,
+          "rootHwmKiB": 263476
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 795028,
-          "pssKiB": 502322,
-          "hwmKiB": 846904,
-          "rootRssKiB": 263408,
-          "rootPssKiB": 146601,
-          "rootHwmKiB": 263408
+          "rssKiB": 792572,
+          "pssKiB": 499779,
+          "hwmKiB": 841672,
+          "rootRssKiB": 263424,
+          "rootPssKiB": 146687,
+          "rootHwmKiB": 263424
         }
       },
       "timings": {
-        "scenarioSwitchMs": 13,
-        "scenarioSwitchGoalMs": 36,
-        "layoutSwitchMs": 28.333333333333332,
-        "paletteOpenMs": 30,
+        "scenarioSwitchMs": 14,
+        "scenarioSwitchGoalMs": 34,
+        "layoutSwitchMs": 28,
+        "paletteOpenMs": 31,
         "replayProbeMs": 31
       },
       "checks": {
@@ -89,58 +89,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
@@ -168,51 +152,51 @@
         "width": 1005,
         "height": 542
       },
-      "spawnToReadyMs": 767.3,
+      "spawnToReadyMs": 745.8,
       "boot": {
-        "shellRootMs": 182,
-        "readyMs": 398,
+        "shellRootMs": 175,
+        "readyMs": 382,
         "readySignal": {
-          "shellRootMs": 182,
-          "readyMs": 398
+          "shellRootMs": 175,
+          "readyMs": 382
         },
         "readySignalMatchesReport": true
       },
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 694924,
-          "pssKiB": 409809,
-          "hwmKiB": 694924,
-          "rootRssKiB": 259896,
-          "rootPssKiB": 145254,
-          "rootHwmKiB": 259896
+          "rssKiB": 695232,
+          "pssKiB": 409956,
+          "hwmKiB": 695232,
+          "rootRssKiB": 259984,
+          "rootPssKiB": 145343,
+          "rootHwmKiB": 259984
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 941960,
-          "pssKiB": 649388,
-          "hwmKiB": 943476,
-          "rootRssKiB": 263176,
-          "rootPssKiB": 146454,
-          "rootHwmKiB": 263176
+          "rssKiB": 943984,
+          "pssKiB": 651632,
+          "hwmKiB": 943984,
+          "rootRssKiB": 263180,
+          "rootPssKiB": 146459,
+          "rootHwmKiB": 263180
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 929240,
-          "pssKiB": 636668,
-          "hwmKiB": 943420,
-          "rootRssKiB": 263120,
-          "rootPssKiB": 146398,
-          "rootHwmKiB": 263120
+          "rssKiB": 929772,
+          "pssKiB": 637036,
+          "hwmKiB": 942872,
+          "rootRssKiB": 263128,
+          "rootPssKiB": 146407,
+          "rootHwmKiB": 263152
         }
       },
       "timings": {
         "scenarioSwitchMs": 13,
         "scenarioSwitchGoalMs": 40,
-        "layoutSwitchMs": 28.666666666666668,
-        "paletteOpenMs": 29,
-        "replayProbeMs": 29
+        "layoutSwitchMs": 32.333333333333336,
+        "paletteOpenMs": 31,
+        "replayProbeMs": 30
       },
       "checks": {
         "total": 192,
@@ -224,58 +208,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
@@ -303,50 +271,50 @@
         "width": 1005,
         "height": 542
       },
-      "spawnToReadyMs": 780.1,
+      "spawnToReadyMs": 810.4,
       "boot": {
-        "shellRootMs": 186,
-        "readyMs": 393,
+        "shellRootMs": 194,
+        "readyMs": 424,
         "readySignal": {
-          "shellRootMs": 186,
-          "readyMs": 393
+          "shellRootMs": 194,
+          "readyMs": 424
         },
         "readySignalMatchesReport": true
       },
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 695480,
-          "pssKiB": 410600,
-          "hwmKiB": 695480,
-          "rootRssKiB": 260600,
-          "rootPssKiB": 145813,
-          "rootHwmKiB": 260600
+          "rssKiB": 697040,
+          "pssKiB": 411973,
+          "hwmKiB": 697040,
+          "rootRssKiB": 259500,
+          "rootPssKiB": 144885,
+          "rootHwmKiB": 259500
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 961556,
-          "pssKiB": 669323,
-          "hwmKiB": 961556,
-          "rootRssKiB": 263784,
-          "rootPssKiB": 146917,
-          "rootHwmKiB": 263784
+          "rssKiB": 979184,
+          "pssKiB": 686660,
+          "hwmKiB": 979184,
+          "rootRssKiB": 263408,
+          "rootPssKiB": 146713,
+          "rootHwmKiB": 263408
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 948564,
-          "pssKiB": 655947,
-          "hwmKiB": 960500,
-          "rootRssKiB": 263728,
-          "rootPssKiB": 146861,
-          "rootHwmKiB": 263728
+          "rssKiB": 965408,
+          "pssKiB": 672884,
+          "hwmKiB": 978288,
+          "rootRssKiB": 263352,
+          "rootPssKiB": 146657,
+          "rootHwmKiB": 263352
         }
       },
       "timings": {
-        "scenarioSwitchMs": 13,
-        "scenarioSwitchGoalMs": 38,
-        "layoutSwitchMs": 31.333333333333332,
-        "paletteOpenMs": 27,
+        "scenarioSwitchMs": 19,
+        "scenarioSwitchGoalMs": 43,
+        "layoutSwitchMs": 30.666666666666668,
+        "paletteOpenMs": 30,
         "replayProbeMs": 31
       },
       "checks": {
@@ -359,58 +327,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
@@ -431,21 +383,21 @@
     }
   ],
   "medians": {
-    "spawnToReadyMs": 780.1,
-    "inPageReadyMs": 398,
-    "startupTotalRssKiB": 695480,
-    "startupRootRssKiB": 260168,
-    "idleTotalRssKiB": 929240,
-    "idleTotalPssKiB": 636668,
-    "idleRootRssKiB": 263408,
-    "idleRootPssKiB": 146601,
-    "idleMedianSummedPerProcessHwmKiB": 943420,
-    "idleMaxRecordedSummedPerProcessHwmKiB": 960500,
+    "spawnToReadyMs": 810.4,
+    "inPageReadyMs": 424,
+    "startupTotalRssKiB": 697040,
+    "startupRootRssKiB": 259568,
+    "idleTotalRssKiB": 929772,
+    "idleTotalPssKiB": 637036,
+    "idleRootRssKiB": 263352,
+    "idleRootPssKiB": 146657,
+    "idleMedianSummedPerProcessHwmKiB": 942872,
+    "idleMaxRecordedSummedPerProcessHwmKiB": 978288,
     "idleProcessCount": 3,
-    "scenarioSwitchMs": 13,
-    "scenarioSwitchGoalMs": 38,
-    "layoutSwitchMs": 28.666666666666668,
-    "paletteOpenMs": 29,
+    "scenarioSwitchMs": 14,
+    "scenarioSwitchGoalMs": 40,
+    "layoutSwitchMs": 30.666666666666668,
+    "paletteOpenMs": 31,
     "replayProbeMs": 31
   },
   "ok": true

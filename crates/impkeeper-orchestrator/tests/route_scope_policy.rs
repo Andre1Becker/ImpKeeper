@@ -2164,3 +2164,115 @@ fn pin_change_refuses_pre_stop_approval_after_emergency_stop() {
         .expect("fresh post-stop pin change");
     assert_eq!(stored.pinned_model.as_deref(), Some("gpt"));
 }
+
+/// ADR 0160: the `clear` route-scope path consumes a pin-change approval the
+/// same way `set` does, so a pre-stop approved clear approval is refused with
+/// the fixed `pin_approval_emergency_stop` label and a post-stop one works.
+#[test]
+fn clear_route_scope_setting_refuses_pre_stop_pin_approval_after_emergency_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("pin-clear-watermark.sqlite");
+    let registry_path = dir.path().join("registry-clear-watermark.sqlite");
+    let clock = FixedClock::new(NOW);
+    let shared = Arc::new(FixedClock::new(NOW));
+    let mut orch = open_orch(&db_path, &clock);
+    let _registry = open_registry(&registry_path, &shared);
+    create_task(&mut orch, &clock, "clear-task");
+    let approvals = ApprovalStore::open_durable(
+        &db_path,
+        Box::new(SharedClock(shared.clone())),
+        Redactor::empty(),
+    )
+    .expect("open durable approvals");
+
+    // Pin a model pre-stop so the clear has something to consume.
+    let mut pin = draft(PROJECT, RouteScopeKind::Task, "clear-task");
+    pin.pinned_model = Some("gpt".into());
+    let set_scope = pin_change_approval_scope(
+        PROJECT,
+        RouteScopeKind::Task,
+        "clear-task",
+        None,
+        Some("gpt"),
+    );
+    let set_id = approvals.submit(set_scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&set_id, &set_scope, "owner", None)
+        .unwrap();
+    orch.set_route_scope_setting(
+        pin,
+        Some(PinChangeApproval {
+            approvals: &approvals,
+            approval_id: &set_id,
+        }),
+        &FixedClock::new(NOW + 1),
+    )
+    .expect("pre-stop pin");
+
+    // Pre-stop approved clear approval.
+    let stale_scope =
+        pin_change_approval_scope(PROJECT, RouteScopeKind::Task, "clear-task", None, None);
+    let stale_id = approvals.submit(stale_scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&stale_id, &stale_scope, "owner", None)
+        .expect("approve pre-stop");
+
+    // Emergency stop at NOW + 2, released at NOW + 3: the watermark stays.
+    shared.set(NOW + 2);
+    orch.database_mut()
+        .activate_emergency_stop("owner", &FixedClock::new(NOW + 2))
+        .expect("activate stop");
+    shared.set(NOW + 3);
+    orch.database_mut()
+        .release_emergency_stop("owner", 1, &[], &FixedClock::new(NOW + 3))
+        .expect("release stop");
+
+    assert_eq!(
+        label(orch.clear_route_scope_setting(
+            PROJECT,
+            RouteScopeKind::Task,
+            "clear-task",
+            Some(PinChangeApproval {
+                approvals: &approvals,
+                approval_id: &stale_id,
+            }),
+            &FixedClock::new(NOW + 4)
+        )),
+        "pin_approval_emergency_stop"
+    );
+    assert!(
+        orch.database()
+            .route_scope_setting(PROJECT, RouteScopeKind::Task, "clear-task")
+            .unwrap()
+            .is_some(),
+        "the pinned model survives the refused clear"
+    );
+
+    // A fresh post-stop clear approval works.
+    shared.set(NOW + 5);
+    let fresh_scope =
+        pin_change_approval_scope(PROJECT, RouteScopeKind::Task, "clear-task", None, None);
+    let fresh_id = approvals.submit(fresh_scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&fresh_id, &fresh_scope, "owner", None)
+        .expect("approve post-stop");
+    let cleared = orch
+        .clear_route_scope_setting(
+            PROJECT,
+            RouteScopeKind::Task,
+            "clear-task",
+            Some(PinChangeApproval {
+                approvals: &approvals,
+                approval_id: &fresh_id,
+            }),
+            &FixedClock::new(NOW + 6),
+        )
+        .expect("fresh post-stop clear");
+    assert!(cleared.is_some());
+    assert!(
+        orch.database()
+            .route_scope_setting(PROJECT, RouteScopeKind::Task, "clear-task")
+            .unwrap()
+            .is_none()
+    );
+}

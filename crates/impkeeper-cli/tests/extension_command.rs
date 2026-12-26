@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use impkeeper_core::clock::SystemClock;
+use impkeeper_core::clock::{Clock, FixedClock, SystemClock};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::{CatalogFilter, Orchestrator, ScopeContext};
@@ -1319,15 +1319,23 @@ fn an_active_emergency_stop_gates_pre_stop_extension_approvals() {
     let (status, body) = service.post("/api/v1/emergency-stop", &json!({}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["emergency_stop"]["active"], true);
+    let activated_at = body["emergency_stop"]["activated_at"]
+        .as_i64()
+        .expect("emergency stop activated_at");
     // The pre-stop pending approval is stale against the watermark: the
     // decision route refuses it with the fixed 409 label, no state change.
     let (status, body) = service.decide(&stale_id, &stale_hash, "approve");
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"], "emergency_stop_authority");
     // A request created after the activation is decidable and works. The
-    // watermark is the activation second on the system clock, so the fresh
-    // request must land in a later second to be strictly after it.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // watermark is the activation second on the system clock, so poll with a
+    // bound until the clock second has strictly passed it instead of a fixed
+    // wall-clock sleep.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while SystemClock.now_unix_seconds() <= activated_at {
+        assert!(Instant::now() < deadline, "clock did not pass activated_at");
+        thread::sleep(Duration::from_millis(25));
+    }
     let (id, hash) = site.request(A, "review");
     service.reauth();
     let (status, body) = service.decide(&id, &hash, "approve");
@@ -1344,6 +1352,54 @@ fn an_active_emergency_stop_gates_pre_stop_extension_approvals() {
     let (_, report) = service.get("/api/v1/emergency-stop");
     assert_eq!(report["emergency_stop"]["active"], true);
     service.stop();
+}
+
+/// ADR 0160 same-second boundary: an extension approval request made at or
+/// before the emergency-stop watermark is refused with the fixed
+/// `extension_approval_invalidated` label and writes no pending approval; a
+/// request after the watermark succeeds.
+#[test]
+fn extension_approval_request_in_the_watermark_second_is_refused() {
+    let site = Site::migrated();
+    site.install(A);
+    let stated = SystemClock.now_unix_seconds();
+    // Activate the stop with a watermark slightly ahead of the wall clock so
+    // the request below deterministically lands at or before the watermark.
+    let activated_at = stated + 2;
+    {
+        let mut db = Database::open(&site.db).unwrap();
+        db.activate_emergency_stop("owner", &FixedClock::new(activated_at))
+            .expect("activate stop");
+    }
+    let approvals_before: i64 = rusqlite::Connection::open(&site.db)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM approvals", [], |row| row.get(0))
+        .unwrap();
+    site.refused(
+        A,
+        "request-approval",
+        &target(&["--operation", "review"]),
+        "extension_approval_invalidated",
+    );
+    let approvals_after: i64 = rusqlite::Connection::open(&site.db)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM approvals", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        approvals_after, approvals_before,
+        "no dead-on-arrival approval is inserted"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while SystemClock.now_unix_seconds() <= activated_at {
+        assert!(Instant::now() < deadline, "clock did not pass activated_at");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let (id, _) = site.request(A, "review");
+    let pending = site.store().try_get(&id).unwrap().unwrap();
+    assert!(
+        pending.created_at > activated_at,
+        "the fresh request is created after the watermark"
+    );
 }
 
 #[test]

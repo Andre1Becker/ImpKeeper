@@ -410,14 +410,40 @@ impl Database {
             Some(state) => (state.version + 1, state.stop_epoch + 1),
             None => (1, 1),
         };
+        // ADR 0160: the activation watermark is monotonic. A backward
+        // wall-clock step (NTP correction) must never resurrect authority
+        // created before an earlier stop, so the stored `activated_at` never
+        // goes below the previous epoch's watermark (also bounded by the
+        // maximum activation recorded in the append-only history).
+        let max_history_activation: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT MAX(recorded_at) FROM emergency_stop_history WHERE action = 'activated'",
+                [],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        let activated_at = current
+            .as_ref()
+            .and_then(|state| state.activated_at)
+            .into_iter()
+            .chain(max_history_activation.flatten())
+            .chain([now])
+            .max()
+            .unwrap_or(now);
         tx.execute(
             "INSERT INTO emergency_stop_state
                 (id, active, version, stop_epoch, last_actor, activated_at, released_at, updated_at)
-             VALUES (1, 1, ?1, ?2, ?3, ?4, NULL, ?4)
+             VALUES (1, 1, ?1, ?2, ?3, ?4, NULL, ?5)
              ON CONFLICT (id) DO UPDATE SET
                 active = 1, version = ?1, stop_epoch = ?2, last_actor = ?3,
-                activated_at = ?4, released_at = NULL, updated_at = ?4",
-            params![i64::from(version), i64::from(epoch), actor, now],
+                activated_at = ?4, released_at = NULL, updated_at = ?5",
+            params![
+                i64::from(version),
+                i64::from(epoch),
+                actor,
+                activated_at,
+                now
+            ],
         )?;
         tx.execute(
             "INSERT INTO emergency_stop_history (version, action, actor, stop_epoch, recorded_at)

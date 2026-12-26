@@ -387,8 +387,15 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     // Pending approvals in the project for the real inbox, decision and
     // route-scope pin-approval routes: one to approve, one to deny, one for a
     // scope mismatch and a later before-reauth refusal, and one already past
-    // its expiry at the fixed fixture clock instant.
-    let approval_store = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(clock)))));
+    // its expiry at the fixed fixture clock instant. The shared store is
+    // durable over the fixture database, so the ADR 0160 watermark gate reads
+    // the stop state from the same database and a contract-version-9 pin
+    // change consumes the exact one-time approval.
+    let approval_store = Arc::new(ApprovalStore::open_durable(
+        &db_path,
+        Box::new(SharedClock(Arc::clone(clock))),
+        Redactor::empty(),
+    )?);
     let approval_scope = |task_id: &str,
                           tool: &str,
                           operation: &str,
@@ -418,7 +425,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         RiskTier::R2Modify,
     );
     let approve_hash = approve_scope.request_hash();
-    let approve_id = approval_store.submit(approve_scope, Some(NOW + 3600), false)?;
+    let approve_id = approval_store.submit(approve_scope.clone(), Some(NOW + 3600), false)?;
     let deny_scope = approval_scope(
         "task-beta",
         "shell",
@@ -429,7 +436,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         RiskTier::R3Sensitive,
     );
     let deny_hash = deny_scope.request_hash();
-    let deny_id = approval_store.submit(deny_scope, None, true)?;
+    let deny_id = approval_store.submit(deny_scope.clone(), None, true)?;
     let mismatch_scope = approval_scope(
         "task-alpha",
         "filesystem",
@@ -440,7 +447,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         RiskTier::R1Low,
     );
     let mismatch_hash = mismatch_scope.request_hash();
-    let mismatch_id = approval_store.submit(mismatch_scope, Some(NOW + 7200), false)?;
+    let mismatch_id = approval_store.submit(mismatch_scope.clone(), Some(NOW + 7200), false)?;
     let expired_scope = approval_scope(
         "task-alpha",
         "filesystem",
@@ -451,8 +458,8 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         RiskTier::R0Observe,
     );
     let expired_hash = expired_scope.request_hash();
-    let expired_id = approval_store.submit(expired_scope, Some(NOW), false)?;
-    // The control bridge shares the same in-memory approval store so a
+    let expired_id = approval_store.submit(expired_scope.clone(), Some(NOW), false)?;
+    // The control bridge shares the same durable approval store so a
     // contract-version-9 pin change consumes the exact one-time approval.
     let control: Arc<dyn ProductControlSource> = Arc::new(
         StorageProductControl::new(control_db, Arc::clone(&clock_dyn), redactor)
@@ -1456,6 +1463,20 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "route-scope pin consumed"
     );
     // An active global emergency stop refuses a resume as `control_blocked`.
+    // ADR 0160: a pre-stop pending approval requested at the fixed clock
+    // instant; the stop below activates at that same instant, so this
+    // approval becomes stale against the durable watermark.
+    let stale_decision_scope = approval_scope(
+        "task-gamma",
+        "shell",
+        "run_command",
+        "tests/golden",
+        json!({ "command": "cargo test --locked -p impkeeper-core" }),
+        &[],
+        RiskTier::R1Low,
+    );
+    let stale_decision_hash = stale_decision_scope.request_hash();
+    let stale_decision_id = approval_store.submit(stale_decision_scope, None, true)?;
     let emergency_stop = post_json(
         addr,
         "/api/v1/emergency-stop",
@@ -1542,6 +1563,32 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         emergency_stop_release_version_conflict.status, 409,
         "emergency stop release version conflict"
     );
+    // ADR 0160: with the stop active at the fixed clock instant, a pin-approval
+    // request in that very activation second is refused with the fixed
+    // `emergency_stop_authority` label instead of inserting a dead record.
+    let pin_approval_same_second = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "action": "set",
+            "scope": "task",
+            "scope_ref": "task-same-second",
+            "pinned_provider": "provider-a",
+            "pinned_model": "model-a",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        pin_approval_same_second.status, 409,
+        "pin approval request in the activation second"
+    );
+    assert_eq!(
+        json_body(&pin_approval_same_second)["error"],
+        json!("emergency_stop_authority"),
+        "same-second pin approval request label"
+    );
     let emergency_stop_release = post_json(
         addr,
         release_path,
@@ -1564,6 +1611,50 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         json_body(&emergency_stop_get_after_release)["emergency_stop"]["active"],
         json!(false),
         "emergency stop get after release reports inactive"
+    );
+    // ADR 0160: with the released stop's watermark still in force, approving
+    // the pre-stop pending approval created at the fixed clock instant is
+    // refused with the fixed `emergency_stop_authority` label; `deny` stays
+    // allowed with 200 and status denied (denial is not authority).
+    let decision_reauth = post_json(
+        addr,
+        "/api/v1/auth/reauth",
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "password": OWNER_REAUTH_SECRET }).to_string(),
+    );
+    assert_eq!(decision_reauth.status, 200, "decision reauth");
+    let approval_decision_emergency_stop = post_json(
+        addr,
+        &decision_path(&stale_decision_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": stale_decision_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_emergency_stop.status, 409,
+        "approval decision emergency stop refusal"
+    );
+    assert_eq!(
+        json_body(&approval_decision_emergency_stop)["error"],
+        json!("emergency_stop_authority"),
+        "approval decision emergency stop refusal label"
+    );
+    // A `deny` on the same stale approval stays allowed: 200, status denied.
+    let approval_decision_stale_deny = post_json(
+        addr,
+        &decision_path(&stale_decision_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "deny", "expected_scope_hash": stale_decision_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_stale_deny.status, 200,
+        "stale approval deny stays allowed"
+    );
+    assert_eq!(
+        json_body(&approval_decision_stale_deny)["approval"]["status"],
+        json!("denied")
     );
 
     let extensions_list = get(
@@ -1619,8 +1710,13 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "emergency_stop_release_version_conflict": response_record(
             &emergency_stop_release_version_conflict,
         ),
+        "route_scope_pin_approval_same_second": response_record(&pin_approval_same_second),
         "emergency_stop_release": response_record(&emergency_stop_release),
         "emergency_stop_get_after_release": response_record(&emergency_stop_get_after_release),
+        "approval_decision_emergency_stop": response_record(
+            &approval_decision_emergency_stop,
+        ),
+        "approval_decision_stale_deny": response_record(&approval_decision_stale_deny),
         "steer_success": response_record(&steer_success),
         "steer_version_conflict": response_record(&steer_version_conflict),
         "steer_invalid_transition": response_record(&steer_invalid_transition),

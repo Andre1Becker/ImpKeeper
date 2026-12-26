@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the WP13 product API contract version 15.
+ * the WP13 product API contract version 16.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -850,7 +850,7 @@ export function liveErrorLabel(error: string): string {
     case 'approval_expired':
       return 'Approval expired';
     case 'emergency_stop_authority':
-      return 'Approval predates the active emergency stop; request a fresh approval after release';
+      return 'Approval predates the latest emergency stop; request a fresh approval';
     case 'pin_approval_required':
       return 'Pin change requires an approval';
     case 'pin_approval_missing':

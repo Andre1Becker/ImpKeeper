@@ -15,10 +15,10 @@ use impkeeper_core::impact::{
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::{TaskStatus, WaitReason};
 use impkeeper_storage::{
-    ApprovalRecord, ApprovalRecordStatus, DurableApprovalStore, IMPACT_APPROVAL_OPERATION,
-    IMPACT_APPROVAL_RISK, IMPACT_APPROVAL_TOOL, IMPACT_BUDGET_SCHEMA_REASON,
-    ImpactAdmissionOutcome, ImpactAdmitRequest, LeaseProof, MIGRATIONS, NewEffect,
-    PendingImpactApproval, ReplayOutcome, StorageError,
+    ApprovalRecord, ApprovalRecordStatus, DurableApprovalStore, EmergencyTaskRef,
+    IMPACT_APPROVAL_OPERATION, IMPACT_APPROVAL_RISK, IMPACT_APPROVAL_TOOL,
+    IMPACT_BUDGET_SCHEMA_REASON, ImpactAdmissionOutcome, ImpactAdmitRequest, LeaseProof,
+    MIGRATIONS, NewEffect, PendingImpactApproval, ReplayOutcome, StorageError,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -1269,6 +1269,206 @@ fn denied_withdrawn_expired_and_mismatched_approvals_refuse_without_count_change
         "only the original approval_required event"
     );
     assert!(events(&db, PROJECT, TASK).len() >= baseline_events);
+}
+
+#[test]
+fn watermark_gates_pre_stop_impact_approvals_and_expiry_wins() {
+    // ADR 0160: pre-stop impact approvals are dead against the emergency-stop
+    // watermark (approved or pending), expiry keeps its precedence over the
+    // watermark, and a fresh post-stop request creates a new pending approval
+    // instead of reusing the stale pending record.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("impact-watermark.sqlite");
+    let clock = FixedClock::new(T);
+    let redactor = Redactor::empty();
+    let mut db = open_db(&path, &clock);
+    let claimed = claim_task(&mut db, PROJECT, TASK, "owner-a", &clock);
+    db.save_checkpoint(
+        PROJECT,
+        TASK,
+        0,
+        &json!({"step": 0, "goal": "impact budget fixture"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let zero = budget(0, 0, 0);
+    let declaration = decl(&["src/a.rs"], false, &[]);
+    let draft = pending_draft(&db, PROJECT, TASK, "action-1", &declaration, &zero);
+    let proof = LeaseProof {
+        owner: "owner-a",
+        lease_epoch: claimed.lease.lease_epoch,
+    };
+    let waiting = admit(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        None,
+        None,
+        Some(&draft),
+        None,
+        proof,
+        &clock,
+        &redactor,
+    )
+    .expect("wait");
+    let ImpactAdmissionOutcome::WaitingApproval { approval_id, .. } = waiting else {
+        panic!("expected waiting");
+    };
+    let reclaimed = resume_and_claim(&mut db, PROJECT, TASK, "owner-2", &clock);
+    let proof2 = LeaseProof {
+        owner: "owner-2",
+        lease_epoch: reclaimed.lease.lease_epoch,
+    };
+    approve(&path, &approval_id);
+    let baseline_ledger = db.list_impact_ledger(PROJECT, TASK).expect("ledger");
+
+    // Stop at T + 5 and release the task at T + 6: the watermark is T + 5 and
+    // the approval was created at T.
+    db.activate_emergency_stop("owner", &FixedClock::new(T + 5))
+        .expect("activate stop");
+    db.release_emergency_stop(
+        "owner",
+        1,
+        &[EmergencyTaskRef {
+            project_id: PROJECT.into(),
+            task_id: TASK.into(),
+        }],
+        &FixedClock::new(T + 6),
+    )
+    .expect("release stop");
+    clock.set(T + 10);
+
+    // Approved pre-stop approval is refused as invalidated, unchanged.
+    let approved_refusal = admit(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        Some(&approval_id),
+        Some(&draft.scope_hash),
+        None,
+        None,
+        proof2,
+        &clock,
+        &redactor,
+    );
+    assert_eq!(
+        storage_label(approved_refusal),
+        "impact_approval_invalidated"
+    );
+    assert!(matches!(
+        approval_status(&path, &approval_id),
+        ApprovalRecordStatus::Approved { .. }
+    ));
+
+    // Pending pre-stop approval is also refused as invalidated (the watermark
+    // check precedes the pending branch).
+    set_status(&path, &approval_id, ApprovalRecordStatus::Pending);
+    let pending_refusal = admit(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        Some(&approval_id),
+        Some(&draft.scope_hash),
+        None,
+        None,
+        proof2,
+        &clock,
+        &redactor,
+    );
+    assert_eq!(
+        storage_label(pending_refusal),
+        "impact_approval_invalidated"
+    );
+
+    // Expired pre-stop approved approval reports expiry, not invalidation.
+    {
+        let mut store = DurableApprovalStore::open(&path).expect("store");
+        let pending = store.get(&approval_id).expect("get").expect("record");
+        let mut approved = pending.clone();
+        approved.status = ApprovalRecordStatus::Approved {
+            decided_by: "owner".to_string(),
+            decided_at: T,
+            high_assurance: false,
+        };
+        approved.expires_at = Some(T + 8);
+        store
+            .update(&ApprovalRecordStatus::Pending, &approved, &redactor)
+            .expect("approved with expiry");
+    }
+    let expired_refusal = admit(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        Some(&approval_id),
+        Some(&draft.scope_hash),
+        None,
+        None,
+        proof2,
+        &clock,
+        &redactor,
+    );
+    assert_eq!(storage_label(expired_refusal), "impact_approval_expired");
+    assert!(matches!(
+        approval_status(&path, &approval_id),
+        ApprovalRecordStatus::Expired { at } if at == T + 10
+    ));
+
+    // A fresh post-stop request (with the stale pending record present)
+    // creates a new pending approval instead of reusing the stale one.
+    set_status(&path, &approval_id, ApprovalRecordStatus::Pending);
+    let fresh_wait = admit(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        None,
+        None,
+        Some(&draft),
+        None,
+        proof2,
+        &clock,
+        &redactor,
+    )
+    .expect("fresh wait");
+    let ImpactAdmissionOutcome::WaitingApproval {
+        approval_id: fresh_id,
+        ..
+    } = fresh_wait
+    else {
+        panic!("expected fresh waiting approval");
+    };
+    assert_ne!(fresh_id, approval_id);
+    assert_eq!(raw_count(&path, "approvals"), 2);
+    let fresh = DurableApprovalStore::open(&path)
+        .expect("store")
+        .get(&fresh_id)
+        .expect("get")
+        .expect("fresh record");
+    assert_eq!(fresh.created_at, T + 10);
+    assert!(
+        fresh.created_at > T + 5,
+        "fresh record is after the watermark"
+    );
+    // Refusals left counts and committed rows unchanged.
+    assert_eq!(
+        db.list_impact_ledger(PROJECT, TASK).expect("ledger"),
+        baseline_ledger
+    );
 }
 
 #[test]

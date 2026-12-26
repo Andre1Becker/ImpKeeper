@@ -379,6 +379,7 @@ describe('live product API contract binding', () => {
       ['PRODUCT_ERROR_FRESH_REAUTH_REQUIRED', 'fresh_reauth_required'],
       ['PRODUCT_ERROR_OWNER_REQUIRED', 'owner_required'],
       ['PRODUCT_ERROR_GRANT_REVOKE_FAILED', 'emergency_stop_grant_revoke_failed'],
+      ['PRODUCT_ERROR_EMERGENCY_STOP_AUTHORITY', 'emergency_stop_authority'],
     ] as const) {
       const match = new RegExp(`pub const ${name}: &str = "([a-z_]+)";`).exec(productApiSource);
       expect(match?.[1], name).toBe(label);
@@ -2596,6 +2597,44 @@ describe('live emergency stop contract binding, parsers and helpers', () => {
     expect(refusedCalls).toBe(1);
     // A committed stop with a failed grant revocation stays readable.
     const revokeFailed = { error: 'emergency_stop_grant_revoke_failed' };
+    // The ADR 0160 approval refusal: fixed label, 409, protocol kind, with the
+    // golden fixture carrying the same label as the Rust constant.
+    const stopAuthority = { error: 'emergency_stop_authority' };
+    expect(parseLiveErrorResponse(409, stopAuthority)).toEqual({
+      ok: true,
+      value: { kind: 'protocol', status: 409, error: 'emergency_stop_authority' },
+    });
+    expect(parseLiveErrorResponse(200, stopAuthority).ok).toBe(false);
+    expect(liveErrorLabel('emergency_stop_authority')).toBe(
+      'Approval predates the latest emergency stop; request a fresh approval',
+    );
+    for (const key of [
+      'route_scope_pin_approval_same_second',
+      'approval_decision_emergency_stop',
+      'approval_decision_stale_deny',
+    ]) {
+      expect(golden.write[key], key).toBeDefined();
+    }
+    const goldenStopAuthority = [
+      golden.write.route_scope_pin_approval_same_second!,
+      golden.write.approval_decision_emergency_stop!,
+    ];
+    for (const entry of goldenStopAuthority) {
+      expect(entry.status).toBe(409);
+      expect(entry.body).toEqual({ error: 'emergency_stop_authority' });
+      expect(parseLiveErrorResponse(entry.status, entry.body)).toEqual({
+        ok: true,
+        value: { kind: 'protocol', status: 409, error: 'emergency_stop_authority' },
+      });
+      expect(liveErrorLabel((entry.body as { error: string }).error)).toBe(
+        'Approval predates the latest emergency stop; request a fresh approval',
+      );
+    }
+    expect(golden.write.approval_decision_stale_deny!.status).toBe(200);
+    expect(
+      (golden.write.approval_decision_stale_deny!.body as { approval: { status: string } }).approval
+        .status,
+    ).toBe('denied');
     expect(
       await activateLiveEmergencyStop({
         apiBase: '',

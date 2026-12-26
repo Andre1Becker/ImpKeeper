@@ -1836,9 +1836,51 @@ fn run_fresh(
         }
     };
     let scope = approval_scope(request, &project_root);
-    let approval_id = approvals
-        .resolve_or_submit(scope.clone(), None, true)
-        .map_err(|_| RunnerError::Approval)?;
+    let approval_id = match approvals.resolve_or_submit(scope.clone(), None, true) {
+        Ok(id) => id,
+        // ADR 0160 same-second boundary: the stop activated (and possibly
+        // released) in this very second, so a fresh approval would be dead
+        // on arrival. No provider turn is spent and no dead pending row is
+        // created; the claimed task is parked in the normal
+        // waiting-for-approval state (manual resume) and the owner resumes it
+        // once the clock second has advanced.
+        Err(ApprovalError::EmergencyStop) => {
+            let version = task_version(orch, request)?;
+            let waited = match orch.wait_fenced(
+                &WaitRequest {
+                    project_id: request.project_id,
+                    task_id: request.task_id,
+                    expected_version: version,
+                    reason: WaitReason::Approval,
+                    resume_policy: ResumePolicy::Manual,
+                    next_eligible_at: None,
+                },
+                proof,
+                clock.as_ref(),
+                redactor,
+            ) {
+                Ok(waited) => waited,
+                Err(OrchestratorError::Storage(error))
+                    if claim_released(orch, request, proof.lease_epoch, &error)? =>
+                {
+                    return released_outcome(orch, request, out, &idem_key);
+                }
+                Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
+                    return lease_failure_outcome(orch, request, &error, out, &idem_key);
+                }
+                Err(error) => return Err(RunnerError::Orchestrator(error)),
+            };
+            out.outcome = "waiting";
+            out.status = Some(waited.status.as_str().to_string());
+            out.reason = Some("approval".to_string());
+            out.wait_reason = Some(WaitReason::Approval.as_str().to_string());
+            out.task_version = Some(waited.version);
+            out.checkpoints = saved_checkpoints.get();
+            out.checkpoint_version = saved_checkpoint_version.get();
+            return Ok(out);
+        }
+        Err(_) => return Err(RunnerError::Approval),
+    };
     let pending = approvals
         .try_get(&approval_id)
         .map_err(|_| RunnerError::Approval)?

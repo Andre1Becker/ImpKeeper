@@ -13,12 +13,13 @@ use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::TaskStatus;
 use impkeeper_orchestrator::runner::{
-    RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
+    RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task, run_next_task_with_approvals,
 };
 use impkeeper_orchestrator::{CheckpointDraft, Orchestrator};
 use impkeeper_providers::fixture_server::{FixtureResponse, FixtureServer};
 use impkeeper_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
-use impkeeper_storage::{JournalState, SteerUpdate};
+use impkeeper_security::approvals::ApprovalStore;
+use impkeeper_storage::{EmergencyTaskRef, JournalState, SteerUpdate};
 use serde_json::json;
 
 const PROJECT: &str = "project-a";
@@ -291,6 +292,139 @@ fn crashed_after_confirmed_read(
         .expect("claim")
         .expect("claimed");
     assert_eq!(claimed.task.status, TaskStatus::Running);
+}
+
+/// ADR 0160: a stop that activates during the provider turn while the task's
+/// approved (pre-stop) approval is already bound makes the runtime stale
+/// approval refusal (`emergency_stop_authority`) block the task at the safe
+/// point with the live stop label instead of failing or dispatching.
+#[test]
+fn mid_turn_emergency_stop_activation_blocks_with_live_stop_label() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        orch.database_mut()
+            .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+            .expect("task");
+    }
+    let server = GateServer::start(vec![(TOOL_TURN.to_vec(), true)]);
+    let base_url = server.base_url();
+    let db_for_thread = db_path.clone();
+    let root_for_thread = root.clone();
+    let base_url_for_thread = base_url.clone();
+    let clock_for_thread = clock.clone();
+    let handle = thread::spawn(move || {
+        let mut orch = open_orchestrator(&db_for_thread, clock_for_thread.as_ref());
+        let redactor = Redactor::empty();
+        let req = request(&root_for_thread, TASK, &base_url_for_thread, true);
+        let approvals = ApprovalStore::open_durable(
+            &db_for_thread,
+            Box::new(FixedClock::new(1_000)),
+            redactor.clone(),
+        )
+        .expect("thread durable approvals");
+        run_next_task_with_approvals(
+            &mut orch,
+            &req,
+            file_job(&root_for_thread, None),
+            clock_for_thread,
+            &redactor,
+            Some(&approvals),
+        )
+        .expect("runner thread")
+    });
+    server.wait_request(1);
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .activate_emergency_stop("owner", clock.as_ref())
+        .expect("activate stop");
+    server.release(0);
+    let outcome = handle.join().expect("join runner");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("emergency_stop_active"));
+    assert_eq!(outcome.status.as_deref(), Some("blocked"));
+    assert_eq!(outcome.provider_turns, 1);
+    assert!(!outcome.tool_dispatched);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.wait_reason.as_deref(), Some("emergency_stop_active"));
+}
+
+/// ADR 0160: when the stop activates and the task is released again during
+/// the provider turn, the stale approval refusal blocks with
+/// `approval_invalidated` instead of the live stop label.
+#[test]
+fn mid_turn_released_emergency_stop_blocks_with_approval_invalidated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        orch.database_mut()
+            .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+            .expect("task");
+    }
+    let server = GateServer::start(vec![(TOOL_TURN.to_vec(), true)]);
+    let base_url = server.base_url();
+    let db_for_thread = db_path.clone();
+    let root_for_thread = root.clone();
+    let base_url_for_thread = base_url.clone();
+    let clock_for_thread = clock.clone();
+    let handle = thread::spawn(move || {
+        let mut orch = open_orchestrator(&db_for_thread, clock_for_thread.as_ref());
+        let redactor = Redactor::empty();
+        let req = request(&root_for_thread, TASK, &base_url_for_thread, true);
+        let approvals = ApprovalStore::open_durable(
+            &db_for_thread,
+            Box::new(FixedClock::new(1_000)),
+            redactor.clone(),
+        )
+        .expect("thread durable approvals");
+        run_next_task_with_approvals(
+            &mut orch,
+            &req,
+            file_job(&root_for_thread, None),
+            clock_for_thread,
+            &redactor,
+            Some(&approvals),
+        )
+        .expect("runner thread")
+    });
+    server.wait_request(1);
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let activated = orch
+        .database_mut()
+        .activate_emergency_stop("owner", clock.as_ref())
+        .expect("activate stop");
+    orch.database_mut()
+        .release_emergency_stop(
+            "owner",
+            activated.state.version,
+            &[EmergencyTaskRef {
+                project_id: PROJECT.into(),
+                task_id: TASK.into(),
+            }],
+            clock.as_ref(),
+        )
+        .expect("release stop");
+    server.release(0);
+    let outcome = handle.join().expect("join runner");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("approval_invalidated"));
+    assert_eq!(outcome.status.as_deref(), Some("blocked"));
+    assert_eq!(outcome.provider_turns, 1);
+    assert!(!outcome.tool_dispatched);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.wait_reason.as_deref(), Some("approval_invalidated"));
 }
 
 #[test]

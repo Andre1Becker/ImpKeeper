@@ -2210,7 +2210,24 @@ impl ProductApprovalSource for ApprovalStoreSource {
             .into_iter()
             .filter(|approval| approval.scope.project_id == project_id)
             .collect();
-        pending.sort_by(|left, right| left.id.cmp(&right.id));
+        // ADR 0160: pending records that predate the latest emergency stop
+        // can never be decided, so they sort after fresh ones and can never
+        // crowd fresh post-stop approvals out of the 256-entry list cap. A
+        // stale pending approval stays listed (and deniable); only the order
+        // changes. A watermark read failure fails closed to the stale side.
+        pending.sort_by(|left, right| {
+            let left_stale = self
+                .store
+                .is_stale_against_emergency_stop(left.created_at)
+                .unwrap_or(true);
+            let right_stale = self
+                .store
+                .is_stale_against_emergency_stop(right.created_at)
+                .unwrap_or(true);
+            left_stale
+                .cmp(&right_stale)
+                .then_with(|| left.id.cmp(&right.id))
+        });
         Ok(pending
             .into_iter()
             .map(ProductApproval::from_store)
