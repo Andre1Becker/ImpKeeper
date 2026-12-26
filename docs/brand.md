@@ -25,7 +25,8 @@ Tagline (canonical): "an agent runtime and orchestrator. Tasks that outlive mode
 - Do not alter the proportions, colours or the nose ring of the emblem, and never recolour the neon emblem.
 - Below 48 px use the simplified favicon geometry (`symbol/impkeeper-symbol-small.svg`, `web/favicon.svg`).
 - Light surfaces use the derived light variants (`*-light-bg`, the mono emblem in `#0B0D12`, `IMP` in `#C2007A`, `KEEPER` in `#0B0D12`), never the neon emblem on a light background.
-- Banners and social copy state only true facts: Rust, Linux-native, self-hosted, Apache-2.0 for the code. No badge, version or command that is not true. The supplied MIT-badged banner, social card and brand sheet are retired and must not be published.
+- Banner layout: the emblem fills the height with 5–8 px free above and below its outline (the neon glow may run to the edge); the two tagline lines are centred under the wordmark. The banners carry no facts line.
+- Social copy states only true facts. No badge, version or command that is not true. The supplied MIT-badged banner, social card and brand sheet are retired and must not be published.
 - The product palette and the design tokens (`relay`, `ion`, `pulsar`, `phosphor`) are not the brand palette and stay unchanged by brand updates.
 
 ## Assets

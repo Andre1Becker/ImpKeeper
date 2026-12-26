@@ -29,7 +29,6 @@ DARK_SOFT = "#C9CFDB"
 DARK_MUTED = "#9AA3B5"
 
 TAGLINE = "an agent runtime and orchestrator. Tasks that outlive models, sessions and limits."
-FACTS = "Rust  ·  Linux-native  ·  self-hosted  ·  Apache-2.0 (code)"
 
 
 def master(name):
@@ -218,41 +217,50 @@ def wordmark_only(kind="dark"):
     return svg_doc(w, h, inner, "ImpKeeper wordmark")
 
 
-def banner(width, height, light=False):
-    bg = LIGHT_BG if light else DARK_SLATE
-    emblem_variant = "mono-dark" if light else "neon"
+# Crisp ink bounds (x0, y0, x1, y1) in master units, without the neon glow.
+EMBLEM_INK = (114.5, 99.5, 773.5, 904.5)
+WORDMARK_INK = (208.0, 216.0, 2267.0, 513.0)
+
+
+def banner(width, height, light=False, side=24.0, gap=36.0, edge=8.0):
+    """Emblem at full height (edge px free above and below), text column centred beside it.
+
+    gap is measured from the horn tip; it may be negative because the head is narrower than the horns.
+    """
     kind = "light" if light else "dark"
-    wm_h = height * (0.215 if height >= 600 else 0.25)
-    eh = height * (0.56 if height >= 600 else 0.62)
-    inner_w, vb, w_nat, h_nat = wordmark(kind, "w")
-    wm_w = w_nat * wm_h / h_nat
-    em_w = eh * 800 / 940
-    fs1 = height * (0.050 if height >= 600 else 0.062)
-    fs2 = fs1 * 0.80
-    fs3 = fs1 * 0.62
-    _, w1 = text_path("x", 1, 0, 0, "#000")
-    fs1_w = text_path(TAGLINE.split(". ")[0] + ".", fs1, 0, 0, LIGHT_MUTED if light else DARK_SOFT)[1]
-    fs2_w = text_path(TAGLINE.split(". ")[1], fs2, 0, 0, LIGHT_MUTED if light else DARK_SOFT)[1]
-    fs3_w = text_path(FACTS, fs3, 0, 0, "#5E6676" if light else DARK_MUTED, 0.02)[1]
-    w1 = fs1_w
-    col = max(wm_w, w1, fs2_w, fs3_w)
-    gap = height * 0.075
-    block = em_w + gap + col
-    left = (width - block) / 2
-    tx = left + em_w + gap
-    total_text_h = wm_h + fs1 * 0.9 + fs2 * 1.35 + fs3 * 1.9
-    # Centre the emblem on the block height instead of the full canvas
-    top = (height - max(total_text_h, eh)) / 2
-    y_wm = top
-    y1 = y_wm + wm_h + fs1 * 1.15
-    y2 = y1 + fs2 * 1.35
-    y3 = y2 + fs3 * 2.3
-    e, _, _ = place_emblem(left, (height - eh) / 2, eh, emblem_variant, "e")
-    w, _, _ = place_wordmark(tx, y_wm, wm_h, kind, "w")
-    t1, _ = text_path(TAGLINE.split(". ")[0] + ".", fs1, tx, y1, LIGHT_MUTED if light else DARK_SOFT)
-    t2, _ = text_path(TAGLINE.split(". ")[1], fs2, tx, y2, LIGHT_MUTED if light else DARK_SOFT)
-    t3, _ = text_path(FACTS, fs3, tx, y3, "#5E6676" if light else DARK_MUTED, 0.02)
-    body = f'<rect width="{width}" height="{height}" fill="{bg}"/>' + e + w + t1 + t2 + t3
+    color = LIGHT_MUTED if light else DARK_SOFT
+    line1, line2 = TAGLINE.split(". ")
+    line1 += "."
+
+    ex0, ey0, ex1, ey1 = EMBLEM_INK
+    es = (height - 2 * edge) / (ey1 - ey0)
+    variant = "mono-dark" if light else "neon"
+    evx, evy, _, evh = map(float, emblem(variant, "e")[1].split())
+    e, _, _ = place_emblem(side - (ex0 - evx) * es, edge - (ey0 - evy) * es, evh * es, variant, "e")
+
+    wx0, wy0, wx1, wy1 = WORDMARK_INK
+    left = side + (ex1 - ex0) * es + gap
+    col = width - side - left
+    ws = col / (wx1 - wx0)
+    wvx, wvy, _, wvh = map(float, wordmark(kind, "w")[1].split())
+
+    # The second line spans the wordmark; the first keeps its 5:4 size ratio.
+    fs2 = col / text_path(line2, 1, 0, 0, color)[1]
+    fs1 = fs2 * 1.25
+    wm_h = (wy1 - wy0) * ws
+    lead1, lead2 = fs1 * 0.75, fs1 * 0.62
+    block = wm_h + lead1 + cap_height(fs1) + lead2 + cap_height(fs2)
+    top = (height - block) / 2
+    w, _, _ = place_wordmark(left - (wx0 - wvx) * ws, top - (wy0 - wvy) * ws, wvh * ws, kind, "w")
+    y1 = top + wm_h + lead1 + cap_height(fs1)
+    y2 = y1 + lead2 + cap_height(fs2)
+
+    def centred(text, size, baseline):
+        text_w = text_path(text, size, 0, 0, color)[1]
+        return text_path(text, size, left + (col - text_w) / 2, baseline, color)[0]
+
+    bg = LIGHT_BG if light else DARK_SLATE
+    body = f'<rect width="{width}" height="{height}" fill="{bg}"/>' + e + w + centred(line1, fs1, y1) + centred(line2, fs2, y2)
     return svg_doc(width, height, body, "ImpKeeper – " + TAGLINE)
 
 
@@ -289,7 +297,7 @@ def main():
     # GitHub
     write("github/readme-hero-dark.svg", banner(1280, 400, light=False))
     write("github/readme-hero-light.svg", banner(1280, 400, light=True))
-    write("github/social-preview.svg", banner(1280, 640, light=False))
+    write("github/social-preview.svg", banner(1280, 640, gap=-50.0))
 
 
 def ico():
