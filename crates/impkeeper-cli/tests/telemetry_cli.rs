@@ -577,7 +577,11 @@ fn explicit_canary_guards_usage_report_and_trace_stdout_in_both_formats() {
     drop(db);
 
     for mode in [&[][..], &["--json"], &["--trace"], &["--trace", "--json"]] {
-        for (task, canary) in [(TASK, TASK), (TASK, "-task"), (encoded.as_str(), CANARY)] {
+        for (task, canary_args, canary) in [
+            (TASK, vec!["--canary", TASK], TASK),
+            (TASK, vec!["--canary=-task"], "-task"),
+            (encoded.as_str(), vec!["--canary", CANARY], CANARY),
+        ] {
             let mut args = vec![
                 "usage-report",
                 "--db",
@@ -602,12 +606,44 @@ fn explicit_canary_guards_usage_report_and_trace_stdout_in_both_formats() {
             assert_eq!(clean.stdout, ordinary.stdout);
             assert!(clean.stderr.is_empty());
 
-            safe.extend(["--canary", canary]);
+            safe.extend(canary_args.iter().copied());
             let refused = run(&safe);
             assert_failure(&refused, "telemetry_redaction");
             assert!(refused.stdout.is_empty(), "partial stdout for {mode:?}");
             assert!(!stderr_text(&refused).contains(canary));
         }
+    }
+}
+
+#[test]
+fn usage_report_canary_requires_a_value_before_other_flags() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("must-not-open.sqlite");
+    let db_arg = db_path.to_str().expect("path");
+
+    for trailing in ["--json", "--trace", "--export=must-not-create.json"] {
+        let output = run(&[
+            "usage-report",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--canary",
+            trailing,
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "missing canary value was accepted before {trailing}: {}",
+            stderr_text(&output)
+        );
+        assert!(output.stdout.is_empty());
+        let stderr = stderr_text(&output);
+        assert!(stderr.contains("--canary"), "{stderr}");
+        assert!(stderr.contains("a value is required"), "{stderr}");
+        assert!(!db_path.exists());
     }
 }
 

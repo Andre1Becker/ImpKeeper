@@ -47,7 +47,7 @@ pub struct UsageReportArgs {
     #[arg(long)]
     pub export: Option<PathBuf>,
     /// Guard stdout and any export with a canary secret; repeatable, never echoed.
-    #[arg(long = "canary", value_name = "VALUE", allow_hyphen_values = true)]
+    #[arg(long = "canary", value_name = "VALUE")]
     pub canary: Vec<String>,
 }
 
