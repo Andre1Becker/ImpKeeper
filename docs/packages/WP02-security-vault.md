@@ -63,7 +63,9 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 - Actual time, token and cost use recorded per package in the Result section; token usage is not exposed by this runtime and is not estimated.
 - Post-closure slice (operator vault and provider-consent seeding commands): budgeted separately from the closed package cap at a maximum of four agent-hours, €0 external spend, local fixtures, generated test certificates and disposable files only (see the slice section below).
 
-## Current slice — scoped provider-key redaction
+## Accepted slice — scoped provider-key redaction
+
+- **Acceptance:** Accepted under the standing owner approval after independent review and re-review. [Implementation CI 51909280715](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51909280715) on `bd4aa7c` passed checks, UI, commit policy and desktop. Synthetic fixture evidence only.
 
 - **Objective:** reproduce WP15 live-path finding 5 using synthetic broker/runner fixtures; redact echoes of the credential decrypted for the authorized call and refuse post-decryption credential audit rows containing it. Verify the existing diagnostic and audit sinks without requiring startup registration of vault values.
 - **Scope and budget:** 20 minutes, €0 external spend; local Git, offline Rust tooling and synthetic tests (including loopback fixtures). Allowed changes: broker, redactor and its dependency metadata, credential-use audit checks, focused CLI/runner/broker tests and this brief only. Standing owner approval applies; local DCO commit only, no push.
