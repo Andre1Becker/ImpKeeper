@@ -55,7 +55,7 @@ use serde_json::{Value, json};
 
 use crate::approvals::{
     Approval, ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore,
-    OwnerPrincipal, ReauthProof,
+    OwnerPrincipal, ReauthProof, created_at_is_stale,
 };
 use crate::broker::Broker;
 use crate::policy::RiskTier;
@@ -2142,12 +2142,28 @@ pub struct ProductPinChangeApproval {
     pub created: bool,
 }
 
+/// One bounded approval-inbox page for a project: at most
+/// `PRODUCT_APPROVAL_LIST_LIMIT` pending summaries in strictly ascending
+/// `approval_id` order, plus whether further pending approvals exist beyond the
+/// page. The page is selected with fresh (post-emergency-stop-watermark)
+/// pending approvals first and stale pre-stop pending approvals filling only
+/// the remaining slots, so a stale record stays visible and deniable but can
+/// never crowd a fresh one out of the cap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductApprovalPage {
+    pub approvals: Vec<ProductApproval>,
+    pub truncated: bool,
+}
+
 /// Trusted-host approval inbox and decision boundary. Reading never
 /// authorizes; only `decide` can change an approval in the WP02 store.
 pub trait ProductApprovalSource: Send + Sync {
-    /// Pending approvals whose scope project is `project_id`, sorted ascending
-    /// by `approval_id`.
-    fn list_pending(&self, project_id: &str) -> Result<Vec<ProductApproval>, ProductApprovalError>;
+    /// One bounded pending-approval page for `project_id`: pending approvals
+    /// whose scope project is `project_id`, selected with fresh (post-emergency
+    /// stop) pending approvals first and stale pre-stop pending approvals only
+    /// filling the remaining slots of the 256-entry page, then returned in
+    /// strictly ascending `approval_id` order with the truncation flag.
+    fn list_pending(&self, project_id: &str) -> Result<ProductApprovalPage, ProductApprovalError>;
     fn decide(
         &self,
         request: &ProductApprovalDecisionRequest<'_>,
@@ -2202,36 +2218,50 @@ fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
 }
 
 impl ProductApprovalSource for ApprovalStoreSource {
-    fn list_pending(&self, project_id: &str) -> Result<Vec<ProductApproval>, ProductApprovalError> {
-        let mut pending: Vec<Approval> = self
+    fn list_pending(&self, project_id: &str) -> Result<ProductApprovalPage, ProductApprovalError> {
+        // Read the watermark once before selecting: the staleness key comes
+        // from a single snapshot (never queried per comparison) and a missing
+        // or unreadable emergency-stop schema fails closed instead of looking
+        // like an unstoppable store.
+        let watermark = self
+            .store
+            .emergency_stop_watermark()
+            .map_err(map_approval_error)?;
+        let pending: Vec<Approval> = self
             .store
             .try_list_pending()
             .map_err(map_approval_error)?
             .into_iter()
             .filter(|approval| approval.scope.project_id == project_id)
             .collect();
-        // ADR 0160: pending records that predate the latest emergency stop
-        // can never be decided, so they sort after fresh ones and can never
-        // crowd fresh post-stop approvals out of the 256-entry list cap. A
-        // stale pending approval stays listed (and deniable); only the order
-        // changes. A watermark read failure fails closed to the stale side.
-        pending.sort_by(|left, right| {
-            let left_stale = self
-                .store
-                .is_stale_against_emergency_stop(left.created_at)
-                .unwrap_or(true);
-            let right_stale = self
-                .store
-                .is_stale_against_emergency_stop(right.created_at)
-                .unwrap_or(true);
-            left_stale
-                .cmp(&right_stale)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        Ok(pending
+        // ADR 0160: pending records that predate the latest emergency stop can
+        // never be decided, so fresh post-stop records are selected first and
+        // stale ones only fill the remaining slots of the 256-entry page; a
+        // stale record can never crowd a fresh one out of the cap. The selected
+        // page is then returned in strictly ascending `approval_id` order (the
+        // wire order clients enforce), while a stale pending approval stays
+        // listed and deniable.
+        let total = pending.len();
+        let (mut fresh, mut stale): (Vec<Approval>, Vec<Approval>) = pending
             .into_iter()
-            .map(ProductApproval::from_store)
-            .collect())
+            .partition(|approval| !created_at_is_stale(watermark, approval.created_at));
+        // Sort each partition before the cap so the selected records are
+        // deterministic whatever order the store listed them in.
+        fresh.sort_by(|left, right| left.id.cmp(&right.id));
+        stale.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut selected: Vec<Approval> = fresh
+            .into_iter()
+            .chain(stale)
+            .take(PRODUCT_APPROVAL_LIST_LIMIT)
+            .collect();
+        selected.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(ProductApprovalPage {
+            approvals: selected
+                .into_iter()
+                .map(ProductApproval::from_store)
+                .collect(),
+            truncated: total > PRODUCT_APPROVAL_LIST_LIMIT,
+        })
     }
 
     fn decide(

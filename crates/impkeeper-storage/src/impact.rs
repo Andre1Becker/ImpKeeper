@@ -1022,16 +1022,6 @@ impl Database {
                     return Err(impact_error("impact_approval_expired"));
                 }
                 ApprovalRecordStatus::Approved { .. } => {
-                    if record
-                        .expires_at
-                        .is_some_and(|expires_at| now >= expires_at)
-                    {
-                        let mut expired = record.clone();
-                        expired.status = ApprovalRecordStatus::Expired { at: now };
-                        update_approval_record_tx(&tx, &record.status, &expired, redactor)?;
-                        tx.commit()?;
-                        return Err(impact_error("impact_approval_expired"));
-                    }
                     let mut consumed = record.clone();
                     consumed.status = ApprovalRecordStatus::Consumed { at: now };
                     if let Err(error) =
@@ -1169,6 +1159,15 @@ impl Database {
                 id
             }
             None => {
+                // ADR 0160 same-second boundary: a pending impact approval
+                // inserted in the activation second (`now <= watermark`) would
+                // be dead on arrival (its `created_at` is stale against the
+                // watermark), so the request is refused with the fixed impact
+                // refusal label before any pending row or waiting transition
+                // is written.
+                if watermark.is_some_and(|watermark| now <= watermark) {
+                    return Err(impact_error("impact_approval_invalidated"));
+                }
                 let record = ApprovalRecord {
                     id: "pending".to_string(),
                     project_id: request.project_id.to_string(),

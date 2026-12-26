@@ -232,6 +232,14 @@ fn predates_stop(watermark: Option<i64>, created_at: i64) -> bool {
     watermark.is_some_and(|watermark| created_at <= watermark)
 }
 
+/// ADR 0160 rule for callers that select or order approvals by the emergency
+/// stop (for example the product API inbox): a record created at or before the
+/// activation watermark is stale (equality included, matching the orchestrator
+/// authority evaluation); no watermark means no stop yet, so nothing is stale.
+pub fn created_at_is_stale(watermark: Option<i64>, created_at: i64) -> bool {
+    predates_stop(watermark, created_at)
+}
+
 /// Only a pending or approved record can still turn into authority.
 fn can_grant_authority(status: &ApprovalStatus) -> bool {
     matches!(
@@ -936,14 +944,22 @@ impl ApprovalStore {
         self.clock.now_unix_seconds()
     }
 
+    /// Latest emergency-stop activation watermark (ADR 0160): `None` before any
+    /// stop and for the in-memory backing; a durable read failure (for example
+    /// a missing emergency-stop schema) is an error so callers fail closed.
+    pub fn emergency_stop_watermark(&self) -> Result<Option<i64>, ApprovalError> {
+        let mut backend = self.inner.lock().expect("approval store lock");
+        backend.emergency_watermark()
+    }
+
     /// ADR 0160 rule for callers that read an approval's status directly: a
     /// record created at or before the latest emergency-stop activation is
     /// stale (equality included, as in the orchestrator authority evaluation).
     /// Never stale before any stop or with the in-memory backing; a read
     /// failure is an error.
     pub fn is_stale_against_emergency_stop(&self, created_at: i64) -> Result<bool, ApprovalError> {
-        let mut backend = self.inner.lock().expect("approval store lock");
-        Ok(predates_stop(backend.emergency_watermark()?, created_at))
+        let watermark = self.emergency_stop_watermark()?;
+        Ok(created_at_is_stale(watermark, created_at))
     }
 
     pub fn get(&self, id: &str) -> Option<Approval> {

@@ -1472,6 +1472,109 @@ fn watermark_gates_pre_stop_impact_approvals_and_expiry_wins() {
 }
 
 #[test]
+fn same_second_impact_approval_request_is_refused_until_the_second_advances() {
+    // ADR 0160: a stop activated and released inside one second must not let
+    // `admit_impact_action` insert a pending impact approval in that very
+    // second (`now == watermark`): the request is refused with the fixed
+    // `impact_approval_invalidated` label, no pending row or waiting
+    // transition is written, and once the second advances the same request
+    // parks the task on a fresh pending approval.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("impact-same-second.sqlite");
+    let clock = FixedClock::new(T);
+    let redactor = Redactor::empty();
+    let mut db = open_db(&path, &clock);
+    let claimed = claim_task(&mut db, PROJECT, TASK, "owner-a", &clock);
+    db.save_checkpoint(
+        PROJECT,
+        TASK,
+        0,
+        &json!({"step": 0, "goal": "impact same-second fixture"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let zero = budget(0, 0, 0);
+    let declaration = decl(&["src/a.rs"], false, &[]);
+    let proof = LeaseProof {
+        owner: "owner-a",
+        lease_epoch: claimed.lease.lease_epoch,
+    };
+
+    // Stop activation and release (selecting the task) in the same second
+    // T + 5: the watermark is T + 5 and the task is clear again in that second.
+    db.activate_emergency_stop("owner", &FixedClock::new(T + 5))
+        .expect("activate stop");
+    db.release_emergency_stop(
+        "owner",
+        1,
+        &[EmergencyTaskRef {
+            project_id: PROJECT.into(),
+            task_id: TASK.into(),
+        }],
+        &FixedClock::new(T + 5),
+    )
+    .expect("release stop");
+    clock.set(T + 5);
+    let refused = admit_with_draft(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        proof,
+        &clock,
+    );
+    assert_eq!(storage_label(refused), "impact_approval_invalidated");
+    assert_eq!(
+        raw_count(&path, "approvals"),
+        0,
+        "no dead pending impact approval is inserted in the activation second"
+    );
+    assert_eq!(
+        db.get_task(PROJECT, TASK).expect("task").status,
+        TaskStatus::Running,
+        "the refused request leaves the task running"
+    );
+    assert!(
+        db.list_impact_ledger(PROJECT, TASK)
+            .expect("ledger")
+            .is_empty()
+    );
+
+    // After the second advances the same request parks the task on a fresh
+    // pending approval created after the watermark.
+    clock.set(T + 6);
+    let waiting = admit_with_draft(
+        &mut db,
+        PROJECT,
+        TASK,
+        "action-1",
+        &declaration,
+        &zero,
+        proof,
+        &clock,
+    )
+    .expect("fresh pending approval after the second advances");
+    let ImpactAdmissionOutcome::WaitingApproval { approval_id, .. } = waiting else {
+        panic!("expected waiting approval");
+    };
+    assert_eq!(raw_count(&path, "approvals"), 1);
+    let fresh = DurableApprovalStore::open(&path)
+        .expect("store")
+        .get(&approval_id)
+        .expect("get")
+        .expect("fresh record");
+    assert_eq!(fresh.created_at, T + 6);
+    assert_eq!(fresh.status, ApprovalRecordStatus::Pending);
+    assert_eq!(
+        db.get_task(PROJECT, TASK).expect("task").status,
+        TaskStatus::Waiting
+    );
+}
+
+#[test]
 fn counts_survive_restart_lease_replacement_retry_and_ignore_other_projects() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("durable.sqlite");

@@ -54,12 +54,13 @@ use crate::product_api::{
     PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS,
     PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
     PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
-    ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
-    ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
-    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductExtensionsList,
-    ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay,
-    ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate,
-    ProductTask, has_exact_keys, pin_change_approval_scope,
+    ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalPage,
+    ProductApprovalSource, ProductControlAction, ProductControlError, ProductControlSource,
+    ProductDataError, ProductDataSource, ProductEmergencyReport, ProductEvent,
+    ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
+    ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
+    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, has_exact_keys,
+    pin_change_approval_scope,
 };
 
 use crate::web_ui::{WEB_UI_CSP, WebUiAsset, WebUiBundle};
@@ -4409,10 +4410,11 @@ fn product_approval_list_response(
     auth: &AuthOutcome,
     project_id: &str,
     path: &str,
-    pending: &[ProductApproval],
+    page: &ProductApprovalPage,
 ) -> HttpResponse {
-    let truncated = pending.len() > PRODUCT_APPROVAL_LIST_LIMIT;
-    let approvals: Vec<Value> = pending
+    let truncated = page.truncated || page.approvals.len() > PRODUCT_APPROVAL_LIST_LIMIT;
+    let approvals: Vec<Value> = page
+        .approvals
         .iter()
         .take(PRODUCT_APPROVAL_LIST_LIMIT)
         .map(ProductApproval::to_json)
@@ -4477,7 +4479,7 @@ fn handle_product_approval_inbox(
         );
     };
     match source.list_pending(project_id) {
-        Ok(pending) => product_approval_list_response(shared, auth, project_id, path, &pending),
+        Ok(page) => product_approval_list_response(shared, auth, project_id, path, &page),
         Err(error) => product_approval_error_response(shared, auth, Some(project_id), path, &error),
     }
 }
@@ -4567,7 +4569,7 @@ fn handle_product_approval_decision(
     // read failure also fails closed; a non-pending or foreign approval is left
     // to `decide` so its fixed labels stay unchanged.
     let pending = match source.list_pending(project_id) {
-        Ok(pending) => pending,
+        Ok(page) => page,
         Err(_) => {
             return product_write_denial(
                 shared,
@@ -4580,6 +4582,7 @@ fn handle_product_approval_decision(
         }
     };
     if let Some(approval) = pending
+        .approvals
         .iter()
         .find(|approval| approval.approval_id == approval_id)
     {
@@ -6540,11 +6543,12 @@ mod tests {
             PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
             PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
             PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecisionRequest,
-            ProductApprovalError, ProductApprovalSource, ProductEmergencyHaltedTask,
-            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
-            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
-            ProductQuotaUsageList, ProductRouteScopeList, ProductRouteScopeSetting, ProductTask,
-            StorageProductControl, StorageProductData, pin_change_approval_scope,
+            ProductApprovalError, ProductApprovalPage, ProductApprovalSource,
+            ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
+            ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
+            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRouteScopeList,
+            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
+            pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -14268,10 +14272,13 @@ mod tests {
 
         #[test]
         fn product_api_approval_inbox_lists_fresh_pending_before_stale_pending() {
-            // ADR 0160: pending approvals that predate the latest emergency
-            // stop sort after fresh ones, so stale records can never crowd
-            // fresh post-stop approvals out of the 256-entry cap, while a
-            // stale pending approval stays listed (and deniable).
+            // ADR 0160: fresh post-stop pending approvals are selected first
+            // and stale pre-stop pending approvals only fill the remaining
+            // slots of the 256-entry page, so stale records can never crowd
+            // fresh post-stop approvals out of the cap; the returned page is
+            // strictly ascending by `approval_id` (the wire order the clients
+            // enforce), while a stale pending approval stays listed (and
+            // deniable).
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("inbox-order.sqlite");
@@ -14339,28 +14346,32 @@ mod tests {
                 .iter()
                 .map(|item| item["approval_id"].as_str().unwrap())
                 .collect();
+            assert!(
+                ids.windows(2).all(|pair| pair[0] < pair[1]),
+                "the returned page is strictly ascending by approval_id: {ids:?}"
+            );
+            let fresh_refs: Vec<&str> = fresh_ids.iter().map(String::as_str).collect();
             assert_eq!(
-                &ids[..3],
-                fresh_ids
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-                "the three fresh pending approvals come first: {ids:?}"
+                &ids[PRODUCT_APPROVAL_LIST_LIMIT - 3..],
+                fresh_refs.as_slice(),
+                "all three fresh pending approvals are included, in ascending id order: {ids:?}"
             );
             assert!(
-                approvals[..3]
+                approvals[PRODUCT_APPROVAL_LIST_LIMIT - 3..]
                     .iter()
                     .all(|item| item["task_id"].as_str().unwrap().starts_with("task-fresh")),
                 "fresh pending approvals are never crowded out by stale ones"
             );
-            // The stale pending approvals stay listed and deniable behind the
-            // fresh ones; the oldest stale record is first among them.
+            // 256 slots hold the 3 fresh approvals and the 253 oldest stale
+            // ones; the newer stale records are truncated, and the oldest stale
+            // record (approval-000001) stays listed first and deniable.
+            assert_eq!(ids.len(), PRODUCT_APPROVAL_LIST_LIMIT);
             assert_eq!(
-                ids[3], stale_id,
-                "stale pending approvals follow the fresh ones in id order: {ids:?}"
+                ids[0], stale_id,
+                "the oldest stale pending approval stays listed: {ids:?}"
             );
-            assert_eq!(approvals[3]["task_id"], "task-stale");
+            assert_eq!(approvals[0]["task_id"], "task-stale");
+            assert_eq!(ids[PRODUCT_APPROVAL_LIST_LIMIT - 4], "approval-000253");
             // Denying the stale pending approval directly still works (denial
             // is not authority); it leaves the inbox.
             let stale_hash = store
@@ -15139,7 +15150,7 @@ mod tests {
                 fn list_pending(
                     &self,
                     _project_id: &str,
-                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                ) -> Result<ProductApprovalPage, ProductApprovalError> {
                     Err(ProductApprovalError::Unavailable)
                 }
                 fn decide(
@@ -16750,7 +16761,7 @@ mod tests {
                 fn list_pending(
                     &self,
                     _project_id: &str,
-                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                ) -> Result<ProductApprovalPage, ProductApprovalError> {
                     Err(ProductApprovalError::Unavailable)
                 }
                 fn decide(
@@ -17210,6 +17221,54 @@ mod tests {
         }
 
         #[test]
+        fn product_api_approval_inbox_fails_closed_without_the_emergency_stop_schema() {
+            // ADR 0160: the inbox selection reads the emergency-stop watermark
+            // once; a durable store on a database lacking the emergency-stop
+            // schema fails closed with `503 source_unavailable` instead of
+            // listing approvals as if no stop had ever happened.
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("missing-emergency-schema-inbox.sqlite");
+            let _ = open_writer(&clock, &db_path, 151);
+            let store = Arc::new(
+                ApprovalStore::open_durable(&db_path, box_clock(&clock), Redactor::empty())
+                    .unwrap(),
+            );
+            let scope = approval_scope(
+                "project-a",
+                "task-schema-inbox",
+                RiskTier::R1Low,
+                json!({"report": "schema-inbox.txt"}),
+            );
+            let id = store.submit(scope, None, true).unwrap();
+            {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                conn.execute_batch("DROP TABLE emergency_stop_history;")
+                    .expect("drop emergency schema table");
+            }
+            let (server, cert_dir, _) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(matches!(
+                store.try_get(&id).unwrap().unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server.shutdown();
+        }
+
+        #[test]
         fn product_api_route_scope_pin_approval_response_redaction_failure_withdraws_pending() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -17361,7 +17420,7 @@ mod tests {
                 fn list_pending(
                     &self,
                     _project_id: &str,
-                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                ) -> Result<ProductApprovalPage, ProductApprovalError> {
                     Err(ProductApprovalError::Unavailable)
                 }
                 fn decide(
