@@ -477,7 +477,7 @@ Ledger `total_spent` after these runs: DeepSeek 0.00003 USD (including the 2026-
 
 ### Price snapshot confirmation — 2026-12-26 (owner-confirmed, `deepseek-flash` only)
 
-Source: the official [DeepSeek pricing page](https://api-docs.deepseek.com/quick_start/pricing/), retrieved 2026-12-26; the owner confirmed these prices for `deepseek-flash` (listed model version `DeepSeek-V4.1-Flash-1214`). USD per 1M tokens:
+Source: the official [DeepSeek pricing page](https://api-docs.deepseek.com/quick_start/pricing/), retrieved 2026-12-26; the owner confirmed these prices for `deepseek-flash` (listed model version `DeepSeek-V4.1-Flash-1214`). USD per 1M tokens (the owner also confirmed that the account is billed in USD):
 
 | | Off-peak | Peak |
 |---|---|---|
