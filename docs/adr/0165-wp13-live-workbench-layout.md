@@ -1,6 +1,6 @@
 # ADR 0165 — WP13 live Workbench layout
 
-- Status: proposed 2026-12-26, implemented with local fixture evidence; independent review and CI pending ([slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#proposed-slice--live-workbench-shell-layout)).
+- Status: accepted 2026-12-26 under the standing owner approval; independently reviewed, implementation CI passed ([slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--live-workbench-shell-layout)).
 - Decision scope: presentation of the live view ([interface contract](../contracts/interface-contracts.md) version 41). No route, data or dependency change.
 
 ## Context
