@@ -174,6 +174,51 @@ fn assert_sequence(fixture: Fixture, envs: &[(&str, &str)], client_checks: usize
         .expect("launch live-report.sh");
     assert!(report.status.success(), "live-report:\n{}", text(&report));
 
+    // And compares it with an uninterrupted primary-only run of the same task.
+    let tls = tls();
+    let reference_provider = start(&tls, Profile::DeepSeek, false);
+    let reference = fixture.dir.path().join("reference");
+    fs::create_dir(&reference).expect("reference dir");
+    let route = route_file(
+        &reference,
+        &tls,
+        &[(Profile::DeepSeek, reference_provider.port)],
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .args(["run", "--project", "project-a", "--task", "single-task"])
+        .args([
+            "--goal",
+            "Read the saved test report and state which test failed and at which file and line.",
+        ])
+        .args(["--report", "reports/test-report.json", "--approve-read"])
+        .args(["--max-output-tokens", "1024"])
+        .arg("--db")
+        .arg(reference.join("orchestrator.sqlite"))
+        .arg("--project-root")
+        .arg(run_dir.join("project-a"))
+        .arg("--provider-route")
+        .arg(&route)
+        .output()
+        .expect("launch reference run");
+    assert!(run.status.success(), "reference run:\n{}", text(&run));
+    fs::write(reference.join("run.out"), &run.stdout).expect("run.out");
+    reference_provider.finish();
+    let compared = Command::new("bash")
+        .arg(repo_root().join("scripts/mvp/live-report.sh"))
+        .arg("--reference-dir")
+        .arg(&reference)
+        .arg(&run_dir)
+        .env("REPO", repo_root())
+        .env("BIN", env!("CARGO_BIN_EXE_impkeeper"))
+        .env("RUN_ROOT", fixture.dir.path().join("comparison"))
+        .output()
+        .expect("launch comparison");
+    assert!(
+        compared.status.success(),
+        "comparison:\n{}",
+        text(&compared)
+    );
+
     let primary = fixture.primary.finish();
     let fallback = fixture.fallback.finish();
     assert_eq!(refusals(&primary), Vec::<&str>::new());

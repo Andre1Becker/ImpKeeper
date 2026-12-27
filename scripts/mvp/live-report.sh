@@ -920,10 +920,44 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
     ]
     run_kinds = trace_kinds(trace)
     ref_kinds = trace_kinds(ref_trace)
+    # Each failover decision either scheduled the handover or recorded that the
+    # paid fallback was denied. Count only the former as a handover decision.
+    def denied_decisions(db_path):
+        rows = sqlite_rows(
+            db_path,
+            "select payload_json from events where task_id=? and type='failover_decision_recorded'",
+            (task_id,),
+        )
+        return sum(
+            1
+            for (payload,) in rows
+            if json.loads(payload).get("paid_fallback_authorized") is False
+            and any(
+                item.get("reason") == "paid_fallback_not_authorized"
+                for item in json.loads(payload).get("exclusions", [])
+            )
+        )
+
+    # A task submitted through the product API saves one step-0 checkpoint that
+    # `impkeeper run` does not.
+    def submission_checkpoints(db_path):
+        rows = sqlite_rows(
+            db_path,
+            "select payload_json from events where task_id=? and type='checkpoint_saved'",
+            (task_id,),
+        )
+        return sum(1 for (payload,) in rows if json.loads(payload).get("step") == 0)
+
+    denied = denied_decisions(src_run / "orchestrator.sqlite")
+    submitted = (
+        submission_checkpoints(src_run / "orchestrator.sqlite") == 1
+        and submission_checkpoints(ref_db) == 0
+    )
     paid_handover = (
         run_kinds[("event", "task_handover_recorded")] == 1
         and ref_kinds[("event", "task_handover_recorded")] == 0
-        and failovers == 1
+        and denied <= 1
+        and failovers == 1 + denied
         and labelled(ref_usage.get("failovers")) == 0
     )
     for field in canonical_fields:
@@ -936,6 +970,11 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
                 and left.get("label") == right.get("label")
                 and labelled(left) == labelled(right) + 1):
             expected_differences.append(("failover", message))
+        elif (submitted and field == "checkpoints"
+                and isinstance(labelled(left), int) and isinstance(labelled(right), int)
+                and left.get("label") == right.get("label")
+                and labelled(left) == labelled(right) + 1):
+            expected_differences.append(("submission", message))
         else:
             unexpected_differences.append(message)
     if usage.get("task_outcome") != ref_usage.get("task_outcome"):
@@ -1000,6 +1039,8 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
             paid_handover and key in handover_entries and run_kinds[key] == ref_kinds[key] + 1
         ):
             expected_differences.append(("failover", message))
+        elif submitted and key == ("event", "checkpoint_saved") and run_kinds[key] == ref_kinds[key] + 1:
+            expected_differences.append(("submission", message))
         elif kind == "task_status_changed":
             expected_differences.append(("restart", message))
         else:
