@@ -130,7 +130,7 @@ impl PayloadRedactor for Redactor {
 
 /// Raw secret plus base64/hex/percent encodings. Formatting variants are
 /// added only when they differ from the raw value.
-fn encoded_variants(secret: &str) -> Vec<String> {
+pub fn encoded_variants(secret: &str) -> Vec<String> {
     let bytes = secret.as_bytes();
     let mut variants = vec![secret.to_string()];
     if bytes.len() >= 6 {

@@ -178,3 +178,4 @@
 | [0174](0174-wp13-web-ui-bundle-package.md) | Package the built web bundle as a reproducible, unsigned `tar.gz` with licence texts and checksums, checked against a real `impkeeper serve` |
 | [0175](0175-wp02-worker-node-credential.md) | Give worker nodes a hashed bearer credential in separate tables of the session store | accepted |
 | [0176](0176-wp13-web-device-management.md) | Pair phones and manage devices from the web UI: link origin from the allowlist, server-rendered QR modules | accepted |
+| [0177](0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan`: fail-closed search of retained files for every stored credential, printing paths and counts only; runner contract 36 |

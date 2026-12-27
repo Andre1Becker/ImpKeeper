@@ -124,7 +124,7 @@ fn assert_sequence(fixture: Fixture, envs: &[(&str, &str)], client_checks: usize
     assert!(output.status.success(), "script failed:\n{log}");
     assert!(!log.contains("FAIL"), "script reported FAIL:\n{log}");
     let ok = log.lines().filter(|line| line.starts_with("ok  ")).count();
-    assert_eq!(ok, client_checks + 11, "ok checks:\n{log}");
+    assert_eq!(ok, client_checks + 12, "ok checks:\n{log}");
     assert!(
         log.contains("client disconnected while the task was observably running"),
         "{log}"

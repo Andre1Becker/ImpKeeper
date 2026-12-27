@@ -1295,7 +1295,7 @@ fn cli_only_seeding_runs_provider_route_to_cited_answer() {
         out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 35);
+    assert_eq!(value["contract_version"], 36);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["answer"], ANSWER);
     assert_eq!(value["provider_turns"], 2);
@@ -2147,4 +2147,62 @@ fn documented_staged_procedure_stores_nothing_when_the_producer_fails() {
     );
     assert_eq!(fs::read(&seed.vault).unwrap(), vault_stored);
     assert!(!leaks(&again));
+}
+
+#[test]
+fn vault_scan_reports_stored_credentials_by_path_without_echoing_them() {
+    use base64::Engine as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seed = Seed::new(dir.path());
+    let mut transcript = Transcript::default();
+    assert!(cli(&seed.vault_init()).success());
+    let run_dir = dir.path().join("run");
+    fs::create_dir(&run_dir).expect("run dir");
+    fs::write(run_dir.join("serve.out"), "nothing secret").expect("clean file");
+
+    let scan_args = |target: &Path| {
+        let mut args = seed.vault_list();
+        args[1] = "scan".to_string();
+        args.extend(["--dir".to_string(), path_arg(target)]);
+        args
+    };
+    assert_refused(&cli(&scan_args(&run_dir)), "vault scan has no credentials");
+    let put = cli_with_stdin(&seed.vault_put(&[]), Some(SECRET.as_bytes()));
+    assert!(put.success(), "put failed: {}", put.stderr);
+    let vault_before = fs::read(&seed.vault).expect("vault bytes");
+
+    let clean = cli(&scan_args(&run_dir));
+    transcript.record(&clean);
+    assert!(clean.success(), "clean scan failed: {}", clean.stderr);
+    let value = clean.json();
+    assert_eq!(value["clean"], json!(true));
+    assert_eq!(value["credentials_checked"], 1);
+    assert_eq!(value["files_scanned"], 1);
+    assert_eq!(value["finding_count"], 0);
+
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(SECRET);
+    fs::write(run_dir.join("raw.log"), format!("key={SECRET}")).expect("raw leak");
+    fs::write(run_dir.join("encoded.log"), encoded).expect("encoded leak");
+    fs::write(run_dir.join(SECRET), SECRET).expect("leak in a file name");
+    let dirty = cli(&scan_args(&run_dir));
+    transcript.record(&dirty);
+    assert_eq!(dirty.code, Some(1));
+    let value = dirty.json();
+    assert_eq!(value["clean"], json!(false));
+    assert_eq!(value["finding_count"], 3);
+    assert_eq!(value["findings"].as_array().expect("findings").len(), 2);
+
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).expect("empty dir");
+    for (target, expected) in [
+        (empty, "vault scan found no files"),
+        (dir.path().join("missing"), "invalid vault input: dir"),
+        (run_dir.join("serve.out"), "invalid vault input: dir"),
+    ] {
+        let refused = cli(&scan_args(&target));
+        transcript.record(&refused);
+        assert_refused(&refused, expected);
+    }
+    transcript.assert_clean(&[SECRET, PASSPHRASE]);
+    assert_eq!(fs::read(&seed.vault).expect("vault bytes"), vault_before);
 }

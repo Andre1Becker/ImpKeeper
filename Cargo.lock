@@ -730,6 +730,7 @@ dependencies = [
 name = "impkeeper-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "impkeeper-context",
  "impkeeper-core",
@@ -749,6 +750,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

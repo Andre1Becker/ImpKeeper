@@ -4,7 +4,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 
 **MVP definition:** the work-plan MVP acceptance scenario — recover a coding task remotely: task in project A shown live in the UI, real provider route A with an approved read-only tool call and evidence-backed answer, close UI and restart the service after the checkpoint, inject a documented quota error at the adapter boundary and resume the same task through authorized provider B without repeating the completed call, optionally deny fallback and verify waiting without spending, second LAN device authenticates over TLS, reconnects and replays without lost progress, deny anonymous/revoked clients, disconnect the remote browser while progress continues; recorded reproducible fixture, expected answer, redacted trace, restart procedure, denial results and usage report. Both providers need authorized live smoke evidence. A localhost-only demonstration cannot pass the gate. See [work plan](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) and [Round 20](round-20-decisions.md).
 
-**Open: 4 items (4, 6, 9, 11).** No MVP feature implementation is known to be open. What remains is one evidence slice for provider-key redaction, the owner-run live checks and the acceptance record; expect 1–3 fix slices from the first end-to-end run with real providers.
+**Open: 4 items (4, 6, 9, 11).** No MVP feature implementation is known to be open. What remains is the owner-run live checks (including the provider-key scan) and the acceptance record; expect 1–3 fix slices from the first end-to-end run with real providers.
 
 ## Open implementation and owner checks
 
@@ -13,7 +13,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 **Open findings** from the [live-evidence preparation](packages/evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25) review:
 
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
-- Scoped provider-key redaction still needs evidence for the actual key values and the claimed artifact scope. The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
+- Scoped provider-key redaction still needs evidence for the actual key values: the owner runs [`impkeeper vault scan`](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), which the single-task script includes ([slice](packages/WP02-security-vault.md#current-slice--exact-key-scan-of-retained-run-files)). The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
 
 ## Open live evidence (owner-executed)
 

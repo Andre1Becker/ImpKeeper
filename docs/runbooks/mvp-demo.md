@@ -391,6 +391,8 @@ Before service 1, the script checks with `scan-canaries` that the seeded sibling
 2. The service restarts with paid fallback authorized and `--inject-quota-at-request 1`: the wake's request to A is injected, the same task is handed to provider B and completes.
 3. The client replays from its saved cursor to `completed`, is refused for project B, revokes its session, and revoked and anonymous requests are denied on the task read, a control and the event stream. `trace.json` and `export.json` are written with both project-B canaries registered.
 
+Its last check, `no vault credential in any file of the run directory`, runs `impkeeper vault scan` over the run directory with the run's vault copy ([ADR 0177](../adr/0177-wp02-vault-credential-scan.md)). For an older retained run, the owner can run the same command with the source vault and passphrase file and `--dir <run dir>`; it makes no provider request. The script reaches this check only when the earlier steps succeed: after an aborted run, run the command by hand. Files on a `CLIENT_SSH` device are not scanned.
+
 On exit the script deletes its copies of the vault and passphrase, the run's TLS key, the enrollment tokens and the client session values, and moves the seeded project B to `<run dir>.project-b`. The source route and stores are untouched.
 
 | Provider | Real requests | Injected (no connection) | `credential_use` audit rows |

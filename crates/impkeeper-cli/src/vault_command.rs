@@ -1,4 +1,4 @@
-//! `impkeeper vault init|put|list`: operator vault population for the
+//! `impkeeper vault init|put|list|scan`: operator vault population for the
 //! `--provider-route` file (runner contract version 21, ADR 0139).
 //!
 //! The credential value is read only from noninteractive standard input.
@@ -12,11 +12,13 @@ use clap::{Args, Subcommand};
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
+use impkeeper_security::scanner::SecretScanner;
 use impkeeper_security::secret_input::{read_credential_value, read_owner_only_passphrase_file};
 use impkeeper_security::vault::{
     KdfParams, UnlockMode, VAULT_FORMAT_VERSION, Vault, VaultError, VaultPath,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::provider_route::{same_path, valid_cli_path};
 
@@ -40,6 +42,8 @@ pub enum VaultCommand {
     Put(VaultPutArgs),
     /// List credential metadata (never values).
     List(VaultListArgs),
+    /// Fail when any stored credential appears in files below the directories.
+    Scan(VaultScanArgs),
 }
 
 #[derive(Debug, Args)]
@@ -97,6 +101,19 @@ pub struct VaultListArgs {
     /// Owner-only (mode 0600 or 0400) regular file holding the vault passphrase.
     #[arg(long)]
     pub passphrase_file: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct VaultScanArgs {
+    /// Existing vault file.
+    #[arg(long)]
+    pub vault_file: PathBuf,
+    /// Owner-only (mode 0600 or 0400) regular file holding the vault passphrase.
+    #[arg(long)]
+    pub passphrase_file: PathBuf,
+    /// Directory to search (repeatable).
+    #[arg(long = "dir", required = true)]
+    pub dirs: Vec<PathBuf>,
 }
 
 type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -253,6 +270,7 @@ pub fn run(args: &VaultArgs) -> CliResult<Value> {
         VaultCommand::Init(init) => run_init(init),
         VaultCommand::Put(put) => run_put(put),
         VaultCommand::List(list) => run_list(list),
+        VaultCommand::Scan(scan) => run_scan(scan),
     }
 }
 
@@ -459,6 +477,68 @@ fn run_put(args: &VaultPutArgs) -> CliResult<Value> {
         "version": stored,
         "stored": true,
         "replaced": existing.is_some(),
+    }))
+}
+
+fn run_scan(args: &VaultScanArgs) -> CliResult<Value> {
+    if !valid_cli_path(&args.vault_file) {
+        return Err(invalid("vault_file"));
+    }
+    if !valid_cli_path(&args.passphrase_file)
+        || !distinct(&[&args.vault_file, &args.passphrase_file])
+    {
+        return Err(invalid("passphrase_file"));
+    }
+    // A missing directory would scan nothing and look clean.
+    if !args.dirs.iter().all(|dir| {
+        valid_cli_path(dir)
+            && std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir())
+    }) {
+        return Err(invalid("dir"));
+    }
+    let passphrase = read_owner_only_passphrase_file(&args.passphrase_file)
+        .map_err(|_| invalid("passphrase_file"))?;
+    let target = VaultPath::bind(&args.vault_file).map_err(|_| fixed("vault open failed"))?;
+    let mut vault = open_unlocked(&target, &passphrase)?;
+    let mut values = Vec::new();
+    for record in vault.secret_records() {
+        let (_, value) = vault
+            .get_secret(&record.project_id, &record.id)
+            .map_err(|_| fixed("vault scan failed"))?;
+        // `vault put` stores visible ASCII only; anything else cannot be checked.
+        let text = std::str::from_utf8(value.expose()).map_err(|_| fixed("vault scan failed"))?;
+        values.push(Zeroizing::new(text.to_string()));
+    }
+    if values.is_empty() {
+        return Err(fixed("vault scan has no credentials"));
+    }
+    let scanner = SecretScanner::with_redactor_encodings(values.iter().map(|v| v.as_str()))
+        .map_err(|_| fixed("vault scan failed"))?;
+    let mut files_scanned = 0;
+    let mut findings = Vec::new();
+    for dir in &args.dirs {
+        let report = scanner
+            .scan_dir(dir)
+            .map_err(|_| fixed("vault scan failed"))?;
+        // One empty or mistaken directory must not hide behind another.
+        if report.files_scanned == 0 {
+            return Err(fixed("vault scan found no files"));
+        }
+        files_scanned += report.files_scanned;
+        findings.extend(report.findings);
+    }
+    // A path that itself holds a credential is counted, never echoed.
+    let shown: Vec<String> = findings
+        .iter()
+        .map(|path| path.display().to_string())
+        .filter(|path| !scanner.scan_bytes(path.as_bytes()))
+        .collect();
+    Ok(json!({
+        "clean": findings.is_empty(),
+        "credentials_checked": values.len(),
+        "files_scanned": files_scanned,
+        "finding_count": findings.len(),
+        "findings": shown,
     }))
 }
 

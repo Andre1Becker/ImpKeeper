@@ -42,3 +42,4 @@ Schema is the SQLite schema version at the implementing commit.
 | 32 | 2026-12-26 | [0163](../../adr/0163-wp10-provider-token-usage-evidence.md) | Record provider-reported token usage of runner turns (`1d24bfd`) | 37 | — | — |
 | 33 | 2026-12-26 | [0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md) | Cancel an in-flight provider call on a released claim or the emergency stop | 37 | — | — |
 | 34 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | Approve the routine report read by default (`--ask-read` opts out) and requeue a granted approval wait in the service loop | 37 | — | — |
+| 36 | 2026-12-27 | [0177](../../adr/0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan` over retained files | 37 | — | — |

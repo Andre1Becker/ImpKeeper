@@ -35,6 +35,7 @@ name = "impkeeper-extension-worker"
 path = "src/bin/extension_worker.rs"
 
 [dependencies]
+zeroize = { version = "1", features = ["derive"] }
 impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
 impkeeper-context = { path = "../impkeeper-context", version = "0.1.0" }
 impkeeper-knowledge = { path = "../impkeeper-knowledge", version = "0.1.0" }
@@ -53,6 +54,7 @@ tempfile.workspace = true
 rusqlite.workspace = true
 
 [dev-dependencies]
+base64 = { workspace = true }
 rqrr = { version = "0.11", default-features = false }
 rcgen.workspace = true
 rustls.workspace = true

@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use impkeeper_core::redaction::{PayloadRedactor, Redactor};
+use impkeeper_core::redaction::{PayloadRedactor, Redactor, encoded_variants};
 use serde_json::Value;
 use thiserror::Error;
+use zeroize::{Zeroize as _, Zeroizing};
 
 #[derive(Debug, Error)]
 pub enum ScannerError {
@@ -24,6 +25,12 @@ pub struct SecretScanner {
     needles: Vec<Vec<u8>>,
 }
 
+impl Drop for SecretScanner {
+    fn drop(&mut self) {
+        self.needles.zeroize();
+    }
+}
+
 impl SecretScanner {
     pub fn new<I, S>(secrets: I) -> Result<Self, ScannerError>
     where
@@ -42,6 +49,32 @@ impl SecretScanner {
         Ok(Self { needles })
     }
 
+    /// Like [`Self::new`], but searches for every encoding the redactor
+    /// registers (also URL-safe, unpadded and percent forms).
+    pub fn with_redactor_encodings<'a, I>(secrets: I) -> Result<Self, ScannerError>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut needles = Vec::new();
+        for secret in secrets {
+            if secret.is_empty() {
+                return Err(ScannerError::EmptySecret);
+            }
+            needles.extend(encoded_variants(secret).into_iter().map(String::into_bytes));
+            // Retained files are mostly JSON and URLs: add the usual escapes.
+            let json = Zeroizing::new(
+                serde_json::to_string(secret).map_err(|_| ScannerError::RedactionFailed)?,
+            );
+            let inner = &json[1..json.len() - 1];
+            needles.push(inner.as_bytes().to_vec());
+            needles.push(inner.replace('/', "\\/").into_bytes());
+            for upper in [true, false] {
+                needles.push(url_encoded(secret, upper));
+            }
+        }
+        Ok(Self { needles })
+    }
+
     pub fn scan_bytes(&self, data: &[u8]) -> bool {
         self.needles
             .iter()
@@ -52,14 +85,14 @@ impl SecretScanner {
         let mut report = ScanReport::default();
         let mut stack = vec![root.to_path_buf()];
         while let Some(path) = stack.pop() {
-            if path.is_symlink() {
-                continue;
-            }
-            if path.is_dir() {
+            // One fallible stat: an entry that cannot be inspected must fail
+            // the scan instead of looking like something to skip.
+            let kind = fs::symlink_metadata(&path)?.file_type();
+            if kind.is_dir() {
                 for entry in fs::read_dir(&path)? {
                     stack.push(entry?.path());
                 }
-            } else if path.is_file() {
+            } else if kind.is_file() {
                 let data = fs::read(&path)?;
                 report.files_scanned += 1;
                 if self.scan_bytes(&data) {
@@ -82,6 +115,21 @@ impl ScanReport {
     pub fn is_clean(&self) -> bool {
         self.findings.is_empty()
     }
+}
+
+/// Percent-encode everything outside the RFC 3986 unreserved set.
+fn url_encoded(secret: &str, upper: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(secret.len() * 3);
+    for byte in secret.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte);
+        } else if upper {
+            out.extend_from_slice(format!("%{byte:02X}").as_bytes());
+        } else {
+            out.extend_from_slice(format!("%{byte:02x}").as_bytes());
+        }
+    }
+    out
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -184,6 +232,35 @@ mod tests {
             "leak.log"
         );
         assert!(!format!("{report:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn scan_fails_when_an_entry_cannot_be_inspected() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("leak.log"), SECRET).unwrap();
+        // Listable but not searchable: entries show up, stat fails.
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o600)).unwrap();
+        let result = SecretScanner::new([SECRET]).unwrap().scan_dir(dir.path());
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root ignores the mode bits and then finds the leak instead.
+        assert!(result.map_or(true, |report| !report.is_clean()));
+    }
+
+    #[test]
+    fn redactor_encodings_cover_json_and_url_escapes() {
+        let secret = r#"k+y/"q\z="#;
+        let scanner = SecretScanner::with_redactor_encodings([secret]).unwrap();
+        for leak in [
+            r#"{"key":"k+y/\"q\\z="}"#,
+            r#"{"key":"k+y\/\"q\\z="}"#,
+            "?key=k%2By%2F%22q%5Cz%3D",
+            "?key=k%2by%2f%22q%5cz%3d",
+        ] {
+            assert!(scanner.scan_bytes(leak.as_bytes()), "{leak}");
+        }
     }
 
     #[test]

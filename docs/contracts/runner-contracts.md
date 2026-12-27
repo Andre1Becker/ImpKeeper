@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 34` |
+| Contract | `RUNNER_CONTRACT_VERSION = 36` |
 | SQLite schema | 37 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 33, 2026-12-26, [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md): cancel an in-flight provider call on a task control or emergency stop |
+| Latest change | Version 36, 2026-12-27, [ADR 0177](../adr/0177-wp02-vault-credential-scan.md): `impkeeper vault scan` searches files for stored credentials |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

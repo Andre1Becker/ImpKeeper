@@ -322,6 +322,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Vault(args) => {
             let result = vault_command::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
+            if result["clean"] == json!(false) {
+                return Err("vault credential found: scan gate fails closed".into());
+            }
         }
         Command::ProviderConsent(args) => {
             let result = provider_consent::run(&args)?;

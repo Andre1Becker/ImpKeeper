@@ -90,6 +90,18 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 - **Targeted gates:** `cargo test --locked -p impkeeper-orchestrator --test runner_broker -p impkeeper-cli --test provider_route` passed (23 runner and 10 CLI tests). Formatting for all three changed Rust packages and strict all-target/all-feature Clippy for those packages plus `impkeeper-cli` passed. The CLI security fixture passed all 11 checks with zero canary findings; `audit-verify` confirmed nine entries, and the live-call guard refused live calls. `git diff --check` and the local AST graph update passed.
 - **Limits:** local fixture evidence only; no new transform or cross-field matching, live provider calls, real credentials, push or remote CI. This does not close the independent security review gate.
 
+## Current slice — exact-key scan of retained run files
+
+- **Objective:** close the evidence gap for [WP15 finding 5](evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25): let the owner prove that no vault credential appears in retained run files, without a key leaving the process.
+- **Design:** `impkeeper vault scan --vault-file <PATH> --passphrase-file <PATH> --dir <DIR>...` decrypts every stored credential in memory and searches file contents for the raw value and the redactor's registered encodings. It prints counts and finding paths, never a value. It refuses an empty vault, a missing or non-directory `--dir` and a scan of zero files.
+- **Allowed changes:** vault command, secret scanner, redaction encoding helper, their tests, runner contract (version 36), the live-smoke or demo runbook and current-state docs.
+- **Budget:** 45 minutes, zero provider spend, local tools and synthetic credentials only.
+- **Acceptance:** a synthetic key planted raw and encoded is reported by path with exit 1; a clean directory passes with exit 0; no output holds the key or passphrase; every refusal above is covered; the vault file is unchanged.
+- **Non-goals:** no live call, no agent access to real credentials, no transforms beyond the registered encodings, no compressed or archived content.
+- **Result (local, synthetic data):** `impkeeper vault scan`, runner contract 36 and [ADR 0177](../adr/0177-wp02-vault-credential-scan.md); the single-task owner script runs it as a check. `cargo test --workspace --all-targets --locked` passed 1661, failed 0; format and clippy (`-D warnings`) exited 0.
+- **Independent review:** one read-only review. Blocking: an entry that could not be inspected was skipped and the scan reported clean; fixed with a test. Also fixed: needles are zeroized, JSON and URL escapes are searched, each `--dir` must hold a file, the script refuses a binary without the command. Documented limits: an aborted script run and files on a `CLIENT_SSH` device are not scanned. The fixes were not re-reviewed.
+- **Open:** the owner run against the real vault. WP15 finding 5 gets no live evidence from this slice alone.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP02 slice evidence](evidence/WP02-security-vault-slices.md). New accepted slices add one line here and their detail there.

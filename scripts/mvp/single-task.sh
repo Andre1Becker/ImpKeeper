@@ -80,6 +80,9 @@ if [[ $BROWSER == 1 ]]; then
   node "$REPO/scripts/mvp/single-task-browser.mjs" --check || die "browser preflight"
 fi
 
+# A stale binary must fail here, not after the billed requests.
+"$BIN" vault scan --help >/dev/null 2>&1 || die "binary has no vault scan; rebuild it"
+
 # Preflight the source route before anything is created.
 python3 - "$ROUTE_FILE" <<'PY' || die "route preflight"
 import json, pathlib, sys
@@ -382,9 +385,9 @@ USAGE=("$BIN" usage-report --db "$DIR/orchestrator.sqlite" --project "$PROJECT" 
 "${USAGE[@]}" --trace --json >"$DIR/trace.json"
 "${USAGE[@]}" --export "$DIR/export.json" --canary "${CANARIES[0]}" --canary "${CANARIES[1]}" >"$DIR/usage.txt"
 
-python3 - "$DIR" "$TASK_ID" "$FALLBACK_BEFORE_RESTART" "$(credential_uses primary)" \
+SCAN_BIN=$BIN python3 - "$DIR" "$TASK_ID" "$FALLBACK_BEFORE_RESTART" "$(credential_uses primary)" \
   "$(credential_uses fallback)" "${CANARIES[@]}" <<'PY'
-import contextlib, hashlib, json, pathlib, sqlite3, sys
+import contextlib, hashlib, json, os, pathlib, sqlite3, subprocess, sys
 
 run_dir, task = pathlib.Path(sys.argv[1]), sys.argv[2]
 before_restart, primary_uses, fallback_uses = map(int, sys.argv[3:6])
@@ -449,6 +452,14 @@ checks["no secret value in service output, databases or exports"] = (
     all(secrets) and len(secrets) >= 5 and len(scanned) >= 9
     and not any(s in p.read_bytes() for p in scanned for s in secrets)
 )
+vault_scan = subprocess.run(
+    [os.environ["SCAN_BIN"], "vault", "scan", "--vault-file", route["vault_file"],
+     "--passphrase-file", route["vault_passphrase_file"], "--dir", str(run_dir)],
+    capture_output=True,
+    text=True,
+)
+sys.stderr.write(vault_scan.stdout + vault_scan.stderr)
+checks["no vault credential in any file of the run directory"] = vault_scan.returncode == 0
 for name, ok in checks.items():
     print(f"{'ok  ' if ok else 'FAIL'} {name}", file=sys.stderr)
 sys.exit(0 if all(checks.values()) else 1)
