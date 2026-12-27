@@ -787,7 +787,7 @@ describe('Rust-generated golden eta_updated envelopes', () => {
       }
     }
     expect([...scopes].sort()).toEqual(['attempt', 'slot', 'task']);
-    expect([...sources].sort()).toEqual(['deadline', 'unknown']);
+    expect([...sources].sort()).toEqual(['deadline', 'historical', 'unknown']);
     expect(hinted).toBeGreaterThan(0);
   });
 

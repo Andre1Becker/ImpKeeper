@@ -1,10 +1,11 @@
 //! Source-labelled ETA bounds, derived values, read models and events.
 //!
-//! Round 18 (Q245–Q256): an ETA is derived only from recorded facts. In this
-//! first slice the only primary source is a configured deadline or active-work
-//! time budget (`deadline`); an optional agent checkpoint hint is stored as a
-//! labelled inspector-only hint and never becomes the primary value; without a
-//! basis the value is `unknown` and never zero or a placeholder. No value is
+//! Round 18 (Q245–Q256): an ETA is derived only from recorded facts. A
+//! configured deadline or active-work time budget (`deadline`) has priority;
+//! without one the task value may come from completed history (`historical`,
+//! ADR 0184). An optional agent checkpoint hint is stored as a labelled
+//! inspector-only hint and never becomes the primary value; without a basis the
+//! value is `unknown` and never zero or a placeholder. No value is
 //! invented, no free text is parsed into an ETA and ETA writes change no task
 //! status, lease, approval, grant, budget or other authority.
 
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::db::{Database, insert_event_row_tx, load_task};
 use crate::error::StorageError;
+use crate::eta_history::{active_work, history_stats};
 use crate::orchestrator::table_exists;
 
 pub const ETA_SCHEMA_REASON: &str = "eta_schema";
@@ -150,7 +152,7 @@ pub struct EtaAgentHint {
 
 /// Typed read model consumed by the shared WP12 task components and through
 /// scope reads by other packages. `estimated_at` is the primary bounded clock
-/// time for the `deadline` source; `agent_hint` is inspector-only and never
+/// time for the `deadline` and `historical` sources; `agent_hint` is inspector-only and never
 /// the primary value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtaValue {
@@ -193,6 +195,9 @@ struct StoredValue {
     seq: i64,
     source: EtaSource,
     estimated_at: Option<i64>,
+    earliest_at: Option<i64>,
+    latest_at: Option<i64>,
+    sample_size: Option<u32>,
     agent_hint: Option<EtaAgentHint>,
 }
 
@@ -201,8 +206,30 @@ struct Candidate {
     scope_ref: String,
     source: EtaSource,
     estimated_at: Option<i64>,
+    earliest_at: Option<i64>,
+    latest_at: Option<i64>,
     agent_hint: Option<EtaAgentHint>,
     sample_size: Option<u32>,
+}
+
+impl Candidate {
+    /// A configured upper bound, or `unknown` without one.
+    fn bound(scope: EtaScope, scope_ref: String, estimated_at: Option<i64>) -> Self {
+        Self {
+            scope,
+            scope_ref,
+            source: if estimated_at.is_some() {
+                EtaSource::Deadline
+            } else {
+                EtaSource::Unknown
+            },
+            estimated_at,
+            earliest_at: None,
+            latest_at: estimated_at,
+            agent_hint: None,
+            sample_size: None,
+        }
+    }
 }
 
 pub(crate) fn eta_schema_present(conn: &Connection) -> Result<bool, StorageError> {
@@ -476,7 +503,8 @@ fn latest_stored(
 ) -> Result<Option<StoredValue>, StorageError> {
     Ok(conn
         .query_row(
-            "SELECT seq, source, estimated_at, agent_estimate_seconds, agent_model, agent_attempt
+            "SELECT seq, source, estimated_at, agent_estimate_seconds, agent_model, agent_attempt,
+                    earliest_at, latest_at, sample_size
              FROM eta_values
              WHERE project_id = ?1 AND task_id = ?2 AND scope = ?3 AND scope_ref = ?4
              ORDER BY seq DESC LIMIT 1",
@@ -512,6 +540,9 @@ fn latest_stored(
                     seq,
                     source,
                     estimated_at,
+                    earliest_at: row.get(6)?,
+                    latest_at: row.get(7)?,
+                    sample_size: row.get(8)?,
                     agent_hint,
                 })
             },
@@ -535,7 +566,7 @@ fn insert_value_row(
             (project_id, task_id, scope, scope_ref, seq, source, computed_at,
              estimated_at, remaining_seconds, earliest_at, latest_at,
              agent_estimate_seconds, agent_model, agent_attempt, sample_size)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             project_id,
             task_id,
@@ -546,7 +577,8 @@ fn insert_value_row(
             now,
             candidate.estimated_at,
             remaining,
-            candidate.estimated_at,
+            candidate.earliest_at,
+            candidate.latest_at,
             hint.map(|hint| hint.remaining_seconds as i64),
             hint.map(|hint| hint.model.as_str()),
             hint.map(|hint| i64::from(hint.attempt)),
@@ -586,7 +618,12 @@ fn apply_candidate(
         != candidate.agent_hint.as_ref();
     let stored_changed = value_changed
         || hint_changed
-        || previous.is_some() && previous_estimated != candidate.estimated_at;
+        || previous.as_ref().is_some_and(|value| {
+            value.estimated_at != candidate.estimated_at
+                || value.earliest_at != candidate.earliest_at
+                || value.latest_at != candidate.latest_at
+                || value.sample_size != candidate.sample_size
+        });
     let remaining = candidate.estimated_at.map(|value| (value - now).max(0));
     let stage = EtaStage::from_remaining(remaining);
     let hint = candidate.agent_hint.as_ref();
@@ -598,8 +635,8 @@ fn apply_candidate(
         "estimated_at": candidate.estimated_at,
         "rounded_estimated_at": rounded,
         "remaining_seconds": remaining,
-        "earliest_at": Value::Null,
-        "latest_at": candidate.estimated_at,
+        "earliest_at": candidate.earliest_at,
+        "latest_at": candidate.latest_at,
         "coarse_stage": stage.as_str(),
         "agent_estimate_seconds": hint.map(|hint| hint.remaining_seconds),
         "agent_model": hint.map(|hint| hint.model.as_str()),
@@ -637,6 +674,35 @@ fn apply_candidate(
         task_version,
         now,
     )?;
+    Ok(())
+}
+
+/// Turns an unbounded task candidate into the historical estimate: median of
+/// comparable completed work minus the elapsed active time, with the
+/// interquartile window. An exhausted estimate or an unreliable timeline keeps
+/// `unknown`.
+fn apply_history(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    candidate: &mut Candidate,
+    now: i64,
+) -> Result<(), StorageError> {
+    let Some(work) = active_work(conn, project_id, task_id, now)? else {
+        return Ok(());
+    };
+    let Some(stats) = history_stats(conn, project_id, task_id, now)? else {
+        return Ok(());
+    };
+    let at = |duration: i64| now.saturating_add(duration.saturating_sub(work.seconds).max(0));
+    if stats.median <= work.seconds {
+        return Ok(());
+    }
+    candidate.source = EtaSource::Historical;
+    candidate.estimated_at = Some(at(stats.median));
+    candidate.earliest_at = Some(at(stats.lower_quartile));
+    candidate.latest_at = Some(at(stats.upper_quartile));
+    candidate.sample_size = Some(stats.sample_size);
     Ok(())
 }
 
@@ -741,18 +807,17 @@ pub(crate) fn recompute_eta_tx(
             if complete { latest } else { None }
         }
     };
-    let task_candidate = Candidate {
-        scope: EtaScope::Task,
-        scope_ref: String::new(),
-        source: if task_estimated.is_some() {
-            EtaSource::Deadline
-        } else {
-            EtaSource::Unknown
-        },
-        estimated_at: task_estimated,
-        agent_hint: hint.clone(),
-        sample_size: None,
-    };
+    let mut task_candidate = Candidate::bound(EtaScope::Task, String::new(), task_estimated);
+    // History is the fallback only when no bound is configured at all: an
+    // exhausted or incomplete bound stays `unknown`.
+    let bounded = task_bound.is_some()
+        || slots
+            .iter()
+            .any(|(_, state, bound, _)| state == "started" && bound.is_some());
+    if !suppressed && !bounded {
+        apply_history(conn, project_id, task_id, &mut task_candidate, now)?;
+    }
+    task_candidate.agent_hint = hint.clone();
     apply_candidate(
         conn,
         project_id,
@@ -766,18 +831,12 @@ pub(crate) fn recompute_eta_tx(
     // Current attempt: only while the attempt is actively executing and a
     // task-level bound exists.
     let attempt_estimated = if active_now { own_estimated } else { None };
-    let attempt_candidate = Candidate {
-        scope: EtaScope::Attempt,
-        scope_ref: task.attempt.to_string(),
-        source: if attempt_estimated.is_some() {
-            EtaSource::Deadline
-        } else {
-            EtaSource::Unknown
-        },
-        estimated_at: attempt_estimated,
-        agent_hint: if active_now { hint } else { None },
-        sample_size: None,
-    };
+    let mut attempt_candidate = Candidate::bound(
+        EtaScope::Attempt,
+        task.attempt.to_string(),
+        attempt_estimated,
+    );
+    attempt_candidate.agent_hint = if active_now { hint } else { None };
     apply_candidate(
         conn,
         project_id,
@@ -803,14 +862,7 @@ pub(crate) fn recompute_eta_tx(
         if prior == current_ref {
             continue;
         }
-        let candidate = Candidate {
-            scope: EtaScope::Attempt,
-            scope_ref: prior,
-            source: EtaSource::Unknown,
-            estimated_at: None,
-            agent_hint: None,
-            sample_size: None,
-        };
+        let candidate = Candidate::bound(EtaScope::Attempt, prior, None);
         apply_candidate(
             conn,
             project_id,
@@ -831,18 +883,7 @@ pub(crate) fn recompute_eta_tx(
         } else {
             None
         };
-        let candidate = Candidate {
-            scope: EtaScope::Slot,
-            scope_ref: slot.clone(),
-            source: if estimated.is_some() {
-                EtaSource::Deadline
-            } else {
-                EtaSource::Unknown
-            },
-            estimated_at: estimated,
-            agent_hint: None,
-            sample_size: None,
-        };
+        let candidate = Candidate::bound(EtaScope::Slot, slot.clone(), estimated);
         apply_candidate(
             conn,
             project_id,

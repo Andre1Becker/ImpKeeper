@@ -27,7 +27,7 @@ pub const DB_SCHEMA_VERSION: u32 = 41;
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
 /// context-engine, checkpoint drift/stagnation, named-resource lease and
 /// per-task impact-budget and result-arbitration contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 47;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 48;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 7;
 /// Version of the WP08 project knowledge and memory contract.
@@ -39,7 +39,7 @@ pub const EXTENSION_CONTRACT_VERSION: u32 = 6;
 /// failover handover contract.
 pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
-pub const ETA_CONTRACT_VERSION: u32 = 1;
+pub const ETA_CONTRACT_VERSION: u32 = 2;
 /// Version of the WP06 quota ledger and controlled-failover contract.
 pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 8;
 /// Version of the WP17 activity office projection and app-wide achievements contract.

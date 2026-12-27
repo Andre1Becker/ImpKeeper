@@ -326,6 +326,31 @@
       "state_version": 2,
       "task_id": "golden-slot",
       "type": "eta_updated"
+    },
+    {
+      "created_at": 1767231600,
+      "payload": {
+        "agent_attempt": null,
+        "agent_estimate_seconds": null,
+        "agent_model": null,
+        "coarse_stage": "under_1_hour",
+        "computed_at": 1767231600,
+        "earliest_at": 1767232500,
+        "estimated_at": 1767232800,
+        "latest_at": 1767233100,
+        "remaining_seconds": 1200,
+        "rounded_estimated_at": 1767232800,
+        "sample_size": 5,
+        "scope": "task",
+        "scope_ref": "",
+        "source": "historical"
+      },
+      "project_id": "golden-project",
+      "schema_version": 1,
+      "seq": 17,
+      "state_version": 1,
+      "task_id": "golden-historical",
+      "type": "eta_updated"
     }
   ]
 }

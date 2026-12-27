@@ -1502,3 +1502,9 @@ Sentences moved verbatim from the [runner contract](../../contracts/runner-contr
 - **Remote CI and acceptance:** [CI run 52136460340](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52136460340) on `bb48bd9` passed all four jobs; accepted under the standing owner approval. The review fixes were not re-reviewed.
 - **Remaining:** no production caller; see the ADR consequences for race, retention and unresolved-change limits.
 
+## Implemented slice — historical ETA from completed work (fixture-backed)
+
+- **Scope:** [ADR 0184](../../adr/0184-wp05-historical-eta.md), [ETA contract](../../contracts/eta-contracts.md) version 2, schema 41. Brief in the [package brief](../WP05-orchestrator.md#implemented-slice--historical-eta-from-completed-work).
+- **Fixture evidence:** `crates/impkeeper-orchestrator/tests/eta_historical.rs`, 8 tests on temporary databases with an injected clock. Workflow template links and the skewed and pruned timelines are injected with SQL. The `eta_ui_golden` records now include a `historical` payload, parsed by the UI contract test.
+- **Gates (local, 2026-12-27):** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-targets --locked --no-fail-fast` (1741 passed, 0 failed); in `ui/` `format:check`, `lint`, `typecheck` and `npm test` (522 passed). The release build, CI fixture reproductions, cargo-deny, gitleaks, the UI build and Playwright were not run.
+- **Not done:** no independent review, no remote CI, no live evidence, no timing measurement of the recomputation.

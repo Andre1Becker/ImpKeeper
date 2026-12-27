@@ -13,7 +13,7 @@ use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::{AgentEstimate, CheckpointDraft, EtaBoundDraft, Orchestrator};
-use impkeeper_storage::{DelegationFence, ReplayOutcome, WaitRequest};
+use impkeeper_storage::{DelegationFence, FinishOutcome, LeaseProof, ReplayOutcome, WaitRequest};
 use serde_json::{Value, json};
 
 const PROJECT: &str = "golden-project";
@@ -224,6 +224,34 @@ fn generate(clock: &FixedClock) -> Result<Vec<Value>, Box<dyn std::error::Error>
     )?;
     records.extend(eta_records(&slot, "golden-slot"));
 
+    // Historical estimate from five completed tasks (ADR 0184).
+    let history_dir = tempfile::tempdir()?;
+    let mut history = open(&history_dir.path().join("history.sqlite"), clock);
+    let timed = FixedClock::new(NOW);
+    for (index, seconds) in [600, 900, 1200, 1500, 1800].into_iter().enumerate() {
+        let task = format!("golden-done-{index}");
+        create(&mut history, &timed, &task);
+        let claim = history
+            .claim_next(PROJECT, "worker", 3600, &timed, &redactor)?
+            .ok_or("history claim missing")?;
+        timed.advance(seconds);
+        let version = task_version(&history, &task);
+        history.database_mut().finish_task(
+            PROJECT,
+            &task,
+            version,
+            LeaseProof {
+                owner: "worker",
+                lease_epoch: claim.lease.lease_epoch,
+            },
+            FinishOutcome::Completed,
+            &timed,
+            &redactor,
+        )?;
+    }
+    create(&mut history, &timed, "golden-historical");
+    records.extend(eta_records(&history, "golden-historical"));
+
     Ok(records)
 }
 
@@ -264,6 +292,7 @@ fn ui_golden_eta_payloads_match_rust_output() {
     );
     assert!(kinds.iter().any(|(scope, _, _)| scope == "slot"));
     assert!(kinds.iter().any(|(_, source, _)| source == "unknown"));
+    assert!(kinds.iter().any(|(_, source, _)| source == "historical"));
     assert!(
         records
             .iter()

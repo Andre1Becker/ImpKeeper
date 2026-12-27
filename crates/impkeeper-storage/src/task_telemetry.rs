@@ -776,7 +776,9 @@ fn load_raw_data(
     })
 }
 
-fn parse_status_payload(payload_json: &str) -> Result<(TaskStatus, Option<String>), StorageError> {
+pub(crate) fn parse_status_payload(
+    payload_json: &str,
+) -> Result<(TaskStatus, Option<String>), StorageError> {
     let value: Value =
         serde_json::from_str(payload_json).map_err(|_| StorageError::Quota("telemetry_payload"))?;
     let object = value

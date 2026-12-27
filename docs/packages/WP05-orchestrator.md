@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: a production caller for Q275 reversible file changes; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: a production caller for Q275 reversible file changes; Goal ETA (Q253), attempt and slot history and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -110,6 +110,16 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Budget:** at most 1 agent-hour, €0.
 - **Acceptance tests:** only `Allow` writes in both directions; over budget parks the task with no intent and no write; existing file-change tests stay green.
 - **Evidence:** 10 reversible file-change tests passed, including denial in both directions and refusal of an invalid intent before a budget wait. Workspace Clippy passed with warnings denied. The independent review found validation after admission, the path grammar limit and two documentation gaps; intent validation now runs before admission, and the ADR, contract and changelog record the remaining limits.
+
+## Implemented slice — historical ETA from completed work
+
+- **Status:** implemented, fixture evidence only, not yet reviewed; no remote CI (the workflow runs for `master` and pull requests only). [ADR 0184](../adr/0184-wp05-historical-eta.md), ETA contract 2, orchestrator contract 48, schema 41 unchanged.
+- **Objective:** Round 18 Q252 at task scope.
+- **Non-goals:** attempt or slot history, Goal ETA (Q253), activity-office inspector, UI behaviour, live calls.
+- **Allowed files:** storage ETA code, contract constants and literals, ETA tests and golden fixture, ETA and orchestrator contracts, ADR 0184, this brief, its evidence and the roadmap row.
+- **Budget:** at most 2 agent-hours, €0; temporary databases only.
+- **Acceptance tests:** five samples against four; waits excluded; failed, cancelled and paused excluded; project and template isolation; bound priority; exhausted estimate unknown; skewed or pruned timeline dropped; Rust payload accepted by the UI rules.
+- [Evidence](evidence/WP05-orchestrator-slices.md#implemented-slice--historical-eta-from-completed-work-fixture-backed)
 
 ## Investigation slice — failover target quota wait
 

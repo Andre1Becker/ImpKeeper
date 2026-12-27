@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 47`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 48`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 41 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 47, 2026-12-27, [ADR 0183](../adr/0183-wp05-file-change-authority.md): policy and impact-budget gate for file changes |
+| Latest change | Version 48, 2026-12-27, [ADR 0184](../adr/0184-wp05-historical-eta.md): historical ETA from completed work |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -264,7 +264,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 | Package contract | Current package version | Orchestrator versions | Orchestrator and storage modules |
 |---|---|---|---|
 | [Session handover](session-handover-contracts.md) | `SESSION_HANDOVER_CONTRACT_VERSION = 1` | 13, 35 | `Database::handover_task`, `Database::record_context_snapshot` |
-| [ETA](eta-contracts.md) | `ETA_CONTRACT_VERSION = 1` | 14 | ETA recomputation inside the lifecycle transitions |
+| [ETA](eta-contracts.md) | `ETA_CONTRACT_VERSION = 2` | 14, 48 | ETA recomputation inside the lifecycle transitions |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | 15–19, 35, 38 | `impkeeper-orchestrator::failover`, `impkeeper-orchestrator::route_policy`, `impkeeper-orchestrator::health`, `impkeeper-orchestrator::telemetry` over `impkeeper-storage::failover`, `impkeeper-storage::route_policy`, `impkeeper-storage::health`, `impkeeper-storage::telemetry` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 20–24, 35 | `impkeeper-orchestrator::context` over `impkeeper-storage::context_engine`, `impkeeper-storage::context_handover`, `impkeeper-storage::context_profiles`, `impkeeper-storage::context_inspector` |
 | [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 5` | 25–29 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry` |

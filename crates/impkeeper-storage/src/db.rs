@@ -202,6 +202,21 @@ pub(crate) fn create_task_tx(
     now: i64,
     redactor: &dyn PayloadRedactor,
 ) -> Result<EventEnvelope, StorageError> {
+    let event = insert_task_tx(tx, project_id, task_id, now, redactor)?;
+    crate::eta::recompute_eta_tx(tx, project_id, task_id, redactor, now)?;
+    Ok(event)
+}
+
+/// [`create_task_tx`] without the ETA recomputation, for a creator that still
+/// has to record the task's work type. It must recompute in the same
+/// transaction.
+pub(crate) fn insert_task_tx(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    task_id: &str,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<EventEnvelope, StorageError> {
     let exists: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM tasks WHERE task_id = ?1",
@@ -244,7 +259,6 @@ pub(crate) fn create_task_tx(
         now,
         redactor,
     )?;
-    crate::eta::recompute_eta_tx(tx, project_id, task_id, redactor, now)?;
     Ok(event)
 }
 

@@ -16,6 +16,7 @@ pub mod drift;
 pub mod emergency_stop;
 pub mod error;
 pub mod eta;
+mod eta_history;
 mod evidence;
 pub mod extensions;
 pub mod extensions_hooks;

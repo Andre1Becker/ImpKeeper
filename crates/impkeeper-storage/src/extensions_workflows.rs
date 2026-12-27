@@ -23,7 +23,7 @@ use impkeeper_extensions::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::db::{Database, create_task_tx, load_task, save_checkpoint_tx};
+use crate::db::{Database, insert_task_tx, load_task, save_checkpoint_tx};
 use crate::error::StorageError;
 use crate::extensions::{
     AuditEntry, ExtensionKey, MAX_EXTENSION_ACTOR_CHARS, ext_error, insert_audit,
@@ -1364,7 +1364,7 @@ impl Database {
             "extwf-{}",
             &content_sha256(format!("{project_id}\0{}", request.run_key).as_bytes())[..32]
         );
-        if let Err(error) = create_task_tx(&tx, project_id, &task_id, now, redactor) {
+        if let Err(error) = insert_task_tx(&tx, project_id, &task_id, now, redactor) {
             return match error {
                 StorageError::TaskAlreadyExists { .. } => {
                     refusal(tx, "extension_workflow_conflict")
@@ -1400,6 +1400,8 @@ impl Database {
             ],
         )?;
         let run_seq = tx.last_insert_rowid();
+        // After the run row: it names the task's work type for historical ETA.
+        crate::eta::recompute_eta_tx(&tx, project_id, &task_id, redactor, now)?;
         let parameter_map: BTreeMap<String, Value> =
             serde_json::from_str::<Value>(&resolved.canonical_json)
                 .map_err(|_| payload_error())?
