@@ -183,3 +183,4 @@
 | [0179](0179-wp05-checkpoint-fork.md) | Fork a task from a recorded checkpoint; guard journalled effects across the fork family; uncertain effects block the fork | accepted |
 | [0180](0180-wp05-agent-arbitration.md) | Arbitrate conflicting non-write agent results by evidence, independent review or owner; never by majority | accepted |
 | [0181](0181-wp07-compression-compatibility.md) | Suppress compression per project, model and action after a typed incompatibility report; cleared only by the owner | accepted |
+| [0182](0182-wp05-reversible-file-changes.md) | Reversible worktree file changes: inverse recorded before the write, revert by digest, no generic undo | accepted |

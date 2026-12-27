@@ -822,11 +822,13 @@ dependencies = [
  "impkeeper-runtime",
  "impkeeper-security",
  "impkeeper-storage",
+ "libc",
  "rcgen",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
 ]

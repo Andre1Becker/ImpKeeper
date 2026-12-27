@@ -103,6 +103,8 @@ pub enum StorageError {
     Trigger(&'static str),
     #[error("task fork rule violation: {0}")]
     Fork(&'static str),
+    #[error("file change rule violation: {0}")]
+    FileChange(&'static str),
     #[error("emergency stop rule violation: {0}")]
     Emergency(&'static str),
     #[error("resource arbitration rule violation: {0}")]

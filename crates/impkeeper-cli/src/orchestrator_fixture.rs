@@ -4976,7 +4976,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
-        "schema_version": 40,
+        "schema_version": 41,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",

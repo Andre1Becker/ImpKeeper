@@ -1,0 +1,463 @@
+//! Reversible worktree file changes (Q275, ADR 0182): schema 41, orchestrator
+//! contract 46. Fixture evidence only: temporary worktrees and databases.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use impkeeper_core::clock::FixedClock;
+use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::redaction::Redactor;
+use impkeeper_orchestrator::{
+    FileChange, FileChangeKind, FileChangeScope, FileChangeState, FileEdit, LeaseProof,
+    MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
+};
+use impkeeper_storage::{Database, MIGRATIONS, StorageError};
+
+const PROJECT: &str = "project-a";
+const TASK: &str = "task-a";
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    clock: FixedClock,
+    orch: Orchestrator,
+    version: u32,
+    epoch: u32,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("worktree");
+        fs::create_dir_all(root.join("src")).expect("root");
+        let clock = FixedClock::new(100);
+        let mut orch = Orchestrator::open(
+            dir.path().join("db"),
+            &clock,
+            &mut DeterministicRandom::new(7),
+        )
+        .expect("open");
+        let redactor = Redactor::empty();
+        orch.database_mut()
+            .create_task(PROJECT, TASK, &clock, &redactor)
+            .expect("task");
+        let claimed = orch
+            .database_mut()
+            .claim_next_task(PROJECT, "worker", 600, &clock, &redactor)
+            .expect("claim")
+            .expect("queued");
+        Self {
+            dir,
+            root,
+            clock,
+            orch,
+            version: claimed.task.version,
+            epoch: claimed.lease.lease_epoch,
+        }
+    }
+
+    fn scope(&self) -> FileChangeScope<'static> {
+        FileChangeScope {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: self.version,
+            proof: Some(LeaseProof {
+                owner: "worker",
+                lease_epoch: self.epoch,
+            }),
+        }
+    }
+
+    fn apply(
+        &mut self,
+        id: &str,
+        rel: &str,
+        edit: FileEdit<'_>,
+    ) -> Result<FileChange, OrchestratorError> {
+        let scope = self.scope();
+        let redactor = Redactor::new(["hunter2-secret"]).expect("redactor");
+        self.orch
+            .apply_file_change(&self.root, &scope, id, rel, edit, &self.clock, &redactor)
+    }
+
+    fn revert(&mut self, id: &str) -> Result<FileChange, OrchestratorError> {
+        let scope = self.scope();
+        self.orch
+            .revert_file_change(&self.root, &scope, id, &self.clock)
+    }
+
+    fn put(&self, rel: &str, contents: &[u8]) {
+        fs::write(self.root.join(rel), contents).expect("write");
+    }
+
+    fn get(&self, rel: &str) -> Option<Vec<u8>> {
+        fs::read(self.root.join(rel)).ok()
+    }
+
+    fn state(&self, id: &str) -> Option<FileChangeState> {
+        self.orch
+            .database()
+            .file_change(PROJECT, TASK, id)
+            .expect("lookup")
+            .map(|change| change.state)
+    }
+
+    /// Makes the commit of `state` fail after the file access ran.
+    fn lose_state_update(&self, state: &str) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(self.dir.path().join("db")).expect("db");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER lost BEFORE UPDATE ON task_file_changes
+             WHEN NEW.state = '{state}' BEGIN SELECT RAISE(ABORT, 'lost'); END;"
+        ))
+        .expect("trigger");
+        conn
+    }
+}
+
+fn label<T: std::fmt::Debug>(result: Result<T, OrchestratorError>) -> &'static str {
+    match result.expect_err("refused") {
+        OrchestratorError::Storage(
+            StorageError::FileChange(label) | StorageError::Emergency(label),
+        ) => label,
+        OrchestratorError::Storage(StorageError::ProjectMismatch { .. }) => "foreign_project",
+        OrchestratorError::Storage(StorageError::VersionConflict { .. }) => "version",
+        OrchestratorError::Storage(StorageError::StaleLease { .. }) => "stale_lease",
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+fn inode(path: &Path) -> u64 {
+    fs::metadata(path).expect("metadata").ino()
+}
+
+#[test]
+fn create_replace_and_delete_round_trip_and_revert_writes_once() {
+    let mut f = Fixture::new();
+    f.put("src/replace", b"old\xff");
+    f.put("src/delete", b"gone");
+    for name in ["src/replace", "src/delete"] {
+        fs::set_permissions(f.root.join(name), fs::Permissions::from_mode(0o750)).expect("mode");
+    }
+    f.apply("c", "src/create", FileEdit::Create(b"new"))
+        .expect("create");
+    f.apply("r", "src/replace", FileEdit::Replace(b"new"))
+        .expect("replace");
+    f.apply("d", "src/delete", FileEdit::Delete)
+        .expect("delete");
+    assert_eq!(f.get("src/create"), Some(b"new".to_vec()));
+    assert_eq!(f.get("src/replace"), Some(b"new".to_vec()));
+    assert_eq!(f.get("src/delete"), None);
+
+    // Repeating an applied request writes nothing; reusing its ID is refused.
+    let applied = inode(&f.root.join("src/replace"));
+    f.apply("r", "./src/replace", FileEdit::Replace(b"new"))
+        .expect("repeat");
+    assert_eq!(inode(&f.root.join("src/replace")), applied);
+    assert_eq!(
+        label(f.apply("r", "src/replace", FileEdit::Replace(b"other"))),
+        "file_change_exists"
+    );
+
+    for id in ["c", "r", "d"] {
+        let change = f.revert(id).expect("revert");
+        assert_eq!(change.state, FileChangeState::Reverted);
+        assert_eq!(change.preimage, None);
+    }
+    assert_eq!(f.get("src/create"), None);
+    assert_eq!(f.get("src/replace"), Some(b"old\xff".to_vec()));
+    assert_eq!(f.get("src/delete"), Some(b"gone".to_vec()));
+    let mode = fs::metadata(f.root.join("src/delete")).expect("meta");
+    assert_eq!(mode.permissions().mode() & 0o7777, 0o750);
+
+    let restored = inode(&f.root.join("src/replace"));
+    f.put("src/create", b"later");
+    f.revert("r").expect("repeat");
+    f.revert("c").expect("repeat");
+    assert_eq!(inode(&f.root.join("src/replace")), restored);
+    assert_eq!(f.get("src/create"), Some(b"later".to_vec()));
+    assert_eq!(fs::read_dir(f.root.join("src")).expect("dir").count(), 3);
+}
+
+#[test]
+fn revert_never_overwrites_a_later_edit_or_change() {
+    let mut f = Fixture::new();
+    f.put("a", b"one");
+    f.apply("first", "a", FileEdit::Replace(b"two"))
+        .expect("apply");
+    f.put("a", b"manual");
+    assert_eq!(label(f.revert("first")), "file_change_diverged");
+    // Undoing the edit by hand does not let an applied change skip the check.
+    f.put("a", b"one");
+    assert_eq!(label(f.revert("first")), "file_change_diverged");
+    assert_eq!(f.state("first"), Some(FileChangeState::Applied));
+
+    f.put("a", b"two");
+    f.apply("second", "a", FileEdit::Replace(b"three"))
+        .expect("apply");
+    f.apply("third", "a", FileEdit::Replace(b"two"))
+        .expect("apply");
+    assert_eq!(label(f.revert("first")), "file_change_superseded");
+    assert_eq!(f.get("a"), Some(b"two".to_vec()));
+
+    let other = f.dir.path().join("other");
+    fs::create_dir(&other).expect("other");
+    fs::write(other.join("a"), b"two").expect("write");
+    let scope = f.scope();
+    assert_eq!(
+        label(f.orch.revert_file_change(&other, &scope, "third", &f.clock)),
+        "file_change_root_mismatch"
+    );
+    assert_eq!(fs::read(other.join("a")).expect("read"), b"two");
+}
+
+#[test]
+fn refusals_write_nothing() {
+    let mut f = Fixture::new();
+    let outside = f.dir.path().join("outside");
+    fs::create_dir(&outside).expect("outside");
+    fs::write(outside.join("secret"), b"keep").expect("write");
+    symlink(outside.join("secret"), f.root.join("link")).expect("symlink");
+    symlink(&outside, f.root.join("linkdir")).expect("symlink");
+    fs::hard_link(outside.join("secret"), f.root.join("hard")).expect("hardlink");
+    let absolute = outside.join("secret").to_string_lossy().into_owned();
+    for rel in [
+        "../outside/secret",
+        &absolute,
+        "link",
+        "linkdir/secret",
+        "linkdir/new",
+        "hard",
+        "src",
+        "missing/new",
+    ] {
+        for edit in [
+            FileEdit::Create(b"x"),
+            FileEdit::Replace(b"x"),
+            FileEdit::Delete,
+        ] {
+            assert_eq!(
+                label(f.apply("escape", rel, edit)),
+                "file_change_path_denied",
+                "{rel}"
+            );
+        }
+    }
+    assert_eq!(fs::read(outside.join("secret")).expect("read"), b"keep");
+    assert_eq!(fs::read_dir(&outside).expect("dir").count(), 1);
+    assert_eq!(f.state("escape"), None);
+
+    f.put("secret", b"token=hunter2-secret");
+    for edit in [FileEdit::Replace(b"x"), FileEdit::Delete] {
+        assert_eq!(label(f.apply("s", "secret", edit)), "file_change_secret");
+    }
+    assert_eq!(f.get("secret"), Some(b"token=hunter2-secret".to_vec()));
+    let large = vec![0; MAX_FILE_CHANGE_BYTES + 1];
+    f.put("large", &large);
+    assert_eq!(
+        label(f.apply("l", "large", FileEdit::Delete)),
+        "file_change_too_large"
+    );
+    assert_eq!(
+        label(f.apply("l", "new", FileEdit::Create(&large))),
+        "file_change_too_large"
+    );
+    assert_eq!(
+        label(f.apply("p", "secret", FileEdit::Create(b"x"))),
+        "file_change_precondition"
+    );
+    assert_eq!(f.get("new"), None);
+
+    // Foreign project, foreign task, stale version and stale lease.
+    f.put("a", b"one");
+    f.apply("mine", "a", FileEdit::Replace(b"two"))
+        .expect("apply");
+    f.orch
+        .database_mut()
+        .create_task("project-b", "task-b", &f.clock, &Redactor::empty())
+        .expect("task");
+    let good = f.scope();
+    for (scope, expected) in [
+        (
+            FileChangeScope {
+                project_id: "project-b",
+                ..good
+            },
+            "foreign_project",
+        ),
+        (
+            FileChangeScope {
+                project_id: "project-b",
+                task_id: "task-b",
+                expected_version: 1,
+                proof: None,
+            },
+            "file_change_unknown",
+        ),
+        (
+            FileChangeScope {
+                expected_version: good.expected_version + 1,
+                ..good
+            },
+            "version",
+        ),
+        (
+            FileChangeScope {
+                proof: None,
+                ..good
+            },
+            "stale_lease",
+        ),
+    ] {
+        assert_eq!(
+            label(f.orch.revert_file_change(&f.root, &scope, "mine", &f.clock)),
+            expected
+        );
+        if expected != "file_change_unknown" {
+            assert!(
+                f.orch
+                    .apply_file_change(
+                        &f.root,
+                        &scope,
+                        "foreign",
+                        "a",
+                        FileEdit::Delete,
+                        &f.clock,
+                        &Redactor::empty(),
+                    )
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(f.get("a"), Some(b"two".to_vec()));
+
+    f.orch
+        .activate_emergency_stop("owner", None, &f.clock)
+        .expect("stop");
+    assert_eq!(label(f.revert("mine")), "emergency_stop_active");
+    assert_eq!(
+        label(f.apply("stopped", "new", FileEdit::Create(b"x"))),
+        "emergency_stop_active"
+    );
+    assert_eq!(f.get("a"), Some(b"two".to_vec()));
+    assert_eq!(f.get("new"), None);
+}
+
+#[test]
+fn crash_windows_stay_unresolved_and_reconcile_by_digest() {
+    let mut f = Fixture::new();
+    let redactor = Redactor::empty();
+    // Intent recorded, file never written.
+    f.put("a", b"one");
+    let scope = f.scope();
+    let pre = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed";
+    let post = "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3";
+    let root = f.root.canonicalize().expect("root");
+    f.orch
+        .database_mut()
+        .record_file_change_intent(
+            &scope,
+            &NewFileChange {
+                change_id: "unwritten",
+                root: root.to_str().expect("utf-8"),
+                rel_path: "a",
+                kind: FileChangeKind::Replace,
+                preimage: Some(b"one"),
+                pre_digest: Some(pre),
+                pre_mode: Some(0o644),
+                post_digest: Some(post),
+            },
+            &f.clock,
+            &redactor,
+        )
+        .expect("intent");
+    for id in ["unwritten", "next"] {
+        assert_eq!(
+            label(f.apply(id, "a", FileEdit::Replace(b"two"))),
+            "file_change_unresolved"
+        );
+    }
+    let before = inode(&f.root.join("a"));
+    assert_eq!(
+        f.revert("unwritten").expect("settle").state,
+        FileChangeState::Reverted
+    );
+    assert_eq!(inode(&f.root.join("a")), before);
+
+    // Written, but the applied state was lost: revert restores by digest.
+    let conn = f.lose_state_update("applied");
+    assert!(f.apply("lost", "a", FileEdit::Replace(b"two")).is_err());
+    conn.execute_batch("DROP TRIGGER lost").expect("drop");
+    assert_eq!(f.state("lost"), Some(FileChangeState::Intent));
+    assert_eq!(f.get("a"), Some(b"two".to_vec()));
+    f.revert("lost").expect("revert");
+    assert_eq!(f.get("a"), Some(b"one".to_vec()));
+
+    // Revert recorded, write failed: the change stays `Reverting` until the
+    // digest is checked again.
+    f.apply("unrestored", "src/b", FileEdit::Create(b"two"))
+        .expect("apply");
+    let src = f.root.join("src");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o500)).expect("mode");
+    assert_eq!(label(f.revert("unrestored")), "file_change_io");
+    assert_eq!(f.state("unrestored"), Some(FileChangeState::Reverting));
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o700)).expect("mode");
+    f.revert("unrestored").expect("revert");
+    assert_eq!(f.get("src/b"), None);
+
+    // Revert written, but the reverted state was lost: no second write.
+    f.apply("again", "a", FileEdit::Replace(b"two"))
+        .expect("apply");
+    let conn = f.lose_state_update("reverted");
+    assert!(f.revert("again").is_err());
+    conn.execute_batch("DROP TRIGGER lost").expect("drop");
+    assert_eq!(f.state("again"), Some(FileChangeState::Reverting));
+    assert_eq!(f.get("a"), Some(b"one".to_vec()));
+    let restored = inode(&f.root.join("a"));
+    f.revert("again").expect("settle");
+    assert_eq!(inode(&f.root.join("a")), restored);
+
+    // An unresolved change never overwrites a third content.
+    let conn = f.lose_state_update("applied");
+    assert!(f.apply("third", "a", FileEdit::Replace(b"two")).is_err());
+    conn.execute_batch("DROP TRIGGER lost").expect("drop");
+    f.put("a", b"manual");
+    assert_eq!(label(f.revert("third")), "file_change_diverged");
+    assert_eq!(f.state("third"), Some(FileChangeState::Intent));
+    assert_eq!(f.get("a"), Some(b"manual".to_vec()));
+}
+
+#[test]
+fn schema_40_refuses_and_upgrades() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db");
+    let clock = FixedClock::new(100);
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    raw.execute_batch(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL,
+         applied_at INTEGER NOT NULL)",
+    )
+    .expect("table");
+    for migration in MIGRATIONS.iter().take_while(|entry| entry.version <= 40) {
+        raw.execute_batch(migration.sql).expect("migration");
+        raw.execute(
+            "INSERT INTO schema_migrations VALUES (?1, ?2, 100)",
+            rusqlite::params![migration.version, migration.name],
+        )
+        .expect("record");
+    }
+    drop(raw);
+    let mut db = Database::open(&path).expect("open");
+    db.create_task(PROJECT, TASK, &clock, &Redactor::empty())
+        .expect("task");
+    assert!(matches!(
+        db.file_change(PROJECT, TASK, "c"),
+        Err(StorageError::InvalidInput(label)) if label == "file_change_schema"
+    ));
+    let applied = db.migrate(&clock).expect("upgrade");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].name, "0041_task_file_changes");
+    assert_eq!(db.schema_version().expect("schema"), 41);
+    assert_eq!(db.file_change(PROJECT, TASK, "c").expect("lookup"), None);
+    db.get_task(PROJECT, TASK).expect("legacy task");
+}

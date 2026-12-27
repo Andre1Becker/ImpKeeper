@@ -213,6 +213,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0040_compression_signals",
         sql: include_str!("../../../migrations/0040_compression_signals.sql"),
     },
+    Migration {
+        version: 41,
+        name: "0041_task_file_changes",
+        sql: include_str!("../../../migrations/0041_task_file_changes.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

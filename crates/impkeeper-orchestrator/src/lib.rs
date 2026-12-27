@@ -18,8 +18,8 @@ use impkeeper_security::broker::{Broker, CredentialState};
 use impkeeper_security::policy::PolicyEngine;
 use impkeeper_storage::{
     CheckpointEvidenceRequest, CheckpointVersion, ClaimedTask, Database, EffectReceiver,
-    FinishOutcome, LeaseProof, ReadBack, ReceiverError, RecoveryOutcome, StorageError, Task,
-    TaskLease, WaitRequest,
+    FinishOutcome, ReadBack, ReceiverError, RecoveryOutcome, StorageError, Task, TaskLease,
+    WaitRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,6 +35,7 @@ pub mod eta;
 pub mod extensions;
 pub mod extensions_authority;
 pub mod failover;
+mod file_changes;
 mod fork;
 pub mod handover;
 pub mod health;
@@ -191,6 +192,12 @@ pub use runner::{
     run_next_task, validate_request,
 };
 
+pub use file_changes::FileEdit;
+pub use impkeeper_storage::LeaseProof;
+pub use impkeeper_storage::{
+    FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,
+    NewFileChange,
+};
 pub use impkeeper_storage::{ForkRequest, TaskFork};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

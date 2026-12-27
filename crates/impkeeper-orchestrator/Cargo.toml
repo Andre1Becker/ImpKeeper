@@ -14,6 +14,8 @@ impkeeper-storage = { path = "../impkeeper-storage", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
+libc = "0.2"
 impkeeper-security = { path = "../impkeeper-security", version = "0.1.0" }
 impkeeper-providers = { path = "../impkeeper-providers", version = "0.1.0" }
 impkeeper-runtime = { path = "../impkeeper-runtime", version = "0.1.0" }

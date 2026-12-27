@@ -22,6 +22,7 @@ pub mod extensions_hooks;
 pub mod extensions_provenance;
 pub mod extensions_workflows;
 pub mod failover;
+pub mod file_changes;
 pub mod fork;
 pub mod handover;
 pub mod health;
@@ -138,6 +139,10 @@ pub use extensions::{
     ExtensionWorkerPlan, ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget,
     MAX_EXTENSION_ACTOR_CHARS, MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST,
     MAX_EXTENSION_PROJECT_CHARS, MAX_EXTENSION_REASON_CHARS,
+};
+pub use file_changes::{
+    FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,
+    NewFileChange,
 };
 pub use fork::{ForkRequest, TaskFork};
 

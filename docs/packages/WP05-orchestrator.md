@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Q275 reversible operations; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: a production caller for Q275 reversible file changes; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -45,6 +45,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
+- [Implemented slice — reversible worktree file changes](#implemented-slice--reversible-worktree-file-changes) (ADR 0182, orchestrator contract 46, schema 41; fixture-backed, remote CI pending)
 - [Accepted slice — autonomous read and resume on a granted approval](evidence/WP05-orchestrator-slices.md#accepted-slice--autonomous-read-and-resume-on-a-granted-approval) (ADR 0171, runner contract 34, interface contract 45, accepted 2026-12-26 under the standing owner approval, implementation [CI 51982861269](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51982861269) on `f0f1759` passed all four jobs)
 - [Investigation slice — failover target quota wait](#investigation-slice--failover-target-quota-wait) (WP15 live-path finding 2; not reproduced on `b573803` in the tested scope)
 - [Accepted slice — cancel an in-flight provider call](evidence/WP05-orchestrator-slices.md#accepted-slice--cancel-an-in-flight-provider-call) (ADR 0168, runner contract 33, provider contract 7, interface contract 42, accepted 2026-12-26 under the standing owner approval, implementation [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` passed all four jobs)
@@ -89,6 +90,15 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - [Accepted slice — competing-write conflict records and explicit promotion](evidence/WP05-orchestrator-slices.md#accepted-slice--competing-write-conflict-records-and-explicit-promotion)
 - [Accepted slice — durable verified receipts and checkpoint links](evidence/WP05-orchestrator-slices.md#accepted-slice--durable-verified-receipts-and-checkpoint-links)
 - [Accepted slice — nested durable delegation slots](evidence/WP05-orchestrator-slices.md#accepted-slice--nested-durable-delegation-slots)
+
+## Implemented slice — reversible worktree file changes
+
+- **Status:** implemented and locally verified under the standing owner approval; remote CI pending, no independent review yet. [ADR 0182](../adr/0182-wp05-reversible-file-changes.md), [result](evidence/WP05-orchestrator-slices.md#implemented-slice--reversible-worktree-file-changes-fixture-backed).
+- **Objective:** Round 22 Q275 reversible operations: apply one worktree file change with a durably recorded inverse and revert it without overwriting later edits.
+- **Non-goals:** generic or external-effect undo, re-execution of journalled effects, WP09/WP14 rollback, runner, service, CLI or UI wiring.
+- **Allowed files:** storage, orchestrator, `impkeeper-security` path confinement, schema and contract constants, migration 0041, their tests and version literals, this brief, its evidence, the orchestrator contract, ADR 0182 and the affected roadmap rows.
+- **Budget:** at most 2 agent-hours, €0; temporary worktrees and databases only.
+- **Acceptance tests:** apply and revert round-trip for create, replace and delete; revert refused after a later edit; repeated revert writes nothing; foreign project or task and path escapes refused with zero bytes written; emergency stop refused; crash windows; upgrade from schema 40.
 
 ## Investigation slice — failover target quota wait
 

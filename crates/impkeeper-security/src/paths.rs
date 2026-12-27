@@ -26,6 +26,60 @@ fn valid_project_id(project_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A single file below a host-supplied worktree root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfinedFile {
+    /// Canonical root.
+    pub root: PathBuf,
+    /// Normalized path below the root.
+    pub relative: PathBuf,
+    /// `root` joined with `relative`.
+    pub path: PathBuf,
+}
+
+/// Confines `rel` to a regular file, or a missing one, below `root`. Rejects
+/// traversal, absolute paths, symlinks, other devices and hardlinked files; all
+/// parent directories must already exist. The check does not hold a handle, so
+/// the caller must not run it against a concurrently hostile tree.
+pub fn confine_file(root: &Path, rel: &str) -> Result<ConfinedFile, ProjectPathError> {
+    use std::os::unix::fs::MetadataExt;
+    let root = fs::canonicalize(root).map_err(|_| ProjectPathError::Denied)?;
+    let root_meta = fs::metadata(&root).map_err(|_| ProjectPathError::Denied)?;
+    let mut relative = PathBuf::new();
+    for component in Path::new(rel).components() {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            _ => return Err(ProjectPathError::Denied),
+        }
+    }
+    if relative.as_os_str().is_empty() || !root_meta.is_dir() {
+        return Err(ProjectPathError::Denied);
+    }
+    let path = root.join(&relative);
+    let mut cursor = root.clone();
+    for part in relative.iter() {
+        cursor.push(part);
+        let last = cursor == path;
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta)
+                if meta.dev() == root_meta.dev()
+                    && if last {
+                        meta.is_file() && meta.nlink() == 1
+                    } else {
+                        meta.is_dir()
+                    } => {}
+            Err(error) if last && error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(ProjectPathError::Denied),
+        }
+    }
+    Ok(ConfinedFile {
+        root,
+        relative,
+        path,
+    })
+}
+
 /// Project-confined filesystem and artifact store (PRJ-01 fixture). Rejects
 /// traversal, absolute paths, symlink components, cross-device mounts and
 /// hardlinked files.

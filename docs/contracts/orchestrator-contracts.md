@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 45`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 40 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 46`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 41 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 45, 2026-12-27, [ADR 0181](../adr/0181-wp07-compression-compatibility.md): compression-compatibility signals and saturation markers |
+| Latest change | Version 46, 2026-12-27, [ADR 0182](../adr/0182-wp05-reversible-file-changes.md): reversible worktree file changes |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -81,6 +81,15 @@ On success the acquire allocates the next monotonic `lease_epoch` for the projec
 - The worktree reference is a relative host-supplied path; no Git worktree is created.
 - `prepare_effect`, `begin_conflict_promotion` and `try_mark_dispatched` refuse an effect already dispatched by another family member (`fork_effect_already_executed`). Identity is the whole payload, except for a conflict promotion: write target and base revision.
 - Headless command: `impkeeper fork-task --db --project --origin --checkpoint --task --worktree`.
+
+## Reversible file changes
+
+[ADR 0182](../adr/0182-wp05-reversible-file-changes.md) defines the version-46, schema-41 boundary: migration `0041_task_file_changes.sql` adds `task_file_changes`. Library-host operations only; no runner, service, CLI or UI calls them. There is no undo for external effects.
+
+- `Orchestrator::apply_file_change(root, scope, change_id, path, FileEdit, …)` records intent and inverse, then creates, replaces or deletes one file of at most 1 MiB below `root`. It needs an active task, its version and its lease proof. Repeating an applied request returns the record without a write.
+- `Orchestrator::revert_file_change(root, scope, change_id, …)` restores the preimage only while the file has the recorded post digest, then drops the stored preimage. Repeating it writes nothing. An inactive task needs no lease proof.
+- States: `intent`, `applied`, `reverting`, `reverted`. `intent` and `reverting` are unresolved and are settled only by `revert_file_change`, by digest.
+- Refusals: `file_change_path_denied`, `file_change_secret`, `file_change_too_large`, `file_change_precondition` (create of an existing or change of a missing file), `file_change_exists`, `file_change_unknown`, `file_change_unresolved`, `file_change_superseded`, `file_change_root_mismatch`, `file_change_diverged`, `file_change_io`, `file_change_task_inactive`, `file_change_schema`, the emergency-stop labels and the project, version and lease errors. A foreign task sees `file_change_unknown`.
 
 ## Per-task impact budget
 
