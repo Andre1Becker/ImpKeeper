@@ -65,7 +65,7 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 
 ## Next slice — pair a phone by QR code
 
-- **Status:** proposed (2026-12-26). Not implemented. Basis: [Round 31](../round-31-decisions.md) Q341, Q342, Q345 (without its re-authentication clause, [Round 32](../round-32-decisions.md) Q347) and [ADR 0173](../adr/0173-pairing-and-worker-node-identity.md).
+- **Status:** implemented and independently reviewed (2026-12-27); CI pending, phone check open. Basis: [Round 31](../round-31-decisions.md) Q341, Q342, Q345 (without its re-authentication clause, [Round 32](../round-32-decisions.md) Q347) and [ADR 0173](../adr/0173-pairing-and-worker-node-identity.md).
 - **Prerequisite:** met by the durable paired-device sessions of [ADR 0172](../adr/0172-remove-reauth-durable-device-sessions.md), once their CI run passed.
 - **Objective:** the operator runs one command on the server, scans the printed QR code with the phone camera, and the phone browser opens the live view already paired as an owner device.
 - **Non-goals:** pairing codes, worker nodes, a "Pair a phone" button in the web UI, a device list, passkeys, the Android app (WP16), certificate distribution or trust, any change to session lifetime.
@@ -105,6 +105,17 @@ Cap of 3 agent-hours, €0 external spend, one independent review.
 
 - The phone must already trust the server certificate ([runbook section 3](../runbooks/lan-tls.md)); otherwise the browser shows a warning. Scanning does not solve this.
 - The link can reach browser history before the fragment is removed (accepted in Q342).
+- Follow-up: `impkeeper pair qr` issues a token without writing an audit row (the web issuance route writes `enrollment_issued`).
+
+### Result (fixture evidence)
+
+- `impkeeper pair qr`, the `enrollment_token_expiry` table and the live view's `#pair=` handling; interface contract 47. Runner and product API versions are unchanged: no route or service output changed.
+- New dependencies: `qrcode` 0.15 (binary), `rqrr` 0.11 (tests only), `jiff` feature `tz-system` for the local expiry time.
+- Proof: valid link, replacement, expiry, restart and leak rows — `cli_pair_qr_token_pairs_once_survives_restart_and_leaks_nowhere` and the store tests `qr_tokens_*`; QR readable — the same CLI test decodes the printed characters; fragment handling — the Vitest group `QR pairing link` and the Chromium spec "a QR pairing link pairs the browser and leaves no token behind" (listed critical in `ui/flake-policy.json`).
+- **Phone check: open.** The owner has not run it.
+- Independent review: approved with findings I1, I2 and m1-m5 (runbook flag and upgrade order, second scan in an open tab, lifetime and stale-cookie tests, non-token pairing errors, missing audit row recorded as a follow-up, ADR status); all fixed.
+- Local gates on the corrected candidate: `cargo fmt --check`, Clippy (`--all-targets --all-features -D warnings`), `cargo test --workspace --all-targets --locked --no-fail-fast` 1634 passed / 0 failed, `cargo deny check`; UI format, lint, typecheck, Vitest 513 passed, flake policy, build and Chromium Playwright 111 passed; `docs_links`. Fixture evidence only.
+
 - Next: pairing code with owner confirmation and worker-node identity (Q343–Q346), then the web UI button and device list.
 
 ## Accepted slice — scoped provider-key redaction

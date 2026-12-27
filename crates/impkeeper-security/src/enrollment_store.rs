@@ -17,6 +17,11 @@ use thiserror::Error;
 pub const MAX_ENROLLMENT_TOKEN_STORE_PATH_BYTES: usize = 1024;
 /// Fixed table name of the durable enrollment-token store.
 const TABLE: &str = "enrollment_tokens";
+/// Expiry of short-lived tokens (ADR 0173). A token without a row here never
+/// expires; a separate table keeps the accepted token table unchanged.
+const EXPIRY_TABLE: &str = "enrollment_token_expiry";
+/// Lifetime of a QR pairing token.
+pub const QR_TOKEN_TTL_SECONDS: i64 = 600;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum EnrollmentTokenStoreError {
@@ -108,6 +113,15 @@ impl EnrollmentTokenStore {
             .map_err(|_| EnrollmentTokenStoreError::Failed)?;
         }
         validate_schema(&conn)?;
+        // Only a validated token store gains the expiry table.
+        conn.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {EXPIRY_TABLE} (
+                token_hash TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            ) STRICT;"
+        ))
+        .map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        validate_expiry_schema(&conn)?;
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .map_err(|_| EnrollmentTokenStoreError::Failed)?;
         Ok(Self {
@@ -151,8 +165,52 @@ impl EnrollmentTokenStore {
         Ok(())
     }
 
+    /// Record a QR pairing token that is refused from `expires_at` on, and
+    /// revoke the previous unused QR token in the same transaction. Other
+    /// pending tokens stay. Returns how many QR tokens were revoked.
+    pub fn issue_qr(
+        &self,
+        token: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<u64, EnrollmentTokenStoreError> {
+        let mut conn = self.conn.lock().expect("enrollment store lock");
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        let revoked = tx
+            .execute(
+                &format!(
+                    "UPDATE {TABLE}
+                     SET state = 'revoked', state_changed_at = ?1
+                     WHERE state = 'pending'
+                       AND token_hash IN (SELECT token_hash FROM {EXPIRY_TABLE})"
+                ),
+                params![now],
+            )
+            .map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        let hash = enrollment_token_hash(token);
+        tx.execute(
+            &format!(
+                "INSERT INTO {TABLE}
+                 (token_hash, state, created_at, state_changed_at)
+                 VALUES (?1, 'pending', ?2, ?2)"
+            ),
+            params![hash, now],
+        )
+        .map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        tx.execute(
+            &format!("INSERT INTO {EXPIRY_TABLE} (token_hash, expires_at) VALUES (?1, ?2)"),
+            params![hash, expires_at],
+        )
+        .map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        tx.commit().map_err(|_| EnrollmentTokenStoreError::Failed)?;
+        Ok(revoked as u64)
+    }
+
     /// Atomically consume one pending token; `false` means the token is
-    /// unknown, already consumed or revoked, or another request won the race.
+    /// unknown, expired, already consumed or revoked, or another request won
+    /// the race.
     pub fn consume(&self, token: &str, now: i64) -> Result<bool, EnrollmentTokenStoreError> {
         let conn = self.conn.lock().expect("enrollment store lock");
         let changed = conn
@@ -160,7 +218,9 @@ impl EnrollmentTokenStore {
                 &format!(
                     "UPDATE {TABLE}
                      SET state = 'consumed', state_changed_at = ?2
-                     WHERE token_hash = ?1 AND state = 'pending'"
+                     WHERE token_hash = ?1 AND state = 'pending'
+                       AND NOT EXISTS (SELECT 1 FROM {EXPIRY_TABLE}
+                                       WHERE token_hash = ?1 AND expires_at <= ?2)"
                 ),
                 params![enrollment_token_hash(token), now],
             )
@@ -283,6 +343,30 @@ fn validate_schema(conn: &Connection) -> Result<(), EnrollmentTokenStoreError> {
         )
         .map_err(|_| EnrollmentTokenStoreError::Schema)?;
     if !sql.trim_end().ends_with("STRICT") {
+        return Err(EnrollmentTokenStoreError::Schema);
+    }
+    Ok(())
+}
+
+fn validate_expiry_schema(conn: &Connection) -> Result<(), EnrollmentTokenStoreError> {
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![EXPIRY_TABLE],
+            |row| row.get(0),
+        )
+        .map_err(|_| EnrollmentTokenStoreError::Schema)?;
+    let columns: String = conn
+        .query_row(
+            "SELECT group_concat(name || ' ' || type || ' ' || \"notnull\" || ' ' || pk, ',')
+             FROM pragma_table_info(?1)",
+            params![EXPIRY_TABLE],
+            |row| row.get(0),
+        )
+        .map_err(|_| EnrollmentTokenStoreError::Schema)?;
+    if columns != "token_hash TEXT 1 1,expires_at INTEGER 1 0"
+        || !sql.trim_end().ends_with("STRICT")
+    {
         return Err(EnrollmentTokenStoreError::Schema);
     }
     Ok(())
@@ -493,5 +577,68 @@ mod tests {
         }
         let mode = fs::metadata(&empty).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn qr_tokens_expire_and_a_new_one_replaces_only_the_previous_qr_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = EnrollmentTokenStore::open(&dir.path().join("tokens.sqlite")).unwrap();
+        store.insert_pending("plain-token-0123456789", 100).unwrap();
+        assert_eq!(store.issue_qr("qr-first-0123456789", 100, 700).unwrap(), 0);
+        assert_eq!(store.issue_qr("qr-second-0123456789", 200, 800).unwrap(), 1);
+        assert!(!store.consume("qr-first-0123456789", 201).unwrap());
+        assert!(!store.consume("qr-second-0123456789", 800).unwrap());
+        assert!(!store.consume("qr-second-0123456789", 801).unwrap());
+        assert!(store.consume("qr-second-0123456789", 799).unwrap());
+        assert!(!store.consume("qr-second-0123456789", 799).unwrap());
+        // A token without an expiry row never expires and was not replaced.
+        assert!(store.consume("plain-token-0123456789", i64::MAX).unwrap());
+    }
+
+    #[test]
+    fn qr_tokens_are_revoked_with_all_pending_tokens_and_survive_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.sqlite");
+        let store = EnrollmentTokenStore::open(&path).unwrap();
+        store.issue_qr("qr-kept-0123456789", 100, 700).unwrap();
+        drop(store);
+        let store = EnrollmentTokenStore::open(&path).unwrap();
+        assert!(store.consume("qr-kept-0123456789", 101).unwrap());
+        store.issue_qr("qr-revoked-0123456789", 100, 700).unwrap();
+        assert_eq!(store.revoke_pending(101).unwrap(), 1);
+        assert!(!store.consume("qr-revoked-0123456789", 102).unwrap());
+        let bytes = fs::read(&path).unwrap();
+        assert!(!bytes.windows(8).any(|window| window == b"qr-kept-"));
+    }
+
+    #[test]
+    fn an_older_store_gains_the_expiry_table_and_a_drifted_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = dir.path().join("older.sqlite");
+        let conn = Connection::open(&older).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE enrollment_tokens (
+                token_hash TEXT PRIMARY KEY,
+                state TEXT NOT NULL CHECK (state IN ('pending', 'consumed', 'revoked')),
+                created_at INTEGER NOT NULL,
+                state_changed_at INTEGER NOT NULL
+            ) STRICT;",
+        )
+        .unwrap();
+        drop(conn);
+        let store = EnrollmentTokenStore::open(&older).unwrap();
+        store.issue_qr("qr-older-0123456789", 1, 2).unwrap();
+        drop(store);
+        let conn = Connection::open(&older).unwrap();
+        conn.execute_batch(
+            "DROP TABLE enrollment_token_expiry;
+             CREATE TABLE enrollment_token_expiry (token_hash TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            EnrollmentTokenStore::open(&older).err(),
+            Some(EnrollmentTokenStoreError::Schema)
+        );
     }
 }

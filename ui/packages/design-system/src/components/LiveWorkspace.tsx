@@ -424,6 +424,39 @@ function routeScopeBooleanText(value: boolean | null | undefined): string {
   return value ? 'true' : 'false';
 }
 
+const QR_DEVICE_NAME = 'Paired by QR code';
+
+/** Only a refused token says anything about the QR code itself. */
+function pairingErrorText(label: string): string {
+  switch (label) {
+    case 'invalid or already used enrollment token':
+      return 'This browser was not paired. The QR code may be used, expired or replaced. Run the pairing command again and scan the new code.';
+    case 'too many authentication failures':
+      return 'This browser was not paired: too many authentication attempts. Wait, then scan the QR code again.';
+    case 'network_error':
+      return 'This browser was not paired: the product API is not reachable. Check the connection, then scan the QR code again.';
+    default:
+      return 'This browser was not paired: unexpected response. Scan the QR code again.';
+  }
+}
+
+/**
+ * Reads the pairing token of a QR link (`#pair=<token>`) and removes the
+ * fragment from the address and the current history entry.
+ */
+function takePairingToken(): string | null {
+  if (typeof window === 'undefined' || !window.location.hash.startsWith('#pair=')) {
+    return null;
+  }
+  const token = window.location.hash.slice('#pair='.length);
+  window.history.replaceState(
+    window.history.state,
+    '',
+    window.location.pathname + window.location.search,
+  );
+  return /^enroll-[0-9a-f]{64}$/.test(token) ? token : null;
+}
+
 export function LiveWorkspace({
   apiBase = '',
   initialProject = '',
@@ -880,17 +913,65 @@ export function LiveWorkspace({
     await loadTasks(project);
   };
 
-  // A paired browser connects by itself after a reload; anything else keeps the
-  // connect form.
+  const pairWithLink = async (token: string, epoch: number) => {
+    setBusy(true);
+    const enrolled = await enrollLiveDevice({
+      apiBase: base,
+      enrollmentToken: token,
+      deviceName: QR_DEVICE_NAME,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    setBusy(false);
+    if (!enrolled.ok) {
+      setError(pairingErrorText(enrolled.label));
+      return;
+    }
+    await openSession(enrolled.value, projectInput);
+  };
+
+  // A second scan in an open tab only changes the fragment; reload so the
+  // normal load path handles the new link.
+  useEffect(() => {
+    const reloadOnPairingLink = () => {
+      if (window.location.hash.startsWith('#pair=')) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('hashchange', reloadOnPairingLink);
+    return () => window.removeEventListener('hashchange', reloadOnPairingLink);
+  }, []);
+
+  // A paired browser connects by itself after a reload and an unpaired one
+  // with a pairing link (ADR 0173); anything else keeps the connect form.
   const resumedRef = useRef(false);
   useEffect(() => {
-    if (resumedRef.current || !baseResult.ok) {
+    if (resumedRef.current) {
       return;
     }
     resumedRef.current = true;
+    // Removes the token from the address before any request is made.
+    const pairingToken = takePairingToken();
+    if (!baseResult.ok) {
+      return;
+    }
     const epoch = sessionEpochRef.current;
     void fetchLivePairedSession({ apiBase: base, fetchImpl }).then((paired) => {
-      if (!paired.ok || sessionEpochRef.current !== epoch) {
+      if (sessionEpochRef.current !== epoch) {
+        return;
+      }
+      if (!paired.ok) {
+        if (pairingToken === null || !isLiveProjectToken(projectInput)) {
+          return;
+        }
+        // Only an answer that says "not paired" may spend the token.
+        if (paired.failureStatus === 204 || paired.failureStatus === 401) {
+          void pairWithLink(pairingToken, epoch);
+        } else {
+          setError('Pairing did not start: the pairing state is unknown. Scan the QR code again.');
+        }
         return;
       }
       const project = paired.value.projects.includes(projectInput)

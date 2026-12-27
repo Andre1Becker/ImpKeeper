@@ -85,3 +85,5 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 43 | 2026-12-26 | [0169](../../adr/0169-wp13-live-confirmed-tool-result.md) | An opened effect entry in the live stream loads and shows its confirmed report citation; live product API mirror at version 17 | — |
 | 44 | 2026-12-26 | [0170](../../adr/0170-wp13-live-ended-session.md) | A refused session returns the live view to the connect form, drops loaded data and the CSRF token, keeps drafts and flags a write with an unknown outcome | `50a0e92` |
 | 45 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | A live task row waiting for approval says it resumes when approved instead of manual resume | — |
+| 46 | 2026-12-26 | [0172](../../adr/0172-remove-reauth-durable-device-sessions.md) | Remove re-authentication from the live view; paired browsers reconnect by themselves; live product API mirror at version 18 | `ce85c3c` |
+| 47 | 2026-12-27 | [0173](../../adr/0173-pairing-and-worker-node-identity.md) | The live view pairs an unpaired browser from a `#pair=` QR link and removes the fragment first | — |

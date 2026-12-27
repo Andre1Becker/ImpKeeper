@@ -743,3 +743,241 @@ fn spawn_serve_process(args: &[String]) -> ServeProcess {
         lines: Vec::new(),
     }
 }
+
+const PAIR_URL: &str = "https://imp.example.test:8443";
+
+/// The link inside the printed QR code, decoded from the terminal characters.
+fn decode_printed_qr(stdout: &str) -> String {
+    let rows: Vec<Vec<char>> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(QR_COLOURS))
+        .map(|line| {
+            line.strip_suffix("\x1b[0m")
+                .expect("colour reset")
+                .chars()
+                .collect()
+        })
+        .collect();
+    let width = rows.first().expect("printed QR code").len();
+    const SCALE: usize = 4;
+    let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+        width * SCALE,
+        rows.len() * 2 * SCALE,
+        |x, y| {
+            let cell = rows[y / SCALE / 2][x / SCALE];
+            let top = (y / SCALE).is_multiple_of(2);
+            let dark = match cell {
+                '\u{2588}' => true,
+                '\u{2580}' => top,
+                '\u{2584}' => !top,
+                ' ' => false,
+                other => panic!("unexpected QR character {other:?}"),
+            };
+            if dark { 0 } else { 255 }
+        },
+    );
+    let grids = image.detect_grids();
+    assert_eq!(grids.len(), 1, "one readable QR code");
+    grids[0].decode().expect("decodable QR code").1
+}
+
+/// Black on white, independent of the terminal theme.
+const QR_COLOURS: &str = "\x1b[38;5;16;48;5;231m";
+
+fn pair_qr(store: &Path) -> (String, String) {
+    let (code, stdout, stderr) = run_cli(&[
+        "pair",
+        "qr",
+        "--token-store",
+        &store.display().to_string(),
+        "--url",
+        PAIR_URL,
+        "--project",
+        "project-a",
+    ]);
+    assert_eq!(code, 0, "pair qr failed: {stderr}");
+    assert!(stderr.is_empty(), "pair qr stderr: {stderr}");
+    let link = decode_printed_qr(&stdout);
+    let prefix = format!("{PAIR_URL}/?live=1&project=project-a#pair=");
+    let token = link.strip_prefix(&prefix).expect("pairing link shape");
+    assert!(is_generated_token(token), "token format");
+    assert!(!stdout.contains(token) && !stdout.contains("enroll-"));
+    (stdout, token.to_string())
+}
+
+#[test]
+fn cli_pair_qr_token_pairs_once_survives_restart_and_leaks_nowhere() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("service.sqlite");
+    let root = dir.path().join("project-a");
+    copy_fixture_project("project-a", &root);
+    let audit_db = dir.path().join("audit.db");
+    let token_file = dir.path().join("enroll.token");
+    let store = dir.path().join("tokens.sqlite");
+    let (code, _, stderr) = run_cli(&[
+        "enrollment",
+        "issue",
+        "--token-file",
+        &token_file.display().to_string(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let serve_with_store = |stop: &Path| {
+        let mut args = serve_args(&db, &root, &audit_db, &token_file, stop);
+        args.extend([
+            "--api-enrollment-token-store".into(),
+            store.display().to_string(),
+        ]);
+        spawn_serve_process(&args)
+    };
+    let mut output = Vec::new();
+    let finish = |serve: ServeProcess, stop: &Path, output: &mut Vec<String>| {
+        fs::write(stop, "").expect("stop file");
+        let (code, stderr, lines) = serve.stop();
+        assert_eq!(code, 0, "serve stop failed: {stderr}");
+        output.push(stderr);
+        output.extend(lines);
+    };
+
+    // Printed before the service ever opened the store.
+    let (stdout, replaced) = pair_qr(&store);
+    assert!(stdout.contains("Valid for 10 minutes, until "), "{stdout}");
+    let stop_one = dir.path().join("stop-one");
+    let mut serve = serve_with_store(&stop_one);
+    let address = serve.ready_address();
+    // A second code replaces the first while the service runs.
+    let (_, used) = pair_qr(&store);
+    assert_eq!(enroll(address, &replaced).0, 401, "replaced token");
+    let (status, body) = enroll(address, &used);
+    assert_eq!(status, 200, "a fresh QR token enrolls: {body}");
+    assert_eq!(enroll(address, &used).0, 401, "one-time");
+    let expired = "enroll-6666666666666666666666666666666666666666666666666666666666666666";
+    EnrollmentTokenStore::open(&store)
+        .expect("token store")
+        .issue_qr(expired, 1, 601)
+        .expect("expired token");
+    assert_eq!(enroll(address, expired).0, 401, "expired token");
+    let (_, pending) = pair_qr(&store);
+    finish(serve, &stop_one, &mut output);
+
+    let stop_two = dir.path().join("stop-two");
+    let mut serve = serve_with_store(&stop_two);
+    let address = serve.ready_address();
+    assert_eq!(enroll(address, &used).0, 401, "used token after restart");
+    let (status, body) = enroll(address, &pending);
+    assert_eq!(status, 200, "pending token after restart: {body}");
+    finish(serve, &stop_two, &mut output);
+
+    // Every printed code carries the ten-minute lifetime (plus the seeded one).
+    let conn = rusqlite::Connection::open(&store).expect("store");
+    let lifetimes: Vec<i64> = conn
+        .prepare(
+            "SELECT e.expires_at - t.created_at FROM enrollment_token_expiry e
+             JOIN enrollment_tokens t USING (token_hash)
+             WHERE t.created_at > 1",
+        )
+        .expect("query")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("lifetimes");
+    assert_eq!(lifetimes, [600, 600, 600]);
+    drop(conn);
+
+    for token in [&replaced, &used, &pending] {
+        assert!(
+            !output.iter().any(|text| text.contains(token.as_str())),
+            "service output leaked a token"
+        );
+        for entry in fs::read_dir(dir.path()).expect("scan") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                let bytes = fs::read(&path).expect("read");
+                assert!(
+                    !bytes.windows(token.len()).any(|w| w == token.as_bytes()),
+                    "{} leaked a token",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_pair_qr_refuses_unsafe_urls_projects_and_store_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("tokens.sqlite");
+    let store_text = store.display().to_string();
+    let run = |store: &str, url: &str, project: &str| {
+        run_cli(&[
+            "pair",
+            "qr",
+            "--token-store",
+            store,
+            "--url",
+            url,
+            "--project",
+            project,
+        ])
+    };
+    for url in [
+        "http://imp.example.test",
+        "imp.example.test",
+        "https://",
+        "https://imp.example.test/",
+        "https://imp.example.test/app",
+        "https://imp.example.test?x=1",
+        "https://imp.example.test#x",
+        "https://user@imp.example.test",
+        "https://user:secret@imp.example.test",
+        "https://imp.example.test:0",
+        "https://imp.example.test:70000",
+        "https://imp.example.test:+443",
+        "https://imp example.test",
+        "https://::1",
+        "https://[::1",
+        "https://imp.example.test\n",
+    ] {
+        let (code, stdout, stderr) = run(&store_text, url, "project-a");
+        assert_ne!(code, 0, "{url:?} must be refused");
+        assert!(stdout.is_empty(), "{url:?}: {stdout}");
+        assert!(
+            stderr.contains("invalid pair input: url"),
+            "{url:?}: {stderr}"
+        );
+        assert!(!stderr.contains("secret"), "{stderr}");
+    }
+    for project in ["", "a b", "a&b", "a#b", &"p".repeat(65)] {
+        let (code, stdout, stderr) = run(&store_text, PAIR_URL, project);
+        assert_ne!(code, 0, "{project:?} must be refused");
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("invalid pair input: project"), "{stderr}");
+    }
+    assert!(!store.exists(), "a refused command creates no store");
+    let link = dir.path().join("link.sqlite");
+    std::os::unix::fs::symlink(dir.path().join("target.sqlite"), &link).expect("symlink");
+    for path in [
+        "bad\npath",
+        &link.display().to_string(),
+        &dir.path().display().to_string(),
+        &dir.path()
+            .join("missing/tokens.sqlite")
+            .display()
+            .to_string(),
+    ] {
+        let (code, stdout, stderr) = run(path, PAIR_URL, "project-a");
+        assert_ne!(code, 0, "{path:?} must be refused");
+        assert!(
+            stdout.is_empty(),
+            "no QR code for a refused store: {stdout}"
+        );
+        assert!(
+            stderr.contains("token store") || stderr.contains("token_store"),
+            "{stderr}"
+        );
+    }
+    for url in ["https://192.168.1.20:8443", "https://[fd00::1]:8443"] {
+        let (code, _, stderr) = run(&store_text, url, "project-a");
+        assert_eq!(code, 0, "{url}: {stderr}");
+    }
+    assert_eq!(mode_of(&store), 0o600);
+}

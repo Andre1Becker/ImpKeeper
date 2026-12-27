@@ -3618,3 +3618,77 @@ test('live workspace resumes a paired browser after a reload without a token', a
   await expect(page.getByTestId('live-project')).toHaveText(golden.project_id);
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
 });
+
+test('a QR pairing link pairs the browser and leaves no token behind', async ({ page }) => {
+  const token = `enroll-${'cd'.repeat(32)}`;
+  const log = await installLiveRoutes(page);
+  const addresses: string[] = [];
+  const sent: string[] = [];
+  const enrollHeaders: Array<Record<string, string>> = [];
+  await page.route(/\/api\/v1\//, async (route) => {
+    const request = route.request();
+    addresses.push(page.url());
+    const headers = request.headers();
+    if (request.url().endsWith('/api/v1/auth/enroll')) {
+      enrollHeaders.push(headers);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ session_id: 'session-2', cookie_value: 'tok-2', csrf_token: CSRF }),
+      });
+      return;
+    }
+    sent.push(request.url() + JSON.stringify(headers) + (request.postData() ?? ''));
+    await route.fallback();
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}#pair=${token}`);
+  await expect(page.getByTestId('live-task-list')).toBeVisible();
+
+  expect(addresses.length).toBeGreaterThan(1);
+  for (const address of addresses) {
+    expect(address).not.toContain('pair');
+  }
+  expect(page.url()).not.toContain('#');
+  expect(enrollHeaders).toHaveLength(1);
+  expect(enrollHeaders[0]!['x-enrollment-token']).toBe(token);
+  expect(enrollHeaders[0]!['x-device-name']).toBe('Paired by QR code');
+  expect(sent.join('\n')).not.toContain(token);
+  expect(log.paths).toContain(`/api/v1/projects/${golden.project_id}/tasks`);
+  const kept = await page.evaluate(() =>
+    JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, history.state]),
+  );
+  expect(kept).not.toContain(token);
+  expect(await page.content()).not.toContain(token);
+});
+
+test('a second QR link in an open tab is handled by a reload', async ({ page }) => {
+  const token = `enroll-${'ef'.repeat(32)}`;
+  await installLiveRoutes(page);
+  const tokens: string[] = [];
+  await page.route(/\/api\/v1\/auth\/(session|enroll)$/, async (route) => {
+    const request = route.request();
+    if (request.url().endsWith('/session')) {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    tokens.push(request.headers()['x-enrollment-token'] ?? '');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ session_id: 'session-3', cookie_value: 'tok-3', csrf_token: CSRF }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await expect(page.locator('input[type="password"]')).toHaveCount(1);
+  expect(tokens).toHaveLength(0);
+
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#pair=${token}`);
+
+  await expect(page.getByTestId('live-task-list')).toBeVisible();
+  expect(tokens).toEqual([token]);
+  expect(page.url()).not.toContain('#');
+});

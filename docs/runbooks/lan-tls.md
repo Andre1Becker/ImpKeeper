@@ -96,6 +96,19 @@ curl --cacert ~/.config/impkeeper/lan-cert.pem \
 
 A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict; Max-Age=34560000`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, reissue the token file with `impkeeper enrollment reissue --token-file ~/.config/impkeeper/enroll.token` and restart the service with it. On a `--api-write` instance a newly enrolled owner session can issue one more one-time token with `POST /api/v1/admin/device-enrollments` (body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`), which returns `200 {"enrollment_token":"..."}` (CSPRNG `enroll-`-prefixed 71-character token) and is audited metadata-only as `enrollment_issued`. With a configured store the owner session can read the counts with `GET /api/v1/admin/device-enrollments` (`200 {"pending":n,"consumed":m,"revoked":k}`) and revoke every pending token while issuing a fresh one with `POST /api/v1/admin/device-enrollments/reissue` (body `{}`), audited as `enrollment_reissued`; no route returns a stored token value. Without the store the status route answers `503 {"error":"source_unavailable"}`, and the reissue route rotates the in-memory pending token.
 
+### Pair a phone by QR code
+
+Restart the service on the new binary before pairing: an older running service ignores the token expiry. After a downgrade, run `impkeeper enrollment contain` (see [Paired devices](#paired-devices)) before starting the older binary, for the same reason.
+
+The service must run with `--api-ui-dir <dir>`, `--api-write` if the phone is to control tasks, and `--api-enrollment-token-store`. The phone must already trust the certificate (section 3); scanning does not change that. On the service host:
+
+```bash
+impkeeper pair qr --token-store ~/.local/share/impkeeper/enroll-store.sqlite \
+  --url https://192.168.1.20:8443 --project <project-id>
+```
+
+Scan the code with the phone camera within 10 minutes. The browser opens the live view paired as an owner device; it appears in `enrollment devices` as `Paired by QR code`. The code works once, a new code replaces the unused one, and an already paired browser keeps its session. Check that `--token-store` is the service's file: another path creates a new store whose code the service refuses. Treat the code like a password while it is valid; the link can stay in browser history (Round 31 Q342), where the used token is worthless.
+
 ## 6. Log in, read and subscribe
 
 All requests carry the session cookie `impkeeper_session=<cookie_value>`; state-changing requests and stream subscriptions also carry `Origin: https://192.168.1.20:8443` and `X-CSRF-Token: <csrf_token>`. A same-origin browser stream subscription may omit `Origin` when it sends `Sec-Fetch-Site: same-origin` and the CSRF token.

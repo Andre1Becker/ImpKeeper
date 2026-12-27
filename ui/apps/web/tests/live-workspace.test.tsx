@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5579,4 +5580,137 @@ describe('paired session', () => {
     expect(screen.getByTestId('live-token-input')).toBeTruthy();
     expect(screen.queryByTestId('live-error')).toBeNull();
   });
+});
+
+describe('QR pairing link', () => {
+  const TOKEN = `enroll-${'ab'.repeat(32)}`;
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  function open(session: () => unknown, hash = `#pair=${TOKEN}`, refusal?: () => unknown) {
+    window.history.replaceState(null, '', `/?live=1&project=${golden.project_id}${hash}`);
+    const api = apiHarness(() => streamResponse([], true));
+    const hashes: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      hashes.push(window.location.hash);
+      if (url.endsWith('/api/v1/auth/session')) {
+        api.calls.push({ url, init });
+        return session();
+      }
+      if (refusal !== undefined && url.endsWith('/api/v1/auth/enroll')) {
+        api.calls.push({ url, init });
+        return refusal();
+      }
+      return api.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    const storage = memoryStorage();
+    render(
+      <StrictMode>
+        <LiveWorkspace
+          storage={storage}
+          fetchImpl={fetchImpl}
+          sleepImpl={async () => {}}
+          initialProject={golden.project_id}
+        />
+      </StrictMode>,
+    );
+    return { calls: api.calls, hashes, storage };
+  }
+
+  const enrolls = (calls: Call[]) => calls.filter((call) => call.url.endsWith('/auth/enroll'));
+  const unpaired = () => new Response(null, { status: 204 });
+
+  it('removes the fragment before the first request and pairs once', async () => {
+    const { calls, hashes, storage } = open(unpaired);
+    await settle();
+    expect(hashes.length).toBeGreaterThan(1);
+    expect(hashes.every((hash) => hash === '')).toBe(true);
+    expect(window.location.search).toBe(`?live=1&project=${golden.project_id}`);
+    expect(enrolls(calls)).toHaveLength(1);
+    const headers = enrolls(calls)[0]!.init.headers as Record<string, string>;
+    expect(headers['X-Enrollment-Token']).toBe(TOKEN);
+    expect(headers['X-Device-Name']).toBe('Paired by QR code');
+    for (const call of calls) {
+      const { headers: sent, ...rest } = call.init;
+      expect(call.url + JSON.stringify(rest)).not.toContain(TOKEN);
+      if (call !== enrolls(calls)[0]) {
+        expect(JSON.stringify(sent)).not.toContain(TOKEN);
+      }
+    }
+    expect(screen.getByTestId('live-project').textContent).toBe(golden.project_id);
+    expect(document.body.innerHTML).not.toContain(TOKEN);
+    expect(JSON.stringify(storage)).not.toContain(TOKEN);
+    expect(JSON.stringify({ ...localStorage })).not.toContain(TOKEN);
+  });
+
+  it('keeps a valid session and leaves the token unused', async () => {
+    const { calls } = open(() =>
+      jsonResponse(200, {
+        session_id: 'session-2',
+        csrf_token: CSRF,
+        projects: [golden.project_id],
+      }),
+    );
+    await settle();
+    expect(window.location.hash).toBe('');
+    expect(enrolls(calls)).toHaveLength(0);
+    expect(screen.getByTestId('live-project').textContent).toBe(golden.project_id);
+  });
+
+  it('does not use the token while the session state is unknown', async () => {
+    const { calls } = open(() => jsonResponse(503, { error: 'source_unavailable' }));
+    await settle();
+    expect(window.location.hash).toBe('');
+    expect(enrolls(calls)).toHaveLength(0);
+    expect(screen.getByTestId('live-error').textContent).toContain('Scan the QR code again');
+  });
+
+  it('explains a refused token', async () => {
+    const { calls } = open(unpaired, `#pair=${TOKEN}`, () =>
+      jsonResponse(401, { error: 'invalid or already used enrollment token' }),
+    );
+    await settle();
+    expect(enrolls(calls)).toHaveLength(1);
+    expect(screen.getByTestId('live-error').textContent).toContain('Run the pairing command');
+    expect(screen.getByTestId('live-token-input')).toBeTruthy();
+  });
+
+  it('uses the token when the stored session is no longer accepted', async () => {
+    const { calls } = open(() => jsonResponse(401, { error: 'session expired or revoked' }));
+    await settle();
+    expect(enrolls(calls)).toHaveLength(1);
+    expect(screen.getByTestId('live-project').textContent).toBe(golden.project_id);
+  });
+
+  it.each([
+    [
+      'a rate limit',
+      () => jsonResponse(429, { error: 'too many authentication failures' }),
+      'too many authentication attempts',
+    ],
+    [
+      'a network failure',
+      () => Promise.reject(new TypeError('offline')),
+      'the product API is not reachable',
+    ],
+  ])('does not blame the QR code for %s', async (_name, refusal, text) => {
+    const { calls } = open(unpaired, `#pair=${TOKEN}`, refusal);
+    await settle();
+    expect(enrolls(calls)).toHaveLength(1);
+    const error = screen.getByTestId('live-error').textContent;
+    expect(error).toContain(text);
+    expect(error).not.toMatch(/used|expired|replaced/);
+  });
+
+  it.each(['#pair=', '#pair=not-a-token', `#pair=enroll-${'AB'.repeat(32)}`])(
+    'drops the malformed link %s without enrolling',
+    async (hash) => {
+      const { calls } = open(unpaired, hash);
+      await settle();
+      expect(window.location.hash).toBe('');
+      expect(enrolls(calls)).toHaveLength(0);
+    },
+  );
 });
