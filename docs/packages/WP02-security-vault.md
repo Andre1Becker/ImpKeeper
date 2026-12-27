@@ -90,7 +90,9 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 - **Targeted gates:** `cargo test --locked -p impkeeper-orchestrator --test runner_broker -p impkeeper-cli --test provider_route` passed (23 runner and 10 CLI tests). Formatting for all three changed Rust packages and strict all-target/all-feature Clippy for those packages plus `impkeeper-cli` passed. The CLI security fixture passed all 11 checks with zero canary findings; `audit-verify` confirmed nine entries, and the live-call guard refused live calls. `git diff --check` and the local AST graph update passed.
 - **Limits:** local fixture evidence only; no new transform or cross-field matching, live provider calls, real credentials, push or remote CI. This does not close the independent security review gate.
 
-## Current slice — exact-key scan of retained run files
+## Accepted slice — exact-key scan of retained run files
+
+- **Acceptance:** accepted under the standing owner approval. [Implementation CI 52072192239](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52072192239) on `5a99001` passed commit policy, checks, UI and desktop. Synthetic evidence only.
 
 - **Objective:** close the evidence gap for [WP15 finding 5](evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25): let the owner prove that no vault credential appears in retained run files, without a key leaving the process.
 - **Design:** `impkeeper vault scan --vault-file <PATH> --passphrase-file <PATH> --dir <DIR>...` decrypts every stored credential in memory and searches file contents for the raw value and the redactor's registered encodings. It prints counts and finding paths, never a value. It refuses an empty vault, a missing or non-directory `--dir` and a scan of zero files.

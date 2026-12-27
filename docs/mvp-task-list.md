@@ -13,7 +13,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 **Open findings** from the [live-evidence preparation](packages/evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25) review:
 
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
-- Scoped provider-key redaction still needs evidence for the actual key values: the owner runs [`impkeeper vault scan`](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), which the single-task script includes ([slice](packages/WP02-security-vault.md#current-slice--exact-key-scan-of-retained-run-files)). The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
+- Scoped provider-key redaction still needs evidence for the actual key values: the owner runs [`impkeeper vault scan`](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), which the single-task script includes ([slice](packages/WP02-security-vault.md#accepted-slice--exact-key-scan-of-retained-run-files)). The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
 
 ## Open live evidence (owner-executed)
 
