@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4 not proposed
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat) proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -64,6 +64,22 @@ Recorded before implementation under the standing owner approval.
 **Allowed files.** `ui/` (design system, web app, tests, flake policy, `README.md`); contract docs if the UI contract version moves, this brief, roadmap and indexes.
 
 **Acceptance checks.** A reload shows the stored history; streamed text appears once, also after a reconnect; cancel keeps the partial reply; refusals are shown with a readable reason and keep the typed message; switching the project or ending the session drops chat data; the composer and list work by keyboard and at phone width.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+## Slice 4a proposal — tasks from a conversation (backend and contract)
+
+Recorded before implementation under the standing owner approval. Scope item 4 is split: 4a is the backend and contract, 4b the UI.
+
+**Objective.** The owner starts a task from a conversation over the product API. The task is submitted through the existing task submission path, so the runner, approvals, budgets and emergency stop treat it like any task. The conversation-to-task link is durable and project-scoped; history and stream show the task's status, progress and pending approvals, read from the existing records.
+
+**Non-goals.** Model-initiated tool calls (carry-forward), tools inside a reply, rendering in the chat window (slice 4b), a new decision route, new tools or a new runner, sending task results to the model as chat history, linking existing tasks, a CLI surface.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md) extended: `POST /{id}/tasks`, `tasks` in the detail response, `conversation_task` stream frames. SQLite schema 44 (additive link table). Product API contract 21. A new ADR.
+
+**Allowed files.** `migrations/0044_*`; `crates/impkeeper-storage`, `crates/impkeeper-core` (schema version), `crates/impkeeper-orchestrator` (chat service), `crates/impkeeper-security` (`product_api.rs`, `remote.rs`), `crates/impkeeper-cli` (tests); version expectations in existing tests, `scripts/mvp/` and `ui/`; in `ui/` also the strict chat parsers so that the chat window accepts the new fields; contract docs, ADR, this brief and indexes.
+
+**Acceptance checks.** A real `serve` with a loopback provider: start a task from a conversation, see it with progress and a pending approval, decide it on the existing route, restart the service and replay. Refused: foreign project or conversation, emergency stop, read-only service, a repeated task id (no duplicate).
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
