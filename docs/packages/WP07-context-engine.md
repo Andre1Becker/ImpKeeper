@@ -1,6 +1,6 @@
 # WP07 — Context engine
 
-- Status: In progress — five slices accepted. Open remainder: Live provider/embedding/compression/ranking evidence; WP15 review; closure and Gate C. The full status history and per-slice evidence are in the [slice evidence](evidence/WP07-context-engine-slices.md#status-history).
+- Status: In progress — six slices accepted. Open remainder: Live provider/embedding/compression/ranking evidence; WP15 review; closure and Gate C. The full status history and per-slice evidence are in the [slice evidence](evidence/WP07-context-engine-slices.md#status-history).
 - Dependencies: WP01 event envelope, redacted artifact/event storage and migrations; WP03 capability registry context/output limits, usage labels and pricing provenance ([provider contracts](../contracts/provider-contracts.md)); WP05 task state, checkpoints, recovery, emergency stop and session/provider handover contract v1 (canonical provider-neutral context snapshots and reference-only replacement attempts); WP06 failover and route switching; WP04 tool-result sources and fixtures. The first slice is fixture-backed and needs no live models, providers, credentials or paid calls.
 - Reviewer: owner for scope and budget; independent review of protected-context preservation, redaction/artifact retention, rotation policy and benchmark methodology before slice acceptance.
 
@@ -62,30 +62,11 @@ Accepted slice proposals and their results are recorded verbatim in the [WP07 sl
 - [Accepted slice — provider-neutral continuation and handover integration](evidence/WP07-context-engine-slices.md#accepted-slice--provider-neutral-continuation-and-handover-integration)
 - [Accepted slice — fixture-backed contract, deterministic filters/artifacts and rotation engine](evidence/WP07-context-engine-slices.md#accepted-slice--fixture-backed-contract-deterministic-filtersartifacts-and-rotation-engine)
 
-## Current slice — compression-compatibility signal
-
-- **Status:** Implemented; CI record pending.
-- **Proposal:** Round 26 Q312/Q313 ([ADR 0181](../adr/0181-wp07-compression-compatibility.md)). Durable typed signals, a compression gate on the deterministic and semantic library entry points and read-only inspector visibility; context-engine contract 7, orchestrator contract 45, schema 40.
-- **Non-goals:** live models, runner integration, telemetry, UI, Product API.
-- **Allowed files and tools:** `impkeeper-storage`, `impkeeper-orchestrator`, `impkeeper-core` version constants, `migrations/`, existing call sites and version literals in tests and fixtures, WP07 docs and the context-engine contract; local Rust/Git, disposable SQLite.
-- **Budget:** at most 4 agent-hours, EUR 0.
-
-| Acceptance check | Fixture evidence in `tests/compression_compatibility.rs` |
-|---|---|
-| Report stored with model and action, distinct from task failure | task row and events unchanged; signal survives reopen |
-| Next execution applies no compression | filter returns the input unchanged; semantic request is `suppressed` and not counted |
-| Scope | other model, action and project still compress |
-| Uncompressed content cannot fit | reported as not fitting; never filtered |
-| Bounds and clearing | 8 per task and 64 per project; duplicate is idempotent; only an explicit clear restores compression; a cleared pair is re-reportable |
-| Refused report fails closed | marker suppresses the task or project across reopen until the owner clears it |
-| Read-only visibility | inspector lists active signals and markers; another project neither lists nor clears them |
-| Fail closed | invalid tokens, redaction change, schema 39 and a drifted table refused |
-
 ## Result
 
 Per-slice results are in the [slice evidence](evidence/WP07-context-engine-slices.md#result):
 
-- [Compression-compatibility signal result — 2026-12-27](evidence/WP07-context-engine-slices.md#compression-compatibility-signal-result--2026-12-27)
+- [Compression-compatibility signal (fixture-backed, independently reviewed, owner accepted)](evidence/WP07-context-engine-slices.md#accepted-slice--compression-compatibility-signal-fixture-backed)
 - [First-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50269572295)](evidence/WP07-context-engine-slices.md#first-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50269572295)
 - [Second-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50277831837)](evidence/WP07-context-engine-slices.md#second-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50277831837)
 - [Third-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50285783621)](evidence/WP07-context-engine-slices.md#third-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50285783621)
