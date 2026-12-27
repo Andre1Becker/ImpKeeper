@@ -47,7 +47,7 @@ The layout changes presentation only: it adds no request, route, stored data or 
 - **Before connecting:** header, live note and connect form in one column, without panes or top-bar affordances.
 - **Connected:** a top bar above three labelled groups.
   - `Connection and tasks` (left): connection, task list and the live note under `About this view`.
-  - `Task workspace` (centre): selected task stream with the composer draft, then owner task submission.
+  - `Task workspace` (centre): a `Chat` / `Tasks` switch over the [chat](#live-chat) and the task view (selected task stream with the composer draft, then owner task submission).
   - `Inspector` (right, a `complementary` landmark): task controls, steering, approval inbox, route scope, extensions and emergency stop, in that order.
   - The connection error banner sits under the top bar, outside the collapsible panes.
 - **Top bar:** `Toggle tasks panel` and `Toggle inspector panel` buttons with `aria-controls` and `aria-expanded`, the title with the live source tag, and two affordances that stay visible when the inspector is collapsed.
@@ -58,6 +58,17 @@ The layout changes presentation only: it adds no request, route, stored data or 
 - **Announcements:** an inspector error or outcome that arrives while the inspector is collapsed is repeated in a visually hidden status region outside the panes; the pane stays collapsed.
 - **Persistence:** only the panel widths and collapsed flags of the shared `impkeeper.shell.layout.v1` state change, and only on an explicit layout action; its other fields are preserved. An invalid stored value shows `interface_layout_state`, uses default panels and is left unchanged until a layout action; a refused write keeps the layout in memory.
 - **Narrow windows (860 px and below):** one column in the order left, centre, inspector, with no resizers and no horizontal scroll. The toggles still apply. The top bar stays in view while scrolling when the window is at least 600 px high, and the view reserves scroll padding for it so that focused controls are not hidden beneath it.
+
+## Live chat
+
+`live-chat.ts` and `components/LiveChat.tsx` are the client of the [conversation contracts](conversation-contracts.md).
+
+- **Placement:** one list read per connection decides the order. Served conversations make `Chat` the first and shown view; otherwise `Tasks` stays first and `Chat` states the refusal with `Check again`. A chosen view is kept; selecting a task shows `Tasks`.
+- **Reading:** responses and stream frames are parsed strictly (`payload_invalid`). The history comes from `GET /{id}`, then the stream starts at its `cursor`. Comments are ignored, a reconnect sends the last received cursor and an applied sequence is skipped; a delta extends a streaming turn only. A refusal, or eight connections in a row without data, stops the stream with `Reload conversation`.
+- **Writing:** Enter sends, Shift+Enter adds a line; without a conversation, sending creates one first. No write is repeated. A refusal or unknown outcome keeps the typed message and shows a readable reason; an unknown outcome says so. Each open tab holds the chat stream in addition to a task stream; over HTTP/1.1 about three such tabs can reach the browser's connection limit per origin (not probed). While a reply runs, `Cancel reply` replaces `Send`.
+- **Model:** the picker offers the served `models`; its default entry sends no `model`.
+- **Display:** message text is plain text. The history follows new output only while at the bottom.
+- **Data:** nothing is stored in the browser. Disconnect, session end and project change drop the chat, and late answers are ignored.
 
 ## Live write-enabled composer (task submission)
 

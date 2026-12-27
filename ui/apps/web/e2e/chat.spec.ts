@@ -1,0 +1,146 @@
+import { expect, test, type Page } from 'playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+const ID = `c-${'1'.repeat(32)}`;
+const conversation = {
+  conversation_id: ID,
+  project_id: 'alpha',
+  title: 'Release planning',
+  model: null,
+  created_at: 1_767_225_600,
+};
+const turn = (turn_no: number, content: string, status = 'complete') => ({
+  turn_no,
+  role: turn_no % 2 ? 'user' : 'assistant',
+  content,
+  status,
+  reason: null,
+  model: turn_no % 2 ? null : 'model-a',
+  model_version: turn_no % 2 ? null : '1',
+  input_tokens: null,
+  output_tokens: null,
+  created_at: 1_767_225_600,
+  updated_at: 1_767_225_600,
+});
+const history = Array.from({ length: 12 }, (_, i) =>
+  turn(
+    i + 1,
+    i % 2
+      ? 'The <b>gate</b> is green.\nOne point is open: the release notes still miss the upgrade step.'
+      : 'Where do we stand with the release?',
+  ),
+);
+const frame = (seq: number, turn_no: number, kind: string, data: unknown) =>
+  `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
+    contract_version: 20,
+    cursor: `cursor-${seq}`,
+    event: { seq, conversation_id: ID, turn_no, kind, data },
+  })}\n\n`;
+
+async function install(page: Page): Promise<string[]> {
+  const sent: string[] = [];
+  await page.route(/\/api\/v1\//, async (route) => {
+    const url = new URL(route.request().url());
+    const post = route.request().method() === 'POST';
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname.endsWith('/auth/session')) {
+      return json(200, {
+        session_id: 'session-1',
+        csrf_token: 'csrf-1-abcdef0123456789',
+        projects: ['alpha'],
+      });
+    }
+    if (url.pathname.endsWith('/tasks')) {
+      return json(200, { contract_version: 20, project_id: 'alpha', tasks: [], truncated: false });
+    }
+    if (url.pathname.endsWith('/events')) {
+      const running = sent.length > 0 && url.searchParams.get('cursor') === 'cursor-0';
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: running
+          ? `: ping\n\n${frame(1, 14, 'turn', turn(14, '', 'streaming'))}${frame(2, 14, 'delta', { text: 'Drafting the step' })}`
+          : ': ping\n\n',
+      });
+    }
+    if (url.pathname.endsWith('/messages')) {
+      sent.push(route.request().postData() ?? '');
+      return json(202, {
+        contract_version: 20,
+        user_turn: turn(13, 'Add it'),
+        turn: turn(14, '', 'streaming'),
+      });
+    }
+    if (url.pathname.endsWith('/cancel')) {
+      return json(200, {
+        contract_version: 20,
+        turn: turn(14, 'Drafting the step', 'cancelled'),
+      });
+    }
+    if (url.pathname.endsWith('/conversations') && !post) {
+      return json(200, {
+        contract_version: 20,
+        conversations: [conversation],
+        models: ['model-a', 'model-b'],
+        profile_model: null,
+      });
+    }
+    if (url.pathname.endsWith(ID)) {
+      return json(200, {
+        contract_version: 20,
+        conversation,
+        turns: history,
+        cursor: 'cursor-0',
+      });
+    }
+    return json(404, { error: 'not_found' });
+  });
+  return sent;
+}
+
+test('live chat shows history, sends by keyboard, cancels a reply and fits a phone', async ({
+  page,
+}) => {
+  const shots = process.env.CHAT_SCREENSHOT_DIR;
+  const sent = await install(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?live=1&project=alpha');
+
+  await expect(page.getByTestId('chat-view-chat')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('chat-turn-2')).toContainText('The <b>gate</b> is green.');
+  const log = page.getByTestId('chat-log');
+  const gap = () => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(await gap()).toBeLessThan(2);
+  await expect(page.getByTestId('chat-input')).toBeInViewport();
+
+  await page.getByTestId('chat-input').focus();
+  await page.keyboard.type('Add it');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chat-turn-14')).toContainText('Drafting the step');
+  await expect(page.getByTestId('chat-input')).toHaveValue('');
+  expect(sent).toEqual([JSON.stringify({ text: 'Add it' })]);
+  await expect(page.getByTestId('chat-cancel')).toBeVisible();
+  if (shots) {
+    await page.screenshot({ path: `${shots}/chat-desktop.png` });
+  }
+  await page.getByTestId('chat-cancel').press('Enter');
+  await expect(page.getByTestId('chat-turn-14')).toContainText('Cancelled');
+  await expect(page.getByTestId('chat-turn-14')).toContainText('Drafting the step');
+  await expect(page.getByTestId('chat-send')).toBeVisible();
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('chat-input').scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('chat-input')).toBeInViewport();
+  await expect(page.getByTestId('chat-send')).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  if (shots) {
+    await page.screenshot({ path: `${shots}/chat-phone.png` });
+  }
+});

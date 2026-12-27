@@ -106,6 +106,7 @@ import {
 } from '../live';
 import { groupActivity, liveEntries, groupAnnouncement } from '../activity';
 import { LiveEventList } from './LiveEventList';
+import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveTaskListSection } from './LiveTaskListSection';
@@ -2428,6 +2429,7 @@ export function LiveWorkspace({
     emergencyFallbackRef.current?.focus();
   }, [pendingEmergencyActivate, pendingEmergencyRelease]);
 
+  const [taskPick, setTaskPick] = useState(0);
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -2440,6 +2442,7 @@ export function LiveWorkspace({
   }
 
   const selectTask = (taskId: string) => {
+    setTaskPick((value) => value + 1);
     setSelectedTaskId(taskId);
     if (connectedProject !== null) {
       const stored = readLiveDraft(storage, connectedProject, taskId);
@@ -2735,7 +2738,16 @@ export function LiveWorkspace({
             </>
           }
           centre={
-            <>
+            <LiveChatCentre
+              key={`chat:${sessionId}:${connectedProject}`}
+              apiBase={base}
+              project={connectedProject ?? ''}
+              csrfToken={csrfToken}
+              fetchImpl={sessionFetch}
+              sleepImpl={sleepImpl}
+              retryDelayMs={retryDelayMs}
+              taskPick={taskPick}
+            >
               <section className="sb-live-card" aria-label="Live task stream">
                 {selectedTask === null ? (
                   <p className="sb-live-empty" data-testid="live-stream-empty">
@@ -2984,7 +2996,7 @@ export function LiveWorkspace({
                   </p>
                 ) : null}
               </section>
-            </>
+            </LiveChatCentre>
           }
           right={
             <>

@@ -27,6 +27,8 @@ export * from './achievements';
 export * from './office';
 export * from './quota-usage';
 export * from './live';
+export * from './live-chat';
+export * from './components/LiveChat';
 export { StatusPill, type StatusPillProps } from './components/StatusPill';
 export { ActivityPanel, type ActivityPanelProps } from './components/ActivityPanel';
 export {

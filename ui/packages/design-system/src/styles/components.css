@@ -3598,6 +3598,110 @@ dl.sb-live-effect-result dd {
 .sb-live-about p {
   margin-top: 8px;
 }
+.sb-chat-tabs,
+.sb-chat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sb-chat-tabs [aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.sb-live-centre > .sb-chat-view {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 320px;
+}
+.sb-chat-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sb-live-centre > .sb-chat-view[hidden],
+.sb-chat-tasks[hidden] {
+  display: none;
+}
+.sb-chat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+}
+.sb-chat select,
+.sb-chat textarea {
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--control, var(--line-strong));
+  border-radius: var(--r-control, 6px);
+  padding: 5px 8px;
+  min-width: 0;
+}
+.sb-chat select {
+  flex: 1 1 0;
+  max-width: 420px;
+}
+.sb-chat textarea {
+  font-size: 13px;
+  resize: vertical;
+  max-height: 40vh;
+}
+.sb-chat select:focus-visible,
+.sb-chat textarea:focus-visible,
+.sb-chat-log:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.sb-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel, 10px);
+  background: var(--panel);
+}
+.sb-chat-turn {
+  flex: none;
+  max-width: min(100%, 80ch);
+  padding: 4px 8px;
+  border-left: 2px solid var(--line-strong);
+}
+.sb-chat-turn--user {
+  border-left-color: var(--accent);
+  background: var(--panel-2);
+}
+.sb-chat-who {
+  font-size: 11px;
+  color: var(--muted);
+}
+.sb-chat-text {
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sb-chat-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sb-chat-composer .sb-chat-bar {
+  justify-content: space-between;
+}
+.sb-chat-composer [aria-disabled='true'] {
+  opacity: 0.6;
+}
 @media (max-width: 860px) {
   .sb-live--app {
     overflow-y: auto;
@@ -3615,6 +3719,11 @@ dl.sb-live-effect-result dd {
   .sb-live-pane-scroll,
   .sb-live-centre {
     overflow: visible;
+  }
+  .sb-live-centre > .sb-chat-view {
+    flex: none;
+    height: 75vh;
+    height: 75dvh;
   }
   .sb-live-topbar {
     gap: 6px;

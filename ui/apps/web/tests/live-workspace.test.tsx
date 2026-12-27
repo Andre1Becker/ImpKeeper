@@ -407,6 +407,7 @@ describe('live product API workspace', () => {
       expect(
         pathname === '/api/v1/auth/session' ||
           pathname === '/api/v1/auth/enroll' ||
+          pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
           pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
           pathname === `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events`,
         call.url,

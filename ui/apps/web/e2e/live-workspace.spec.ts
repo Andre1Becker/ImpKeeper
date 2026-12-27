@@ -42,7 +42,8 @@ test.beforeEach(async ({ page }) => {
   });
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error') {
+    // These mocks serve no conversations: the chat's one list read answers 404.
+    if (message.type() === 'error' && !message.location().url.endsWith('/conversations')) {
       consoleErrors.push(message.text());
     }
   });
@@ -292,6 +293,7 @@ test('live workspace connects, replays with cursor reconnect, keeps drafts and s
         url === '/api/v1/auth/session' ||
         url === '/api/v1/auth/enroll' ||
         url === `/api/v1/projects/${golden.project_id}/tasks` ||
+        url === `/api/v1/projects/${golden.project_id}/conversations` ||
         url === expectedEventPath,
     ),
   ).toBe(true);
@@ -532,6 +534,7 @@ test('live writer submits a task after explicit confirmation without a password'
     paths.filter(
       (pathname) =>
         pathname !== '/api/v1/auth/enroll' &&
+        pathname !== `/api/v1/projects/${golden.project_id}/conversations` &&
         pathname !== `/api/v1/projects/${golden.project_id}/tasks` &&
         !pathname.startsWith(`/api/v1/projects/${golden.project_id}/tasks/`),
     ),
@@ -930,6 +933,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
         pathname === '/api/v1/auth/session' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`,
@@ -1219,6 +1223,7 @@ test('live steering sends note-only steering only after confirmation and passes 
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
         pathname === '/api/v1/auth/session' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`,
@@ -1413,6 +1418,7 @@ test('live steering sends invalidation-only steering only after confirmation and
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`,
@@ -1639,6 +1645,7 @@ test('live emergency stop loads on demand and activates or releases only after c
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === '/api/v1/emergency-stop' ||
@@ -2056,6 +2063,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
         pathname === '/api/v1/auth/session' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/approvals` ||
@@ -2481,6 +2489,7 @@ test('live route scope loads on demand and changes only after confirmation and p
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
         pathname === '/api/v1/auth/session' ||
+        pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/route-scope` ||
