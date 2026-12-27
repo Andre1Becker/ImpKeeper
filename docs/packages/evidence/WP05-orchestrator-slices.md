@@ -97,6 +97,26 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Remote CI:** proposal run 51843433162 on `fe0e222` passed; implementation run [51852250136](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51852250136) on `4a06b41` passed all four jobs (commit-policy, checks, ui and desktop); acceptance-commit run [51853987781](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51853987781) on `4404de2` passed all four jobs (commit-policy, checks, ui and desktop).
 - **Owner acceptance:** under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18 this slice is accepted 2026-12-25 based on the recorded local fixture/real-process evidence and passing implementation CI; WP05 closure, the owner live denial run and Gate C remain open.
 
+## Accepted slice — checkpoint fork (fixture-backed)
+
+- **Status:** Accepted under the standing owner approval; fixture-backed only, no live provider call. The independent review's blocking finding (a conflict promotion could be repeated inside a fork family) is fixed in the implementation commit with a regression test; the fix was not re-reviewed.
+- **Proposal:** Fork a task from a recorded checkpoint into a new task with a new ID, its own worktree reference and a link to the origin (Q275, [ADR 0179](../../adr/0179-wp05-checkpoint-fork.md)): an orchestrator operation and a headless `fork-task` command. Non-goals: Git worktree allocation, product API or UI, replay view, undo.
+- **Scope and budget:** migration `0038`, `impkeeper-core` versions, `impkeeper-storage`, `impkeeper-orchestrator`, `impkeeper-cli`, contracts and this brief. Fixture and loopback only; at most 4 agent-hours, EUR 0.
+
+| Acceptance | Check (fixtures) |
+|---|---|
+| Happy path | queued fork with origin link and checkpoint copy; origin unchanged |
+| Confirmed effect | runner completes the fork without a second dispatch, also after reopening |
+| Uncertain effect | refused `fork_effect_uncertain`; allowed after reconciliation |
+| Foreign project, unknown checkpoint, emergency stop | refused without writes |
+| Duplicate request | same request returns the fork; changed request refused |
+| Atomicity and migration | late failure leaves no task; schema 37 upgrades to 38 |
+
+- **Result:** Implemented in `aec694a` ([ADR 0179](../../adr/0179-wp05-checkpoint-fork.md); orchestrator contract 43, runner contract 38, schema 38).
+- **Local gates:** `cargo test --locked --workspace --no-fail-fast` passed 1669 and failed 1 (`live_remote_client_fails_closed_when_the_enrollment_token_is_refused` in `impkeeper-cli` `live_evidence_remote`, untouched by this slice); that target alone then passed 5 of 5. Clippy with `-D warnings` and the format check exited 0.
+- **Remote CI:** [run 52095510565](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52095510565) on `aec694a` passed checks, UI and desktop. Commit policy failed because the commit subject is not a Conventional Commit; the pushed history was not rewritten.
+- **Open:** no Git worktree is created; a fork run through `impkeeper serve` is untested; the recorded-execution replay view and reversible operations of Q275 are not part of this slice; WP05 closure and Gate C.
+
 ## Accepted slice — automatic impact-budget admission (fixture-backed)
 
 - **Status:** Accepted under the standing owner approval; fixture-backed only, no live provider call. Independent review verdict: approve. [Implementation CI 52086182641](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52086182641) on `06a805d` passed desktop, commit policy, UI and checks.

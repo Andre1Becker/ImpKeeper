@@ -13,7 +13,7 @@ Last reviewed: 2026-12-26. Accepted slices are fixture-backed unless a package r
 | [WP02 Security and vault](packages/WP02-security-vault.md) | Complete | Independent security review (Gate E); data classes and disclosure profiles (Q278, with WP03); emergency-stop follow-ups (live evidence and grant-store binding) |
 | [WP03 Provider adapters](packages/WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) | Live evidence for changed routes; live plan-quota usage probe (Round 29); data classes (Q278, with WP02) |
 | [WP04 Runtime and tools](packages/WP04-runtime-tools.md) | Complete (fixture scope) | Real toolchain execution; steering invalidation on dispatch paths other than runner and service loop; live smoke evidence |
-| [WP05 Orchestrator](packages/WP05-orchestrator.md) | In progress | Checkpoint fork (Q275); agent arbitration (second Q277 sentence); ETA (Q252/Q253) and activity-office inspector; closure and Gate C |
+| [WP05 Orchestrator](packages/WP05-orchestrator.md) | In progress | Q275 replay view and reversible operations; agent arbitration (second Q277 sentence); ETA (Q252/Q253) and activity-office inspector; closure and Gate C |
 | [WP06 Quota and failover](packages/WP06-quota-failover.md) | In progress — all five scope items delivered | Live quota, billing and reset tests with real payloads; separately authorized paid fallback; WP15 review; closure and Gate C |
 | [WP07 Context engine](packages/WP07-context-engine.md) | In progress | Live provider, embedding, compression and ranking evidence; compression-compatibility signal (Round 26); WP15 review; closure and Gate C |
 | [WP08 Knowledge and memory](packages/WP08-knowledge-memory.md) | In progress | Live embedding and ranking evidence; WP09 integration; `experience` records (Q281); WP15 review; closure and Gate D |
@@ -49,7 +49,7 @@ WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
 |---|---|---|---|
 | A | WP00–01, WP12 design after WP00; WP10 schema starts with WP01 | WP00–01 accepted; WP12 Workbench shell selected and built | Approve discovery findings; reproduce build, migration and replay in CI |
 | B | WP02–04 | Fixture scope complete and live smoke evidence recorded; MVP demonstration accepted with stated limits | Vault/sandbox/restore tests, six adapter contracts, authorized live smoke tests, coding and smart-home dry runs; MVP demonstration passes with real evidence |
-| C | WP05–07 (WP06 and WP07 after shared contracts) | Open | Full package closures of WP05–07, including checkpoint fork (Q275) and agent arbitration (second Q277 sentence) |
+| C | WP05–07 (WP06 and WP07 after shared contracts) | Open | Full package closures of WP05–07, including the Q275 replay view and reversible operations, and agent arbitration (second Q277 sentence) |
 | D | WP08–11 (WP09 after WP08; WP13 incremental as APIs stabilize) | Open | Full package closures of WP08–11, including WP12/WP13 live integration |
 | E | WP14–15 | Open | Independent security and architecture review; release packaging, upgrade/restore and documentation, including disaster recovery and degraded modes (Q280, Q284) |
 

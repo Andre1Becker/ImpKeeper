@@ -13,6 +13,6 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 - Item 2 remainder: certificate renewal/rotation and trust-store installation.
 - Item 6 remainder: live binding, controls, filters, comparison, drill-down and export for the management views, and diffs in the live stream (the service run has no producer of diffs; the MVP scenario does not ask for them).
 - Item 8 remainder (WP10): scheduled retention, automatic policy application, deletion of non-event telemetry tables and the remaining analytics.
-- Round 22 closure slices Q275 (checkpoint fork), Q278 (data classes and disclosure profiles) and agent arbitration (second Q277 sentence).
+- Round 22 closure slices Q275 remainder (replay view, reversible operations; the checkpoint fork creates no Git worktree and is untested through `serve`), Q278 (data classes and disclosure profiles) and agent arbitration (second Q277 sentence).
 - Full WP10 analytics, WP11 adaptive router, WP14 self-optimization, WP15 release and integration.
 - Packaged installers, Gate B–E exits, full package closures and the remaining WP16/WP17 work.
