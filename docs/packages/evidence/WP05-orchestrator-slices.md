@@ -1493,11 +1493,12 @@ Sentences moved verbatim from the [runner contract](../../contracts/runner-contr
 
 - The recorded evidence is the zero report-job invocation count and the absent canaries in requests, outputs and stores; filesystem opens are not instrumented.
 
-## Implemented slice — reversible worktree file changes (fixture-backed)
+## Accepted slice — reversible worktree file changes (fixture-backed)
 
-- **Scope:** [ADR 0182](../../adr/0182-wp05-reversible-file-changes.md), orchestrator contract 46, schema 41 (`0041_task_file_changes.sql`). Proposal in the [package brief](../WP05-orchestrator.md#implemented-slice--reversible-worktree-file-changes).
+- **Scope:** [ADR 0182](../../adr/0182-wp05-reversible-file-changes.md), orchestrator contract 46, schema 41 (`0041_task_file_changes.sql`). Proposal in the [package brief](../WP05-orchestrator.md#accepted-slice--reversible-worktree-file-changes).
 - **Fixture evidence:** `crates/impkeeper-orchestrator/tests/reversible_file_changes.rs`, 5 tests: round trips, later edit and later change, refusals with unchanged bytes, crash windows (unwritten intent, lost `applied` or `reverted` update, failed revert write) and upgrade from schema 40. Lost updates are simulated with a SQLite trigger, not a process kill. The same-project foreign-task case was added after the workspace run; only this test file was rerun.
-- **Gates (local, 2026-12-27):** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-targets --no-fail-fast` (run with `--offline`). No remote CI, independent review or live evidence.
+- **Gates (local, 2026-12-27):** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-targets --no-fail-fast` (run with `--offline`). No live evidence.
 - **Review fixes (local, 2026-12-27):** an independent review led to closing never-written changes, joined-path keys, `.git` refusal and content-free `Debug`; the test file now has 8 tests and `confine_file` has one. `cargo fmt --all --check`, the same clippy command and `cargo test --workspace --no-fail-fast` were rerun.
+- **Remote CI and acceptance:** [CI run 52136460340](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52136460340) on `bb48bd9` passed all four jobs; accepted under the standing owner approval. The review fixes were not re-reviewed.
 - **Remaining:** no production caller; see the ADR consequences for race, retention and unresolved-change limits.
 

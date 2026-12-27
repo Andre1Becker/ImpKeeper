@@ -1,6 +1,6 @@
 # ADR 0182 — Reversible worktree file changes with a recorded inverse
 
-- Status: accepted (standing owner approval); remote CI pending
+- Status: accepted (standing owner approval)
 - Decision scope: WP05, orchestrator contract 46, SQLite schema 41
 
 ## Context
