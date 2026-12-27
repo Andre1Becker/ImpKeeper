@@ -176,3 +176,4 @@
 | [0172](0172-remove-reauth-durable-device-sessions.md) | Remove owner re-authentication and keep paired device sessions durable (hashed tokens, 30-day idle expiry, revocation) | accepted |
 | [0173](0173-pairing-and-worker-node-identity.md) | Pair phones by QR code and worker nodes by a short code with owner confirmation; worker nodes get an identity without owner rights and pin the server certificate | accepted |
 | [0174](0174-wp13-web-ui-bundle-package.md) | Package the built web bundle as a reproducible, unsigned `tar.gz` with licence texts and checksums, checked against a real `impkeeper serve` |
+| [0175](0175-wp02-worker-node-credential.md) | Give worker nodes a hashed bearer credential in separate tables of the session store | accepted |
