@@ -3857,3 +3857,42 @@ fn an_idle_cancellable_response_still_times_out() {
     assert!(started.elapsed() >= std::time::Duration::from_millis(400));
     server.join().unwrap();
 }
+
+#[test]
+fn streamed_text_needs_a_success_status_and_the_openai_chat_family() {
+    let temp = tempfile::tempdir().unwrap();
+    for (adapter, kind) in [
+        (ProviderAdapter::mistral(), ProviderKind::Mistral),
+        (ProviderAdapter::anthropic(), ProviderKind::Anthropic),
+    ] {
+        let capabilities = declared_capabilities(&adapter);
+        let (registry, model_id, model_version) =
+            fixture_gate(&temp, kind, Some(capabilities.clone()));
+        let request = fixture_request(kind, &model_id, &model_version);
+        let server = FixtureServer::start(vec![FixtureResponse {
+            status: 500,
+            ..FixtureResponse::sse(openai_chat_text_body())
+        }]);
+        let client = client_for(
+            adapter.with_base_url(server.base_url()),
+            Arc::new(FixtureHttpTransport::default()),
+            Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+            registry,
+            capabilities,
+        );
+        let mut text = String::new();
+        let result = client.call_streaming(
+            &CallContext::fixture("project-a", "acct-1"),
+            &request,
+            &|| false,
+            &mut |piece| text.push_str(piece),
+        );
+        assert_eq!(text, "");
+        if kind == ProviderKind::Mistral {
+            assert!(error_of(&result.unwrap()).is_some());
+        } else {
+            assert!(matches!(result, Err(ProviderError::UnsupportedFeature(_))));
+            assert_eq!(server.request_count(), 0);
+        }
+    }
+}

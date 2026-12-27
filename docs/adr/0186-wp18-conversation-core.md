@@ -1,6 +1,6 @@
 # Conversations call the provider beside the task runner
 
-Status: proposed (2026-12-27), [WP18](../packages/WP18-conversations.md) slice 2, implemented and awaiting independent review.
+Status: proposed (2026-12-27), [WP18](../packages/WP18-conversations.md) slice 2, implemented; review findings fixed, not re-reviewed.
 
 A reply is not a task. The write-capable service runs it on its own thread with its own database connection, through the runner's provider client, credential source, consent gate and stored route policy. It creates no task, lease or checkpoint. Records, events and gates are in the [conversation contracts](../contracts/conversation-contracts.md).
 

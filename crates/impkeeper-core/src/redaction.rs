@@ -134,24 +134,35 @@ impl<'a> StreamRedactor<'a> {
     /// The text that is safe to release after `piece`.
     pub fn push(&mut self, piece: &str) -> String {
         self.pending.push_str(piece);
-        let clean = self.redactor.redact_str(&self.pending);
-        let hold = self
-            .redactor
-            .secrets
+        // Decided on the unredacted text: replacing a short secret first would
+        // release it and then leak the rest of a longer one that starts alike.
+        let raw = self.pending.as_bytes();
+        let secrets = &self.redactor.secrets;
+        let hold = secrets
             .iter()
             .filter_map(|secret| {
-                (1..secret.len().min(clean.len() + 1))
+                (1..secret.len().min(raw.len() + 1))
                     .rev()
-                    .find(|&n| clean.as_bytes().ends_with(&secret.as_bytes()[..n]))
+                    .find(|&n| raw.ends_with(&secret.as_bytes()[..n]))
             })
             .max()
             .unwrap_or(0);
-        let mut cut = clean.len() - hold;
-        while !clean.is_char_boundary(cut) {
-            cut -= 1;
+        let mut cut = raw.len() - hold;
+        // A complete secret across the cut stays held as a whole.
+        while let Some(start) = secrets
+            .iter()
+            .filter_map(|secret| {
+                (cut.saturating_sub(secret.len() - 1)..cut).find(|&start| {
+                    start + secret.len() > cut && raw[start..].starts_with(secret.as_bytes())
+                })
+            })
+            .min()
+        {
+            cut = start;
         }
-        self.pending = Zeroizing::new(clean[cut..].to_string());
-        clean[..cut].to_string()
+        let released = self.redactor.redact_str(&self.pending[..cut]);
+        self.pending = Zeroizing::new(self.pending[cut..].to_string());
+        released
     }
 
     /// Releases the held tail once no more text can follow.
@@ -215,6 +226,26 @@ mod tests {
         assert_eq!(out, format!("key: {REDACTED} done can"));
     }
     use serde_json::json;
+
+    #[test]
+    fn stream_redaction_handles_secrets_that_prefix_or_overlap_each_other() {
+        let redactor = Redactor::new(["canary", "canary-long", "ry-x"]).expect("redactor");
+        for input in [
+            "a canary-long b",
+            "a canary b",
+            "canary",
+            "a canary-x",
+            "canary-lon",
+        ] {
+            for split in 0..=input.len() {
+                let mut stream = StreamRedactor::new(&redactor);
+                let mut out = stream.push(&input[..split]);
+                out += &stream.push(&input[split..]);
+                out += &stream.finish();
+                assert_eq!(out, redactor.redact_str(input), "{input} at {split}");
+            }
+        }
+    }
 
     #[test]
     fn nested_payloads_are_redacted_before_write() {

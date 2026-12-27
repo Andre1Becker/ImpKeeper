@@ -40,11 +40,11 @@ The selectable models are the route's model and each `serve --chat-model ID@VERS
 - `kind: "turn"` — `data` is the whole turn, sent when it is created and when it ends.
 - `kind: "delta"` — `data.text` is appended to the `content` of turn `turn_no`.
 
-Sequences ascend and may skip numbers. The cursor is signed with the database's cursor key and bound to project and conversation. Without a cursor the stream starts at the first event. To reload, read `GET /{id}` and subscribe with its `cursor`; to reconnect, send the last received cursor. A foreign, altered or future cursor is `invalid_cursor`. Events are not pruned in this contract version, so there is no resync frame.
+Sequences ascend and may skip numbers. The cursor is signed with the database's cursor key and bound to project and conversation. Without a cursor the stream starts at the first event. To reload, read `GET /{id}` and subscribe with its `cursor`; to reconnect, send the last received cursor. A foreign, altered or future cursor is `invalid_cursor`. Events are not pruned in this contract version, so there is no resync frame. A quiet stream sends the SSE comment `: ping` about every 3 seconds, which clients ignore; a failed write closes the stream.
 
 ## Gates
 
-Checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route; `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.
+Checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route (`provider_policy_denied`); `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.
 
 At call time the reply uses the service's credential source, broker grant and consent gate with agent `synapbench-runner`, tool `provider`, operation `generate` and the conversation id as `task_id`. A grant bound to one task id does not cover a conversation. No tools are sent. An emergency stop during a reply ends it as `cancelled` with `emergency_stop_active`.
 
@@ -62,8 +62,8 @@ Request messages, reply text and responses pass the service redactor; reply text
 
 ## Limits
 
-200 conversations per project, 500 turns per conversation, 32,000 characters per message, 4 running replies per service, `serve --chat-max-output-tokens` (default 2048). The newest turns up to 200,000 bytes are sent as history; failed replies are not sent.
+200 conversations per project, 500 turns per conversation, 32,000 characters per message, 4 running replies per service, `serve --chat-max-output-tokens` (default 2048). The newest turns up to 200,000 bytes are sent as history; failed replies are not sent. The messages route accepts request bodies up to 400,000 bytes; other routes keep 65,536 bytes. Cancelled replies count toward the running limit until their call has ended.
 
 ## Not covered
 
-No failover, quota reservation or cost evidence for replies; `spending_limit_eur` is not enforced here or for tasks. The provider's idle timeout applies. The registry preset is applied to conversations only, not to tasks, and the registry's project root is not compared with `serve --project-root`.
+No failover, quota reservation or cost evidence for replies; `spending_limit_eur` is not enforced here or for tasks. Provider failures of replies are not written to the breaker or quota state, so later admission does not learn from them. The provider's idle timeout applies. The registry preset is applied to conversations only, not to tasks, and the registry's project root is not compared with `serve --project-root`.

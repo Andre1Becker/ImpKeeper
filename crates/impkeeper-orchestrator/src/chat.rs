@@ -4,7 +4,6 @@
 //! and stored route policy, exactly as the runner does. It offers no tools,
 //! creates no task and grants nothing.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,7 +20,7 @@ use impkeeper_providers::contract::{
     RouteClass,
 };
 use impkeeper_providers::quota_failover::{
-    QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
+    ExclusionReason, QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
 };
 use impkeeper_security::product_api::{ProductChatError, ProductChatSource};
 use impkeeper_storage::conversations::{Conversation, Turn, TurnEnd};
@@ -78,7 +77,13 @@ impl Shared {
     }
 }
 
-type Running = HashMap<String, (Arc<AtomicBool>, JoinHandle<()>)>;
+/// Reply threads that have not finished, cancelled ones included.
+#[derive(Default)]
+struct Running {
+    /// Set by shutdown; no reply starts afterwards.
+    closed: bool,
+    replies: Vec<(String, Arc<AtomicBool>, JoinHandle<()>)>,
+}
 
 pub struct ChatService {
     shared: Arc<Shared>,
@@ -124,22 +129,21 @@ impl ChatService {
                 config,
             }),
             cursor_secret,
-            running: Mutex::new(HashMap::new()),
+            running: Mutex::new(Running::default()),
         })
     }
 
     /// Stops and awaits every running reply.
     pub fn shutdown(&self) {
-        let running: Vec<_> = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain()
-            .collect();
-        for (_, (stop, _)) in &running {
+        let replies = {
+            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            running.closed = true;
+            std::mem::take(&mut running.replies)
+        };
+        for (_, stop, _) in &replies {
             stop.store(true, Ordering::SeqCst);
         }
-        for (_, (_, handle)) in running {
+        for (_, _, handle) in replies {
             let _ = handle.join();
         }
     }
@@ -248,7 +252,20 @@ impl ChatService {
         let now = gate_now(&db, self.shared.clock.as_ref()).map_err(storage)?;
         let prepared =
             overlay_candidates(&db, &project.slug, &[candidate], now).map_err(storage)?;
-        match evaluate_routes(&prepared, &requirements).selected {
+        let decision = evaluate_routes(&prepared, &requirements);
+        let policy_excluded = decision
+            .evaluations
+            .iter()
+            .flat_map(|evaluation| &evaluation.reasons)
+            .any(|reason| {
+                [
+                    ExclusionReason::PolicyLocalOnly,
+                    ExclusionReason::ProviderNotAllowed,
+                ]
+                .iter()
+                .any(|policy| reason == policy.as_str())
+            });
+        match decision.selected {
             Some(selected)
                 if !matches!(
                     selected.quota_stage,
@@ -258,6 +275,7 @@ impl ChatService {
                 Ok(())
             }
             Some(_) => Err(fail(409, "new_work_moved")),
+            None if policy_excluded => Err(DENIED),
             None => Err(fail(409, "no_eligible_route")),
         }
     }
@@ -413,13 +431,13 @@ impl ProductChatSource for ChatService {
         )?;
 
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.retain(|_, (_, handle)| !handle.is_finished());
-        if running
-            .values()
-            .filter(|(stop, _)| !stop.load(Ordering::SeqCst))
-            .count()
-            >= MAX_RUNNING_REPLIES
-        {
+        if running.closed {
+            return Err(UNAVAILABLE);
+        }
+        running
+            .replies
+            .retain(|(_, _, handle)| !handle.is_finished());
+        if running.replies.len() >= MAX_RUNNING_REPLIES {
             return Err(fail(409, "reply_limit"));
         }
         let (messages, user, assistant) = {
@@ -450,10 +468,11 @@ impl ProductChatSource for ChatService {
             messages,
             stop: Arc::clone(&stop),
         };
-        running.insert(
+        running.replies.push((
             conversation_id.to_string(),
-            (stop, std::thread::spawn(move || reply.run())),
-        );
+            stop,
+            std::thread::spawn(move || reply.run()),
+        ));
         Ok(json!({ "user_turn": user, "turn": assistant }))
     }
 
@@ -477,8 +496,10 @@ impl ProductChatSource for ChatService {
                 .map_err(storage)?
                 .ok_or(fail(409, "no_reply_running"))?
         };
-        if let Some((stop, _)) = running.get(conversation_id) {
-            stop.store(true, Ordering::SeqCst);
+        for (id, stop, _) in &running.replies {
+            if id == conversation_id {
+                stop.store(true, Ordering::SeqCst);
+            }
         }
         Ok(json!({ "turn": turn }))
     }
@@ -590,13 +611,10 @@ impl Reply {
                 .is_none_or(|at| at.elapsed() >= CANCEL_CHECK_INTERVAL)
             {
                 checked.set(Some(Instant::now()));
-                if self
-                    .shared
-                    .db()
-                    .emergency_stop_state()
-                    .is_ok_and(|state| state.active)
-                {
-                    emergency.set(true);
+                // An unreadable stop state ends the reply too.
+                let state = self.shared.db().emergency_stop_state();
+                if !matches!(&state, Ok(state) if !state.active) {
+                    emergency.set(state.is_ok());
                     self.stop.store(true, Ordering::SeqCst);
                 }
             }

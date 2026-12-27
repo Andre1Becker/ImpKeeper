@@ -402,10 +402,11 @@ fn project_policy_and_emergency_stop_refuse_before_any_provider_call() {
     let service = serve(dir.path(), &provider, 1);
     let (_, created) = service.call("POST", "", "{}");
     let id = created["conversation"]["conversation_id"].as_str().unwrap();
-    let (status, refused) = service.send(id, json!({"text": "hello"}));
+    // The longest allowed message is read although it exceeds 65,536 bytes.
+    let (status, refused) = service.send(id, json!({"text": "\u{20ac}".repeat(32_000)}));
     assert_eq!(
         (status, &refused["error"]),
-        (409, &json!("no_eligible_route"))
+        (403, &json!("provider_policy_denied"))
     );
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(detail["turns"], json!([]));
@@ -427,4 +428,58 @@ fn project_policy_and_emergency_stop_refuse_before_any_provider_call() {
         (409, &json!("emergency_stop_active"))
     );
     assert!(provider.requests.try_recv().is_err());
+}
+
+#[test]
+fn a_quiet_stream_notices_a_closed_client_and_the_emergency_stop_ends_a_reply() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    register(dir.path(), "standard");
+    let provider = Provider::start(vec![Script {
+        text: &["partial "],
+        hold: true,
+    }]);
+    let service = serve(dir.path(), &provider, 1);
+    let (_, created) = service.call("POST", "", "{}");
+    let id = created["conversation"]["conversation_id"].as_str().unwrap();
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let start = detail["cursor"].as_str().unwrap().to_string();
+
+    let mut stream = TcpStream::connect(service.addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let head = service.head("GET", &format!("/{id}/events?cursor={start}"));
+    write!(stream, "{head}\r\n").expect("write");
+    let mut lines = BufReader::new(stream).lines();
+    while lines.next().expect("stream open").expect("line") != ": ping" {}
+    drop(lines);
+    let audit = rusqlite::Connection::open(dir.path().join("audit.sqlite")).expect("audit");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let closed: i64 = audit
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE outcome = 'stream_closed' \
+                 AND detail_json LIKE '%write_failed%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("audit rows");
+        if closed == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "closed stream not noticed");
+        thread::sleep(Duration::from_millis(200));
+    }
+
+    assert_eq!(service.send(id, json!({"text": "long one"})).0, 202);
+    service.events(id, &start, |e| e["data"]["text"] == "partial ");
+    let mut random = DeterministicRandom::new(3);
+    Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
+        .expect("db")
+        .activate_emergency_stop("test", &SystemClock)
+        .expect("stop");
+    let frames = service.events(id, &start, ended);
+    let data = &frames.last().unwrap()["event"]["data"];
+    assert_eq!(data["status"], "cancelled");
+    assert!(data.to_string().contains("emergency_stop_active"), "{data}");
 }

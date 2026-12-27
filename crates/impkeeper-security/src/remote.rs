@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::{RandomSource, SystemRandom};
@@ -947,6 +947,45 @@ impl HttpResponse {
     }
 }
 
+const MAX_BODY_BYTES: usize = 65_536;
+/// A 32,000-character conversation message, every character a JSON-escaped
+/// surrogate pair (12 bytes), plus the other body fields.
+const MAX_CHAT_MESSAGE_BODY_BYTES: usize = 400_000;
+
+fn max_body_bytes(method: &str, path: &str) -> usize {
+    let mut segments = path.split('/');
+    let chat_message = method == "POST"
+        && matches!(
+            (
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+                segments.next(),
+            ),
+            (
+                Some(""),
+                Some("api"),
+                Some("v1"),
+                Some("projects"),
+                Some(_),
+                Some("conversations"),
+                Some(_),
+                Some("messages"),
+                None,
+            )
+        );
+    if chat_message {
+        MAX_CHAT_MESSAGE_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    }
+}
+
 fn read_request(stream: &mut Connection) -> Option<HttpRequest> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
@@ -981,7 +1020,7 @@ fn read_request(stream: &mut Connection) -> Option<HttpRequest> {
         .get("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if content_length > 65_536 {
+    if content_length > max_body_bytes(&method, &path) {
         return None;
     }
     let mut body = vec![0u8; content_length];
@@ -3484,6 +3523,13 @@ fn handle_product_chat(
     HttpResponse::json(status, body)
 }
 
+/// Comment sent on a quiet conversation stream; writing it is the only way a
+/// closed client is noticed.
+const CHAT_STREAM_PING_INTERVAL: Duration = Duration::from_secs(3);
+/// Poll pause after new events; it doubles up to the idle pause while quiet.
+const CHAT_STREAM_BUSY_POLL: Duration = Duration::from_millis(20);
+const CHAT_STREAM_IDLE_POLL: Duration = Duration::from_millis(500);
+
 /// Live conversation events from the replay cursor on, one SSE frame each.
 fn handle_product_chat_stream(
     shared: &Arc<Shared>,
@@ -3526,7 +3572,15 @@ fn handle_product_chat_stream(
     if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
         return audit("write_failed");
     }
+    let mut written = Instant::now();
+    let mut pause = CHAT_STREAM_BUSY_POLL;
     loop {
+        if events.is_empty() {
+            pause = (pause * 2).min(CHAT_STREAM_IDLE_POLL);
+        } else {
+            pause = CHAT_STREAM_BUSY_POLL;
+            written = Instant::now();
+        }
         for (seq, next, event) in events {
             let frame = json!({
                 "contract_version": PRODUCT_API_CONTRACT_VERSION,
@@ -3542,7 +3596,13 @@ fn handle_product_chat_stream(
             }
             cursor = Some(next);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if written.elapsed() >= CHAT_STREAM_PING_INTERVAL {
+            if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
+                return audit("write_failed");
+            }
+            written = Instant::now();
+        }
+        std::thread::sleep(pause);
         if shared.shutdown.load(Ordering::SeqCst) {
             return audit("shutdown");
         }

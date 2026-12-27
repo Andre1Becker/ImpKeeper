@@ -5,12 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::event::{EventType, NewEvent};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::{ResumePolicy, TaskStatus};
+use impkeeper_orchestrator::chat::{ChatConfig, ChatModel, ChatService};
 use impkeeper_orchestrator::runner::{
     RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
     validate_request,
@@ -29,8 +31,10 @@ use impkeeper_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use impkeeper_security::approvals::ApprovalStore;
 use impkeeper_security::audit::AuditLog;
 use impkeeper_security::broker::{Broker, CredentialState, Grant, TargetRule};
+use impkeeper_security::product_api::ProductChatSource;
 use impkeeper_security::vault::{KdfParams, UnlockMode, Vault};
-use impkeeper_storage::{JournalState, ReplayOutcome, StorageError, Transition};
+use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
+use impkeeper_storage::{Database, JournalState, ReplayOutcome, StorageError, Transition};
 use serde_json::{Value, json};
 
 const PROJECT: &str = "project-a";
@@ -2126,4 +2130,77 @@ fn production_https_answer_redaction_failure_fails_closed_without_answer() {
     assert_absent(&db, canary);
     assert_absent(&fixture.audit_path, canary);
     assert_no_pending_connection(&listener);
+}
+
+/// WP18: a chat reply without consent fails before any request, and a service
+/// that was shut down starts no further reply.
+#[test]
+fn chat_reply_needs_consent_and_shutdown_refuses_new_replies() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("state.sqlite");
+    let (fixed, clock) = fixed_clock();
+    let root = project_root(dir.path());
+    let mut random = DeterministicRandom::new(3);
+    let mut db = Database::open_migrated(&db_path, clock.as_ref(), &mut random).expect("db");
+    db.create_agent_profile(
+        &AgentProfileDraft {
+            name: "Helper".into(),
+            ..AgentProfileDraft::default()
+        },
+        NOW,
+    )
+    .expect("profile");
+    db.create_project(
+        &ProjectDraft {
+            name: PROJECT.into(),
+            slug: Some(PROJECT.into()),
+            root: root.display().to_string(),
+            policy_preset: "standard".into(),
+            agent_profile: "helper".into(),
+            adopt: false,
+        },
+        NOW,
+        &[],
+    )
+    .expect("project");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    let registry = registry_fixture(dir.path(), &fixed, false);
+    let server = FixtureServer::start(Vec::new());
+    let chat = ChatService::open(
+        &db_path,
+        clock,
+        Redactor::empty(),
+        ChatConfig {
+            project_id: PROJECT.into(),
+            provider_auth: broker_auth(&fixture.broker, dyn_gate(&registry)),
+            base_url: server.base_url(),
+            models: vec![ChatModel {
+                id: MODEL.into(),
+                version: MODEL_VERSION.into(),
+            }],
+            max_output_tokens: 64,
+        },
+    )
+    .expect("chat");
+    let created = chat.create(PROJECT, None).expect("conversation");
+    let id = created["conversation"]["conversation_id"]
+        .as_str()
+        .expect("id");
+    chat.send(PROJECT, id, "hello", None).expect("send");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let turn = loop {
+        let detail = chat.detail(PROJECT, id).expect("detail");
+        if detail["turns"][1]["status"] != "streaming" {
+            break detail["turns"][1].clone();
+        }
+        assert!(Instant::now() < deadline, "reply did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(turn["status"], "failed");
+    assert!(turn.to_string().contains("consent_required"), "{turn}");
+    assert_eq!(server.request_count(), 0);
+
+    chat.shutdown();
+    let refused = chat.send(PROJECT, id, "again", None).expect_err("closed");
+    assert_eq!(refused.status, 503);
 }

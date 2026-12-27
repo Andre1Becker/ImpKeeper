@@ -119,14 +119,18 @@ pub trait Transport: Send + Sync {
     /// draining and returns the response with `aborted: true` holding exactly
     /// the body bytes accepted so far. The default implementation is
     /// non-incremental: it calls `send` and hands over the whole body as one
-    /// chunk.
+    /// chunk. Responses read from a provider deliver only a 2xx body to
+    /// `on_chunk`; other bodies are returned without being delivered.
     fn send_streaming(
         &self,
         request: &HttpRequest,
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<StreamedResponse, TransportError> {
         let response = self.send(request)?;
-        if response.body.is_empty() || on_chunk(&response.body) {
+        if response.body.is_empty()
+            || !(200..300).contains(&response.status)
+            || on_chunk(&response.body)
+        {
             Ok(StreamedResponse {
                 response,
                 aborted: false,
@@ -499,6 +503,7 @@ pub(crate) fn exchange_http_streaming<S: Read + Write>(
             && value.to_ascii_lowercase().contains("chunked")
     });
 
+    let success = (200..300).contains(&status);
     let mut body = Vec::new();
     let mut truncated = false;
     let mut aborted = false;
@@ -538,7 +543,7 @@ pub(crate) fn exchange_http_streaming<S: Read + Write>(
             reader
                 .read_exact(&mut crlf)
                 .map_err(|err| map_io_error(err, false))?;
-            if !on_chunk(&chunk) {
+            if success && !on_chunk(&chunk) {
                 aborted = true;
                 break;
             }
@@ -583,7 +588,7 @@ pub(crate) fn exchange_http_streaming<S: Read + Write>(
                 }
             }
         }
-        if !body.is_empty() && !on_chunk(&body) {
+        if success && !body.is_empty() && !on_chunk(&body) {
             aborted = true;
             body.clear();
         }

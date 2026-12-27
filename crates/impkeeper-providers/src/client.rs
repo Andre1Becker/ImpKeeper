@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use impkeeper_core::redaction::{Redactor, StreamRedactor};
 
+use crate::adapters::WireFamily;
 use crate::adapters::{AdapterError, classify_transport_error};
 use crate::capability::{ModelCapabilities, ProviderRuntimeGate};
 use crate::contract::{
@@ -306,7 +307,8 @@ impl ProviderClient {
     /// while the response arrives. The handed-over text is redacted against the
     /// credential of this call, also across pieces; the returned events are
     /// not, so persist the handed-over text. Lines are parsed batch by batch,
-    /// which fits wire formats whose text lines stand alone (OpenAI chat).
+    /// which fits wire formats whose text lines stand alone, so only OpenAI
+    /// chat is accepted. A non-2xx response hands over no text.
     pub fn call_streaming(
         &self,
         context: &CallContext,
@@ -314,6 +316,9 @@ impl ProviderClient {
         cancel: &dyn Fn() -> bool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Vec<NormalizedEvent>, ProviderError> {
+        if self.adapter.family() != WireFamily::OpenAiChat {
+            return Err(ProviderError::UnsupportedFeature("streamed_text".into()));
+        }
         self.call_inner(context, request, cancel, &mut None, Some(on_text))
     }
 
