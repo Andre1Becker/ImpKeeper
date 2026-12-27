@@ -1,6 +1,6 @@
 # ADR 0187 — WP10 project analytics read model
 
-- Status: accepted 2026-12-27 under the standing owner approval; fixture evidence recorded in the [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md#accepted-slice--project-analytics-read-model-fixture-backed)
+- Status: accepted 2026-12-27 under the standing owner approval; fixture evidence recorded in the [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md#accepted-slice--project-analytics-read-model-fixture-backed); implementation CI run [52182755657](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52182755657) on `0d10567` passed all four jobs
 - Decision scope: WP10 scope item 4 (analytics data side), telemetry contract 4; SQLite schema 43, event types and product API unchanged
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md#project-analytics-read-model-v4), [analytics view contracts](../contracts/analytics-view-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [Round 9 decisions](../round-9-decisions.md), [ADR 0147](0147-wp12-analytics-management-view.md)
 

@@ -111,11 +111,11 @@ Archived 2026-12-26 (brief status before the cleanup):
 
 ## Accepted slice — project analytics read model (fixture-backed)
 
-- Status: in progress; proposal accepted under the standing owner approval, local fixture gates recorded, independent review READY FOR FIXES with all findings fixed (review fixes not re-reviewed), no CI run recorded yet. Scope, budget and acceptance checks are in the [brief](../WP10-telemetry-analytics.md#slice-proposal--project-analytics-read-model); [ADR 0187](../../adr/0187-wp10-project-analytics-read-model.md).
+- Status: accepted 2026-12-27 under the standing owner approval; fixture-backed. Implementation chain `33f21ff`, `eb127a3`, `11aefab` and review-fix `0d10567` on master; implementation CI run [52182755657](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52182755657) on `0d10567` passed all four jobs (commit-policy, checks, ui, desktop). Independent review READY FOR FIXES (no blocking findings); findings fixed in `0d10567` and not re-reviewed. Scope, budget and acceptance checks are in the [brief](../WP10-telemetry-analytics.md#slice-proposal--project-analytics-read-model); [ADR 0187](../../adr/0187-wp10-project-analytics-read-model.md).
 
 ### Local fixture result
 
-- Exercised: core validation tests, storage aggregation tests, real-process `analytics-report` CLI tests (JSON, human, refusals, missing database, tampered stored canary row) and the `analytics-report` fixture scenario (all nine booleans true, contract 4, schema 43). The scenario's CI line is configured only; no CI run exists yet. No live evidence.
+- Exercised: core validation tests, storage aggregation tests, real-process `analytics-report` CLI tests (JSON, human, refusals, missing database, tampered stored canary row) and the `analytics-report` fixture scenario (all nine booleans true, contract 4, schema 43); the scenario's CI line ran in the implementation CI run. No live evidence.
 - `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`: exit 0.
 - `cargo test --locked --workspace --no-fail-fast`: exit 0, 1732 passed, 0 failed (includes `docs_links`), on the final head after the review fixes; `git diff --check` exit 0.
 - Earlier partial run on the implementation head: 14 failures — 12 in `live_evidence_isolation`, `live_evidence_report` and `single_task_sequence` because `scripts/mvp/live-report.sh` and `scripts/mvp/live-isolation.sh` still required telemetry contract 3 (fixed in `eb127a3`; the three targets pass, 24 tests), 1 stale orchestrator telemetry literal (fixed), and 1 flaky `service_product_api::cli_serve_pause_of_a_resumed_continuation_keeps_the_service_running` (`lease_lost`, passed alone and in the final workspace run).

@@ -51,7 +51,7 @@ Every row is exercised on recorded fixtures with an injected clock unless labell
 
 ## Slice proposal — project analytics read model
 
-- Status: proposed 2026-12-27, approved under the standing owner approval. [ADR 0187](../adr/0187-wp10-project-analytics-read-model.md), telemetry contract 4.
+- Status: accepted 2026-12-27 under the standing owner approval; implemented and CI-recorded on master via `0d10567`, implementation CI run [52182755657](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52182755657) passed all four jobs; result and local gates are in the [slice evidence](evidence/WP10-telemetry-analytics-slices.md#accepted-slice--project-analytics-read-model-fixture-backed). [ADR 0187](../adr/0187-wp10-project-analytics-read-model.md), telemetry contract 4.
 - Objective: the Q156 data side of scope item 4 as a read-only project read model with window, comparison, `task_status` filter, per-label totals and bounded drill-down, through storage, an orchestrator wrapper, `impkeeper analytics-report` and the `analytics-report` fixture scenario.
 - Non-goals (carried forward): product API and UI binding with WP12 payload mapping; elapsed and waiting time; `worker_runs`, `optimization_proposals`, `resource_seconds` and model, provider, agent and skill attribution; other filter dimensions; export and `--canary`; scheduled retention and deletion of non-event tables; Model Performance Registry; live evidence; any schema, migration, event type, UI or product API change.
 - Contract: [project analytics read model](../contracts/telemetry-contracts.md#project-analytics-read-model-v4).
