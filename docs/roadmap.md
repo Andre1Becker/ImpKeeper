@@ -63,7 +63,7 @@ Open items in the [MVP task list](mvp-task-list.md):
 
 - **4:** canary absence in model input is only observable with the loopback fixture.
 - **6:** phone-pairing check with a real phone.
-- **9:** [single-task sequence over LAN TLS](packages/evidence/WP15-integration-release-slices.md#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) passed; the uninterrupted comparison passed; browser disconnect during `running` and live-UI progress remain open.
+- **9:** [single-task sequence over LAN TLS](packages/evidence/WP15-integration-release-slices.md#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) passed; the uninterrupted comparison passed; the live UI showed the task `running` in a remote browser; a proven disconnect during `running` remains open.
 - **11:** [independent pre-demo review](packages/evidence/WP15-integration-release-slices.md#independent-pre-demo-review) recorded; retain the owner-reported manual checks and document the live demonstration.
 
 ## Open work (ordered)

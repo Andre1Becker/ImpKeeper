@@ -221,3 +221,7 @@ The owner ran `scripts/mvp/single-task.sh --authorize-paid-fallback` with the AP
 ### Uninterrupted comparison for the single-task run
 
 The owner ran a primary-only reference with task ID `single-task` (`live-run/single-task-reference`); `live-report.sh` first failed its difference check (`20261227T074002Z-report-yfhz`). Cause: the script counted the denied-fallback decision as a second handover and did not expect the step-0 checkpoint that API submission saves. The classification was corrected **after** seeing the live data; both rules require the specific event payloads, and the single-task fixture test now runs the comparison. Re-run by the agent on the same two run directories without a provider call: all 14 checks `ok`. Outcome, cited answer and one confirmed effect agree; handover run 532 input/65 output tokens, reference 576/58; cost `unknown`.
+
+### Remote-browser run, 2026-12-27
+
+The owner ran `single-task.sh` with `BROWSER=1` and `BROWSER_SSH` on `agentrunner` over LAN TLS (`live-run/single-task-browser`): 25 `ok`, 2 `FAIL`, vault scan clean. The browser session (`device-3` in the API audit) submitted the task and its UI showed it `running`; the task later completed with one confirmed read. Both `FAIL` lines are the disconnect-during-`running` check: the API client looked after the browser had closed and found `waiting_for_quota`. The stored events put creation and the quota wait one second apart, so the order of browser close and state change is **not proven** either way.
