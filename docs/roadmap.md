@@ -26,6 +26,7 @@ Last reviewed: 2026-12-27. Accepted slices are fixture-backed unless a package r
 | [WP15 Integration and release](packages/WP15-integration-release.md) | In progress | End-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280) |
 | [WP16 Mobile companion](packages/WP16-mobile-companion.md) | Proposed — not implemented | Needs the versioned product API/event-stream contract; its planned re-authentication steps are withdrawn (Round 32) |
 | [WP17 Activity office and achievements](packages/WP17-activity-office-achievements.md) | In progress — four fixture slices accepted | Live integration and Android parity; later slices proposed |
+| [WP18 Conversations](packages/WP18-conversations.md) | Planned — brief drafted | Next priority after the MVP (Round 33): lean projects and agent profiles, conversation core, chat window, tools and tasks in chat; then the first-run wizard (WP01) |
 
 WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
 
@@ -38,6 +39,7 @@ WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
 | Security and runtime | WP02, WP03, WP04 | Policy engine, vault, remote auth, isolated tools; provider adapters; agent loop and MCP. |
 | Orchestration | WP05, WP06, WP07 | Persistent tasks, recovery, failover, context engine and rotation. Shared handover contract agreed before parallel WP07 work. |
 | MVP demonstration | WP02–WP10, WP12, WP13 slices | Two authorized generative routes; remote second-device recovery scenario in the work plan passes with real evidence. |
+| Chat surface | WP18 | Persistent project conversations in the live UI with tools and approvals (Round 33); next priority after the MVP demonstration. |
 | Product completion | WP08–WP11, WP13, WP16, WP17 | Isolated knowledge, extensions, full telemetry, adaptive routing, complete interface, Android mobile companion, activity office and app-wide achievements. |
 | Optimization | WP14 | Proposals, regression tests, rollback; Suggest default, no automatic structural changes. |
 | Release | WP15 | Packaging, upgrade/restore, security and architecture review, documentation. |

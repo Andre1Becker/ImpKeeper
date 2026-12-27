@@ -22,6 +22,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP15 — Integration and release](WP15-integration-release.md) | In progress |
 | [WP16 — Mobile companion](WP16-mobile-companion.md) | Proposed — not implemented |
 | [WP17 — Activity office and achievements](WP17-activity-office-achievements.md) | In progress — four fixture slices accepted |
+| [WP18 — Conversations (chat)](WP18-conversations.md) | Planned — brief drafted |
 
 ## Template
 

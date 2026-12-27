@@ -38,7 +38,7 @@ Planned checks are not results. Package state and open work are in the [roadmap]
 | [30](round-30-decisions.md) | Mistral API-key route as MVP provider B | Decided; check in the round record. |
 | [31](round-31-decisions.md) | Pairing phones and worker nodes (identity only) | Fixture-backed slices accepted; two-machine check and phone revocation not exercised; checks in [security](work-plan/security.md#pairing-acceptance-checks-round-31-planned--not-results). |
 | [32](round-32-decisions.md) | No re-authentication, durable device pairing | Implemented ([ADR 0172](adr/0172-remove-reauth-durable-device-sessions.md)); checks in the round record. |
-| [33](round-33-decisions.md) | Chat as the central surface | Not implemented; checks in the round record. |
+| [33](round-33-decisions.md) | Chat as the central surface | Not implemented; planned as [WP18](packages/WP18-conversations.md). |
 
 ## MVP acceptance scenario — recover a coding task remotely
 
