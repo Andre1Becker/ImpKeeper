@@ -19,6 +19,16 @@ Owner-executed manual check on a real second device with a **loopback fixture pr
 - Read from the run directory afterwards: one `enrollment`, one `auth_success` (re-authentication) and one `submit` audit row for the same device; task `phone-1` is `completed` with 10 stored events including one `effect_confirmed`.
 - Not established: phone model and browser, screen lock or app-switch behaviour, the ended-session view on the phone, cursor replay after reconnect, revocation, accessibility.
 
+## Owner check — phone pairing by QR code, 2026-12-27
+
+Owner-executed with a real phone against a loopback fixture provider (no live provider call, no cost). It closes the phone-pairing check of MVP item 6.
+
+- Setup: `impkeeper serve --api-write --api-ui-dir` from a release build of `0360d47` (binary SHA-256 prefix `432413419c84a0c9`), LAN TLS on `172.18.70.1:8443`, self-signed certificate, durable enrollment-token store.
+- Owner report, verbatim: "geklappt" (it worked), in reply to the steps: pair the PC browser, **Devices → Pair a phone**, scan the code with the phone camera, reload the device list, revoke the phone.
+- Read from the run directory: two owner sessions, the second named `Paired by QR code`, enrolled from `172.18.111.188`; both enrollment tokens `consumed`.
+- **Revocation did not happen in this run:** neither session is revoked and the audit holds no `session_revoked` row. The owner's report is not evidence for that step; revocation from the web UI keeps its [loopback evidence](#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation).
+- Not established: phone model and browser, the certificate warning on the phone, any task on this instance, worker confirmation.
+
 ## Accepted slice — live Workbench shell layout
 
 **Status: accepted 2026-12-26 under the standing owner approval with local fixture/gate evidence below and passing implementation remote CI run [51937619988](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51937619988) on `1f7b666`; WP13 closure remains proposed.** This is the first part of [MVP task list](../../mvp-task-list.md) item 6 (full Workbench shell live binding). Reviewer: owner for scope and budget (standing approval); independent accessibility review before acceptance.

@@ -109,7 +109,7 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 Accepted slice proposals and their results are recorded verbatim in the [WP02 slice evidence](evidence/WP02-security-vault-slices.md). New accepted slices add one line here and their detail there.
 
 - [Accepted slice — pair a worker node by code (identity only)](evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) — two-machine check open
-- [Accepted slice — pair a phone by QR code](evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) — phone check open
+- [Accepted slice — pair a phone by QR code](evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) — [phone check](evidence/WP13-live-ui-dashboards-slices.md#owner-check--phone-pairing-by-qr-code-2026-12-27) passed 2026-12-27
 - [Accepted slice — emergency-stop release repeats the grant revocation](evidence/WP02-security-vault-slices.md#accepted-slice--emergency-stop-release-repeats-the-grant-revocation)
 - [Accepted slice — operator vault and provider-consent seeding commands (fixture-backed)](evidence/WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed)
 

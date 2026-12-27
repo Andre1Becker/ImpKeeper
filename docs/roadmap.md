@@ -48,7 +48,7 @@ WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
 | Gate | Scope | Status | Exit requirement |
 |---|---|---|---|
 | A | WP00–01, WP12 design after WP00; WP10 schema starts with WP01 | WP00–01 accepted; WP12 Workbench shell selected and built | Approve discovery findings; reproduce build, migration and replay in CI |
-| B | WP02–04 | Fixture scope complete and live smoke evidence recorded; MVP demonstration not run | Vault/sandbox/restore tests, six adapter contracts, authorized live smoke tests, coding and smart-home dry runs; MVP demonstration passes with real evidence |
+| B | WP02–04 | Fixture scope complete and live smoke evidence recorded; MVP demonstration accepted with stated limits | Vault/sandbox/restore tests, six adapter contracts, authorized live smoke tests, coding and smart-home dry runs; MVP demonstration passes with real evidence |
 | C | WP05–07 (WP06 and WP07 after shared contracts) | Open | Full package closures of WP05–07, including checkpoint fork (Q275) and agent arbitration (second Q277 sentence) |
 | D | WP08–11 (WP09 after WP08; WP13 incremental as APIs stabilize) | Open | Full package closures of WP08–11, including WP12/WP13 live integration |
 | E | WP14–15 | Open | Independent security and architecture review; release packaging, upgrade/restore and documentation, including disaster recovery and degraded modes (Q280, Q284) |
@@ -57,21 +57,14 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## MVP demonstration
 
-Not executed. The scenario is the [remote second-device recovery](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely); routes, live-test ceilings and review path are in [Round 20](round-20-decisions.md), provider B (Mistral API key) in [Round 30](round-30-decisions.md). Offline fixtures alone never pass the MVP gate.
-
-Open items in the [MVP task list](mvp-task-list.md):
-
-- **4:** canary absence in model input is only observable with the loopback fixture.
-- **6:** phone-pairing check with a real phone.
-- **11:** [independent pre-demo review](packages/evidence/WP15-integration-release-slices.md#independent-pre-demo-review) recorded; retain the owner-reported manual checks and document the live demonstration.
+[Accepted 2026-12-27 with stated limits](packages/evidence/WP15-integration-release-slices.md#mvp-demonstration-acceptance-2026-12-27). The scenario is the [remote second-device recovery](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely); routes, live-test ceilings and review path are in [Round 20](round-20-decisions.md), provider B (Mistral API key) in [Round 30](round-30-decisions.md). Offline fixtures alone never pass the MVP gate.
 
 ## Open work (ordered)
 
-1. **MVP demonstration:** the items above.
-2. **Gate C:** WP05, WP06 and WP07 remainders and closures.
-3. **Gate D:** WP08–WP11 closures, including WP12/WP13 live integration.
-4. **Gate E:** WP14 and WP15, including the independent reviews.
-5. **WP16/WP17:** WP16 after the product API contract; WP17 live integration and Android parity.
+1. **Gate C:** WP05, WP06 and WP07 remainders and closures.
+2. **Gate D:** WP08–WP11 closures, including WP12/WP13 live integration.
+3. **Gate E:** WP14 and WP15, including the independent reviews.
+4. **WP16/WP17:** WP16 after the product API contract; WP17 live integration and Android parity.
 
 ## Decided, not implemented
 
@@ -83,7 +76,7 @@ Open items in the [MVP task list](mvp-task-list.md):
 | [Round 25](round-25-decisions.md) | First-run wizard, `impkeeper setup`, project and profile wizards | WP01 and owning packages |
 | [Round 26](round-26-decisions.md) | Compression-compatibility detection | WP07; WP10/13 display |
 | [Round 28](round-28-decisions.md) | Interface levels, contextual surfacing, habit adaptation (study and visual round first) | WP12 |
-| [Round 31](round-31-decisions.md) | Pairing phones (QR) and worker nodes (8-character code); identity only, no remote execution; [QR pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) accepted (fixture evidence, phone check open); [worker pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) accepted (fixture evidence, two-machine check open); [web device management slice](packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation) accepted (loopback evidence, phone check open) | WP02; WP05, WP12/13, WP16 |
+| [Round 31](round-31-decisions.md) | Pairing phones (QR) and worker nodes (8-character code); identity only, no remote execution; [QR pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) accepted (fixture evidence; [phone check](packages/evidence/WP13-live-ui-dashboards-slices.md#owner-check--phone-pairing-by-qr-code-2026-12-27) passed); [worker pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) accepted (fixture evidence, two-machine check open); [web device management slice](packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation) accepted (loopback evidence; phone pairing checked, phone revocation not exercised) | WP02; WP05, WP12/13, WP16 |
 | [Round 32](round-32-decisions.md) | Owner's manual test: no re-authentication anywhere, durable device pairing, emergency-stop wording (implemented, [ADR 0172](adr/0172-remove-reauth-durable-device-sessions.md)) | WP02, WP12/13 |
 
 ## Highest risks

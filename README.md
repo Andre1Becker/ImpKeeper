@@ -13,7 +13,7 @@
 ImpKeeper was formerly named SynapBench.
 
 > [!WARNING]
-> **Pre-MVP, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration has not been run yet, and ImpKeeper is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
+> **Early, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration was accepted with stated limits on 2026-12-27, but ImpKeeper is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
 
 ## What is ImpKeeper?
 
@@ -35,7 +35,7 @@ What exists in the repository and runs in CI — fixture-backed unless stated ot
 - **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
 - **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
 
-Not built yet: the remaining WP10 analytics (instrumentation across WP03–09, Model Performance Registry, analytics UI, scheduled retention and deletion of non-event telemetry tables), WP11 adaptive router, WP14 self-optimization and WP15 release packages, the live UI binding, LAN TLS exposure of the service and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
+Not built yet: the remaining WP10 analytics (instrumentation across WP03–09, Model Performance Registry, analytics UI, scheduled retention and deletion of non-event telemetry tables), WP11 adaptive router, WP14 self-optimization and WP15 release packages, the remaining live UI binding and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
 
 ## Build from source
 
@@ -124,7 +124,7 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | Foundation | WP01 workspace/contracts/CI, WP10 event schema, WP12 UI concepts | WP01 complete; Workbench shell selected |
 | Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools | Complete (fixture scope); live smoke runs recorded |
 | Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine | In progress |
-| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Not run yet |
+| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Accepted with stated limits (2026-12-27) |
 | Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP10, WP12, WP13, WP17 in progress; WP11 planned (brief drafted); WP16 proposed |
 | Optimization | WP14 self-optimization (Suggest default) | Planned — brief drafted |
 | Release | WP15 integration, packaging, upgrade/restore, independent reviews | Planned — brief drafted |
@@ -142,7 +142,7 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | [`prototypes/`](prototypes/), [`spikes/`](spikes/README.md) | UI prototypes and disposable discovery experiments |
 | [`scripts/`](scripts/) | Commit policy check and probes |
 | [`docs/agent-harness-project-brief.md`](docs/agent-harness-project-brief.md) | Original requirements and target architecture |
-| [`docs/mvp-task-list.md`](docs/mvp-task-list.md) | Current priority order towards the first MVP demonstration |
+| [`docs/mvp-task-list.md`](docs/mvp-task-list.md) | MVP acceptance state and post-MVP follow-ups |
 | [`docs/roadmap.md`](docs/roadmap.md) | Package status, phases, gates and risks |
 | [`docs/work-plan.md`](docs/work-plan.md) | MVP scenario, delivery sequence and open decisions; topic acceptance checks in `docs/work-plan/` |
 | [`docs/packages/`](docs/packages/README.md) | Work package briefs with per-slice evidence |

@@ -1,6 +1,6 @@
 # WP15 — Integration and release
 
-- Status: In progress. Open remainder: Live MVP demonstration; end-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280). Status history and per-slice evidence are in the [slice evidence](evidence/WP15-integration-release-slices.md#status-history).
+- Status: In progress. Open remainder: end-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280). Status history and per-slice evidence are in the [slice evidence](evidence/WP15-integration-release-slices.md#status-history).
 - Dependencies: all preceding packages; WP01 doctor command and contract ([ADR 0098](../adr/0098-wp01-doctor-core-checks.md)) and setup/first-run contract (Round 25); WP02 backup, vault recovery, remote access and security controls; WP03–WP09 boundaries; WP10–WP14 evidence, routing and optimization records; Round 22 Q280 (disaster recovery and degraded modes) and Q284 (offline mode, project bundle); Round 23 Q285–Q289 (doctor release checks); Round 8 Q135 (Hermes migration); Round 10 Q185/Q186 (release gates and documentation set). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security and architecture reviews before Gate E; owner-executed manual checks on the Linux desktop.
 
@@ -49,6 +49,8 @@ Every row is exercised on recorded fixtures, a disposable installation or a docu
 - First slice (release contract, fixture-backed end-to-end scenario suite and readiness matrix): proposed cap 10 agent-hours, €0 external spend, local fixtures and pinned package downloads only. Stop for owner review at the cap or if external access, credentials, spending, live providers, remote deployment or a new mandatory runtime dependency would be needed.
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
 - No slice is authorized by this brief alone before its scope and budget are recorded in the brief. Independent security/architecture reviews and Gate E stay evidence-gated.
+
+The [MVP demonstration is accepted with stated limits](evidence/WP15-integration-release-slices.md#mvp-demonstration-acceptance-2026-12-27) (2026-12-27); this closes no package or gate.
 
 ## Proposed batch — MVP live-evidence preparation
 

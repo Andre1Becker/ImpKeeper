@@ -229,3 +229,28 @@ The owner ran `single-task.sh` with `BROWSER=1` and `BROWSER_SSH` on `agentrunne
 ### Owner decision: no further browser-disconnect run, 2026-12-27
 
 The owner decided that the disconnect point needs no further run: what matters is that the task completes without the browser. It rests on two live runs: the 2026-12-26 remote-browser run (`20261226T051641Z-browser-live-GJeq54`), where the browser exited with the task unfinished and the task finished without a client, and the [2026-12-27 remote-browser run](#remote-browser-run-2026-12-27), where the live UI showed it `running`. Neither run records that the browser closed while the status was exactly `running`; the two `FAIL` lines of the second run stand.
+
+## MVP demonstration acceptance, 2026-12-27
+
+Accepted under the standing owner approval, at the owner's request to record the acceptance ([MVP task list](../../mvp-task-list.md) item 11). It accepts the [MVP demonstration](../../work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) **with the limits listed below**. It closes no package and no gate, and is not a release statement. Quota errors in every run were injected at the adapter boundary. No live provider call was made to write this record.
+
+| Scenario step | What was demonstrated | Evidence |
+|---|---|---|
+| 1 Task in project A, project B refused | Task submitted over the API and, in a second run, from the browser, whose UI showed it `running`; project B's report and API scope refused; canaries clean in events and exports | [single-task run](#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27), [remote-browser run](#remote-browser-run-2026-12-27) |
+| 2 Provider A, checkpoint, close and restart | Real DeepSeek request, one confirmed read, service restart, same task resumed | [single-task run](#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) |
+| 3 Quota error, handover to provider B, denied fallback | Task waited with the paid fallback denied, then completed through Mistral after authorization without a second read | [single-task run](#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) |
+| 4 Second device over TLS, replay, comparison | Client on `agentrunner` replayed from its cursor to `completed`; comparison with an uninterrupted run, all checks `ok` | [comparison](#uninterrupted-comparison-for-the-single-task-run) |
+| 5 Anonymous and revoked refused, browser disconnect | Refused on task read, control and event stream; task completed without the browser | [single-task run](#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27), [browser reconnect](#live-evidence--browser-reconnect-passed-2026-12-26), [owner decision](#owner-decision-no-further-browser-disconnect-run-2026-12-27) |
+
+**Pass condition:** the reproducible fixture, expected answer and restart procedure are in the [runbook](../../runbooks/mvp-demo.md). The redacted trace, export and usage report are retained outside the repository in `live-run/single-task` (SHA-256 prefixes `trace.json` `01f143a7c2df`, `export.json` `d0d9c2dd9797`, `usage.txt` `25e3e2e041a8`); the denial results are in the owner's script output and that run's API audit. Both providers have live smoke evidence ([demo-day runs](#owner-live-run--both-providers-and-uninterrupted-comparison-2026-12-26)).
+
+Limits of this acceptance:
+
+- **Canary absence in model input is fixture-only** (former item 4). A live route records no request payload.
+- **Browser close while the status was exactly `running` is not proven.** The two `FAIL` lines of the [remote-browser run](#remote-browser-run-2026-12-27) stand; the owner decided no further run is needed.
+- **The steps were shown across several runs**, not one run with the browser closing during `running`.
+- **The comparison rules were corrected after the live data was seen** (see the comparison section).
+- **Cost is `unknown`**, not zero; no billing charge is verified.
+- **Manual desktop checks are owner-reported** ([2026-12-25](#owner-reported-evidence--manual-desktop-checks-2026-12-25), build without pause; no per-check notes).
+- **Phone pairing** was checked with a fixture provider; revocation of the phone was [not exercised](WP13-live-ui-dashboards-slices.md#owner-check--phone-pairing-by-qr-code-2026-12-27).
+- **Open finding 2** (quota wait on the failover target) did not reproduce and stays open ([investigation](../WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
