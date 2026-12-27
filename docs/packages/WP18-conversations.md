@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) implemented with local fixture evidence, CI pending; slices 2–4 not proposed
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slices 2–4 not proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -51,9 +51,9 @@ Agreed per slice before execution.
 
 ## Slice history
 
-- Slice 1, 2026-12-27: implemented as proposed on `wp18/projects-profiles` ([registry contracts](../contracts/registry-contracts.md), [ADR 0185](../adr/0185-wp18-project-registry.md)). Local fixture tests only; no live evidence, no CI record yet. Open: the Q303 activation refusal; the interactive TTY wizard; copying a profile (Q307); a project created at run time is not served until a service is started for it, and the service does not read the registry.
+- Slice 1, 2026-12-27: implemented as proposed on `wp18/projects-profiles` ([registry contracts](../contracts/registry-contracts.md), [ADR 0185](../adr/0185-wp18-project-registry.md)). Local fixture tests only; no live evidence. Open: the Q303 activation refusal; the interactive TTY wizard; copying a profile (Q307); a project created at run time is not served until a service is started for it, and the service does not read the registry.
 - Slice 1 review, 2026-12-27: independent review found a broken `--help` doc comment, unrestricted project roots, case-sensitive ids with silent adoption of stored state, audit entries from the request with a dropped `allowed` failure, one redacted row failing a whole list, no credential screen and missing truncation and refusal tests. All fixed; rules in the [registry contracts](../contracts/registry-contracts.md). Local fixture tests only. Open: root limits are checked at creation only and the CLI does not know the vault location; the credential screen covers listed shapes only.
 
 ## Result
 
-None.
+Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Next: slice 2 (conversation core), not proposed.
