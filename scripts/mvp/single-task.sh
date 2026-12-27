@@ -19,7 +19,7 @@
 # Not covered: the task ID and progress are not shown in a live UI by default;
 # the comparison with an uninterrupted run is separate (live-report.sh); the
 # disconnect is an API client's, not a browser's, unless BROWSER=1, and the
-# BROWSER_SSH variant has never been run.
+# BROWSER_SSH variant has not been run against real providers.
 #
 # Expected real provider requests: ONE to provider A (the tool turn) and ONE to
 # provider B (the continuation). Injected requests open no connection. Passing

@@ -383,7 +383,7 @@ Not covered by a passing run, so steps 1–5 are not complete:
 
 - step 1: the task ID and progress are not shown in a live UI by default;
 - step 4: the comparison with an uninterrupted run is separate (`live-report.sh`, below);
-- step 5: the disconnect during `running` is an API client's, not a browser's, unless `BROWSER=1`; the `BROWSER_SSH` device variant has never been run.
+- step 5: the disconnect during `running` is an API client's, not a browser's, unless `BROWSER=1`; the `BROWSER_SSH` device variant has not been run against real providers.
 
 Before service 1, the script checks with `scan-canaries` that the seeded sibling project B holds both canaries, and requires `impkeeper run --report ../project-b/reports/test-report.json` from project A to be refused without creating a database (no provider request).
 
@@ -402,6 +402,6 @@ On exit the script deletes its copies of the vault and passphrase, the run's TLS
 
 - A second invocation refuses because the run directory `~/.local/share/impkeeper/live-run/single-task` exists. After a failed run, inspect it before choosing a new `RUN_DIR`; do not repeat live steps to diagnose a report failure.
 - The `running` window lasts as long as provider A's tool turn. If A answers before the client's check, the run still finishes and ends with `FAIL` on the disconnect lines only.
-- `BROWSER=1` lets a browser submit the task and close while the UI shows it `running` (build `ui/dist/web` first; Playwright from `ui/node_modules` or `NODE_PATH`; `CHROMIUM_PATH` for a local browser, `BROWSER_SSH` and `REMOTE_CHROME` for a device; do not set `CLIENT_SSH`). The API client then replays on the service host. The local browser variant passed against the fixture on the development host; the `BROWSER_SSH` variant has not been run. A real browser needs longer than the API client, so it is more likely to miss a short window.
+- `BROWSER=1` lets a browser submit the task and close while the UI shows it `running` (build `ui/dist/web` first; Playwright from `ui/node_modules` or `NODE_PATH`; `CHROMIUM_PATH` for a local browser, `BROWSER_SSH` and `REMOTE_CHROME` for a device; do not set `CLIENT_SSH`). The API client then replays on the service host. The local browser variant passed against the fixture on the development host; the `BROWSER_SSH` variant passed once against the fixture over LAN TLS on 2026-12-27 and has not been run against real providers. A real browser needs longer than the API client, so it is more likely to miss a short window.
 - Trace comparison with an uninterrupted run: `bash scripts/mvp/live-report.sh --reference-dir <retained reference> <run dir>` (no provider request). `--with-reference` does not work on this run directory because its vault copy is deleted.
 - Fixture proof (not live evidence): `cargo test --locked -p impkeeper-cli --test single_task_sequence`; CI runs it without the browser variant, which is `IMPKEEPER_BROWSER_DISCONNECT=1` with `CHROMIUM_PATH` set, run locally.
