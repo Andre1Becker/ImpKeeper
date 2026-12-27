@@ -423,7 +423,7 @@ fn a_delayed_retry_has_no_historical_value_until_it_is_eligible() {
             version,
             Some(later),
             &fx.clock,
-            &Redactor::default(),
+            &Redactor::empty(),
         )
         .unwrap();
     assert_unknown(&fx.orch.task_eta("p", "probe").unwrap());
