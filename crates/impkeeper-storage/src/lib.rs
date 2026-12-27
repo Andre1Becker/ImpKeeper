@@ -20,6 +20,7 @@ pub mod extensions_hooks;
 pub mod extensions_provenance;
 pub mod extensions_workflows;
 pub mod failover;
+pub mod fork;
 pub mod handover;
 pub mod health;
 pub mod impact;
@@ -126,6 +127,7 @@ pub use extensions::{
     MAX_EXTENSION_ACTOR_CHARS, MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST,
     MAX_EXTENSION_PROJECT_CHARS, MAX_EXTENSION_REASON_CHARS,
 };
+pub use fork::{ForkRequest, TaskFork};
 
 pub use extensions_provenance::{
     ExtensionAdvisoryOutcome, ExtensionAdvisoryRecord, ExtensionAdvisoryRequest,

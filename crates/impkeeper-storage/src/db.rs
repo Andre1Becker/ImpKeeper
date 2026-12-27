@@ -683,6 +683,7 @@ impl Database {
             });
         }
         let redacted_payload = redactor.redact(payload)?;
+        crate::fork::require_effect_not_executed(&tx, project_id, task_id, &redacted_payload)?;
         let payload_json = serde_json::to_string(&redacted_payload)?;
         let now = clock.now_unix_seconds();
         tx.execute(
@@ -742,6 +743,12 @@ impl Database {
             tx.commit()?;
             return Ok(None);
         }
+        crate::fork::require_effect_not_executed(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            &entry.payload,
+        )?;
         let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
         let now = clock.now_unix_seconds();
         let changed = tx.execute(

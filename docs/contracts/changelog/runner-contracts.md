@@ -44,3 +44,4 @@ Schema is the SQLite schema version at the implementing commit.
 | 34 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | Approve the routine report read by default (`--ask-read` opts out) and requeue a granted approval wait in the service loop | 37 | — | — |
 | 36 | 2026-12-27 | [0177](../../adr/0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan` over retained files | 37 | — | — |
 | 37 | 2026-12-27 | [0178](../../adr/0178-wp05-automatic-impact-admission.md) | Park an over-budget report read in the `budget` wait before dispatch | 37 | — | — |
+| 38 | 2026-12-27 | [0179](../../adr/0179-wp05-checkpoint-fork.md) | Continue a forked task from the family's confirmed report read | 38 | — | — |

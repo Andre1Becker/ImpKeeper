@@ -810,6 +810,7 @@ impl Database {
         if redacted != payload {
             return Err(StorageError::Conflict("conflict_redaction"));
         }
+        crate::fork::require_effect_not_executed(&tx, draft.project_id, draft.task_id, &redacted)?;
         let payload_json = serde_json::to_string(&redacted)?;
         let now = clock.now_unix_seconds();
         tx.execute(

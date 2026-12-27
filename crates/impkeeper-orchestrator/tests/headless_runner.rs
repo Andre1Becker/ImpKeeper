@@ -2467,3 +2467,54 @@ fn over_budget_read_waits_without_dispatch_until_approval_and_resume() {
     assert_eq!(ledger.len(), 1);
     assert_eq!(ledger[0].state, "committed");
 }
+
+#[test]
+fn fork_of_a_confirmed_read_completes_without_a_second_dispatch_after_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    // Fork the step-1 checkpoint, recorded before the read happened.
+    orch.fork_task(
+        &impkeeper_orchestrator::ForkRequest {
+            project_id: PROJECT,
+            origin_task_id: TASK,
+            checkpoint_version: 1,
+            new_task_id: "task-fork",
+            worktree_ref: "worktrees/task-fork",
+        },
+        &impkeeper_orchestrator::TaskRevalidation::all_clear(),
+        None,
+        clock.as_ref(),
+        &redactor,
+    )
+    .expect("fork");
+    drop(orch);
+    fs::remove_file(root.join(REPORT_NAME)).expect("remove report");
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+
+    let server = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let read = Arc::new(AtomicBool::new(false));
+    let req = request(&root, "task-fork", &base_url, false);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("fork run");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert!(!outcome.tool_dispatched);
+    assert!(!read.load(Ordering::SeqCst), "report was read again");
+    assert_eq!(server.request_count(), 1);
+    let events = replay_events(&orch, "task-fork");
+    assert!(events.iter().all(|(kind, _)| !kind.starts_with("effect_")));
+}

@@ -65,7 +65,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 37;
+pub const RUNNER_CONTRACT_VERSION: u32 = 38;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -1443,7 +1443,7 @@ fn resume_check(
     let entry = match orch.database().get_journal(&idem_key) {
         Ok(entry) => entry,
         Err(StorageError::JournalNotFound { .. }) => {
-            return Ok(ResumeCheck::Phase(Phase::Fresh));
+            return Ok(ResumeCheck::Phase(fork_phase(request, orch)?));
         }
         Err(err) => return Err(RunnerError::Storage(err)),
     };
@@ -1512,6 +1512,44 @@ fn reconciliation_outcome(
     out.wait_reason = task.wait_reason.clone();
     out.journal_state = Some(journal);
     out
+}
+
+/// Phase of a task without an own read effect. A fork family member that
+/// already executed this exact read is never dispatched again: the task
+/// continues from the confirmed receipt (ADR 0179).
+fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase, RunnerError> {
+    let Some(receipt) = orch.database().fork_family_receipt(
+        request.project_id,
+        request.task_id,
+        &read_payload(request),
+    )?
+    else {
+        return Ok(Phase::Fresh);
+    };
+    let citation = receipt
+        .get("report")
+        .and_then(|report| serde_json::to_vec(report).ok())
+        .and_then(|bytes| Citation::parse(&bytes))
+        .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
+    let checkpoint = orch
+        .database()
+        .latest_checkpoint_version(request.project_id, request.task_id)?
+        .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+    if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+        return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+    }
+    Ok(if checkpoint.step == 3 {
+        Phase::Finalize {
+            citation,
+            checkpoint_version: checkpoint.version,
+        }
+    } else {
+        Phase::Continue { citation }
+    })
+}
+
+fn read_payload(request: &RunnerRequest<'_>) -> Value {
+    json!({"project": request.project_id, "report": request.report})
 }
 
 /// Validates a confirmed read receipt and the retained checkpoint against the
@@ -2162,7 +2200,7 @@ fn run_fresh(
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
     let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
-    let payload = json!({"project": request.project_id, "report": request.report});
+    let payload = read_payload(request);
     let deadline = request
         .tool_deadline_seconds
         .map(|seconds| clock.now_unix_seconds() + i64::from(seconds));

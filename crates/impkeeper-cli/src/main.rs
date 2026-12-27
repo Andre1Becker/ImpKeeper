@@ -18,6 +18,7 @@ mod dry_run;
 mod enrollment;
 mod extension_command;
 mod extension_package;
+mod fork_task;
 mod handoff_fixture;
 mod live_smoke;
 mod live_smoke_fixture;
@@ -126,6 +127,8 @@ enum Command {
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
     Serve(Box<serve::ServeArgs>),
+    /// Fork a task from a recorded checkpoint into a new queued task.
+    ForkTask(fork_task::ForkTaskArgs),
     /// Add, revoke or list durable WP02 broker grants.
     BrokerGrant(broker_grant::BrokerGrantArgs),
     /// Create a sealed operator vault, store one credential from standard input or list credential metadata.
@@ -314,6 +317,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Serve(args) => {
             return serve::serve_command(&args);
+        }
+        Command::ForkTask(args) => {
+            println!("{}", serde_json::to_string(&fork_task::run(&args)?)?);
         }
         Command::BrokerGrant(args) => {
             let result = broker_grant::run(&args)?;

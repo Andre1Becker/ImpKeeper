@@ -34,6 +34,7 @@ pub mod eta;
 pub mod extensions;
 pub mod extensions_authority;
 pub mod failover;
+mod fork;
 pub mod handover;
 pub mod health;
 pub mod impact;
@@ -183,6 +184,8 @@ pub use runner::{
     RunnerFailoverRoute, RunnerOutcome, RunnerProviderAuth, RunnerRequest, RunnerRoute,
     run_next_task, validate_request,
 };
+
+pub use impkeeper_storage::{ForkRequest, TaskFork};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 

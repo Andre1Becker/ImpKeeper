@@ -24,7 +24,7 @@ use impkeeper_security::broker::Broker;
 use impkeeper_security::vault::{KdfParams, UnlockMode, Vault};
 use impkeeper_storage::{
     ClaimedTask, ConflictPromotionDraft, Database, DelegationFence, DiscardConflictRequest,
-    EffectReceiver, LeaseProof, MIGRATIONS, ReadBack, ReceiverError, StorageError,
+    EffectReceiver, ForkRequest, LeaseProof, MIGRATIONS, ReadBack, ReceiverError, StorageError,
     WriteCandidateInput, WriteConflictState, conflict_promotion_effect_id,
     conflict_promotion_idem_key,
 };
@@ -105,9 +105,22 @@ fn setup() -> Fixture {
         .claim_next_task(PROJECT, "worker", 30, clock.as_ref(), &redactor)
         .unwrap()
         .unwrap();
+    retain_evidence(&mut db, &claim, clock.as_ref());
+    Fixture {
+        _dir: dir,
+        path,
+        db,
+        claim,
+        clock,
+        approvals,
+        broker,
+    }
+}
+
+fn retain_evidence(db: &mut Database, claim: &ClaimedTask, clock: &FixedClock) {
     // Retain one host-resolved verified delegation receipt as candidate evidence;
     // the worker claim carries the canary that must never reach conflict records.
-    let fence = DelegationFence::from_claim(&claim).unwrap();
+    let fence = DelegationFence::from_claim(claim).unwrap();
     let origin = Instant::now();
     let now = || origin;
     let pool = DelegationPool::new(&now);
@@ -142,14 +155,14 @@ fn setup() -> Fixture {
     };
     let outcome = scope
         .run_durable(
-            &mut db,
+            db,
             DurableAssignment {
                 fence,
                 slot: "writer-a",
                 assignment: &assignment,
                 authority: &authority,
             },
-            clock.as_ref(),
+            clock,
             |id, _, _, _| Claim::Succeeded {
                 evidence: vec![Receipt {
                     assignment: id,
@@ -167,15 +180,6 @@ fn setup() -> Fixture {
         outcome,
         impkeeper_orchestrator::delegation::Resolution::Verified(_)
     ));
-    Fixture {
-        _dir: dir,
-        path,
-        db,
-        claim,
-        clock,
-        approvals,
-        broker,
-    }
 }
 
 fn candidate_input<'a>(
@@ -1069,6 +1073,99 @@ fn promotion_dispatches_once_resolves_and_retains_losing_candidate() {
         )
         .unwrap_err();
     assert_eq!(conflict_reason(discard), "conflict_closed");
+}
+
+#[test]
+fn fork_cannot_promote_a_write_the_origin_already_promoted() {
+    let mut fixture = setup();
+    let clock = fixture.clock.clone();
+    let redactor = Redactor::empty();
+    let fence = DelegationFence::from_claim(&fixture.claim).unwrap();
+    for candidate in ["alpha", "beta"] {
+        fixture
+            .db
+            .register_write_candidate(
+                candidate_input(fence, candidate, TARGET, BASE),
+                clock.as_ref(),
+            )
+            .unwrap();
+    }
+    let draft = |task_id, expected_task_version| ConflictPromotionDraft {
+        project_id: PROJECT,
+        task_id,
+        expected_task_version,
+        attempt: 1,
+        write_target: TARGET,
+        base_revision: BASE,
+        candidate: "alpha",
+        actor: "owner",
+    };
+    let version = fixture.db.get_task(PROJECT, TASK).unwrap().version;
+    let entry = fixture
+        .db
+        .begin_conflict_promotion(draft(TASK, version), clock.as_ref(), &redactor)
+        .unwrap();
+    fixture
+        .db
+        .mark_dispatched(&entry.idem_key, clock.as_ref(), &redactor)
+        .unwrap();
+    fixture
+        .db
+        .confirm_effect(
+            &entry.idem_key,
+            &json!({"ok": true}),
+            clock.as_ref(),
+            &redactor,
+        )
+        .unwrap();
+
+    fixture
+        .db
+        .save_checkpoint(PROJECT, TASK, 1, &json!({}), clock.as_ref(), &redactor)
+        .unwrap();
+    let history = fixture.db.list_checkpoint_history(PROJECT, TASK).unwrap();
+    let checkpoint = history.iter().max_by_key(|entry| entry.version).unwrap();
+    fixture
+        .db
+        .fork_task(
+            &ForkRequest {
+                project_id: PROJECT,
+                origin_task_id: TASK,
+                checkpoint_version: checkpoint.version,
+                new_task_id: "fork",
+                worktree_ref: "worktrees/fork",
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .unwrap();
+    let claim = fixture
+        .db
+        .claim_next_task(PROJECT, "worker", 30, clock.as_ref(), &redactor)
+        .unwrap()
+        .unwrap();
+    retain_evidence(&mut fixture.db, &claim, clock.as_ref());
+    let fence = DelegationFence::from_claim(&claim).unwrap();
+    for candidate in ["alpha", "beta"] {
+        fixture
+            .db
+            .register_write_candidate(
+                candidate_input(fence, candidate, TARGET, BASE),
+                clock.as_ref(),
+            )
+            .unwrap();
+    }
+    let before = raw_snapshot(&fixture.path);
+    let version = fixture.db.get_task(PROJECT, "fork").unwrap().version;
+    let refused =
+        fixture
+            .db
+            .begin_conflict_promotion(draft("fork", version), clock.as_ref(), &redactor);
+    assert!(matches!(
+        refused,
+        Err(StorageError::Fork("fork_effect_already_executed"))
+    ));
+    assert_eq!(raw_snapshot(&fixture.path), before);
 }
 
 #[test]
@@ -2015,7 +2112,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 29);
+    assert_eq!(applied.len(), 30);
     assert_eq!(
         applied
             .iter()
@@ -2051,6 +2148,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0035_telemetry_retention",
             "0036_resource_leases",
             "0037_task_impact_budget",
+            "0038_task_forks",
         ]
     );
     let claim = db

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 42`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 37 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 43`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 38 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 42, 2026-12-27, [ADR 0178](../adr/0178-wp05-automatic-impact-admission.md): automatic impact admission of the runner tool against a host-configured budget |
+| Latest change | Version 43, 2026-12-27, [ADR 0179](../adr/0179-wp05-checkpoint-fork.md): checkpoint fork with family-wide effect guard |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -55,6 +55,16 @@ On conflict the task does not proceed and receives no resource lease: in the sam
 On success the acquire allocates the next monotonic `lease_epoch` for the project/resource, inserts one active row with `task_lease_epoch = proof.lease_epoch`, `expires_at = now + lease_seconds`, appends one `resource_lease_changed` `acquired` event and leaves the task version unchanged. `Database::renew_resource_lease` and `Database::release_resource_lease` (with matching `Orchestrator` wrappers) require the current task lease proof inside one IMMEDIATE transaction, then the exact project/kind/name/epoch row (`resource_lease_not_found`), then the matching `task_id` and stored `task_lease_epoch` with `state = active` (`resource_lease_stale` when the row belongs to another owner/epoch or is already released), then expiry (`resource_lease_expired` when state is `expired` or `now >= expires_at`, refused without mutation). A current renew extends `heartbeat_at`/`expires_at` and appends `renewed`; a current release sets `state = released`, `ended_at = now` and appends `released`; neither changes task status, version or the task lease. Expiry is evaluated deterministically against the injected clock with no sleep or wall-clock read.
 
 `Database::list_resource_leases(project_id, kind, name)` is project/resource scoped, fails closed with `resource_arbitration_schema`, and returns at most 128 most recent epochs (`MAX_RESOURCE_LEASE_LIST`) in ascending `lease_epoch` order without writing. Stored rows are revalidated on read: a drifted or tampered `project_id`/`task_id` token or `resource_name` fails closed with `InvalidStoredValue` (`resource_project_id`, `resource_task_id`, `resource_name`). Event payloads are fixed redacted fields only (`action` in `acquired`/`renewed`/`released`/`expired`, `resource_kind`, `resource_name`, `mode` on acquire/renew/release/expired where present, `lease_epoch`, `task_lease_epoch`, `expires_at`); expiry events attach to the expired holder task at its current state version without changing task state or version. A failed redactor or late transaction failure rolls back task status/version, task leases, resource leases and events together.
+
+## Checkpoint fork
+
+[ADR 0179](../adr/0179-wp05-checkpoint-fork.md) defines the schema-38 boundary: migration `0038_task_forks.sql` adds `task_forks` (origin, family root, checkpoint version, worktree reference unique per project).
+
+- `Orchestrator::fork_task` checks the trusted task facts and any supplied authority references against the new task ID, then `Database::fork_task` creates a queued task, a copy of the recorded checkpoint without pending approvals or agent estimate and the origin link in one immediate transaction. No approval, grant, lease or journal row is copied; the origin is unchanged.
+- Refusals: `fork_checkpoint_unknown`, `fork_effect_uncertain` (any `dispatched` or `uncertain` effect in the fork family), `fork_worktree_in_use`, the emergency-stop labels, task-not-found for a foreign project and task-already-exists for a reused ID. An identical repeated request returns the existing fork.
+- The worktree reference is a relative host-supplied path; no Git worktree is created.
+- `prepare_effect`, `begin_conflict_promotion` and `try_mark_dispatched` refuse an effect already dispatched by another family member (`fork_effect_already_executed`). Identity is the whole payload, except for a conflict promotion: write target and base revision.
+- Headless command: `impkeeper fork-task --db --project --origin --checkpoint --task --worktree`.
 
 ## Per-task impact budget
 

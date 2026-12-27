@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 37` |
-| SQLite schema | 37 |
+| Contract | `RUNNER_CONTRACT_VERSION = 38` |
+| SQLite schema | 38 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 37, 2026-12-27, [ADR 0178](../adr/0178-wp05-automatic-impact-admission.md): a configured impact budget admits the report tool before dispatch |
+| Latest change | Version 38, 2026-12-27, [ADR 0179](../adr/0179-wp05-checkpoint-fork.md): a forked task continues from the family's confirmed report read without dispatching it again |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

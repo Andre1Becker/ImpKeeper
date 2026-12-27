@@ -101,6 +101,8 @@ pub enum StorageError {
     Drift(&'static str),
     #[error("trigger scheduling rule violation: {0}")]
     Trigger(&'static str),
+    #[error("task fork rule violation: {0}")]
+    Fork(&'static str),
     #[error("emergency stop rule violation: {0}")]
     Emergency(&'static str),
     #[error("resource arbitration rule violation: {0}")]

@@ -40,7 +40,7 @@ fn migrate_and_replay_round_trip_through_cli() {
     assert_eq!(applied.len(), impkeeper_storage::MIGRATIONS.len());
     assert_eq!(
         applied.last().expect("latest migration")["name"],
-        "0037_task_impact_budget"
+        "0038_task_forks"
     );
 
     let out = run(&["migrate", "--db", db_arg]);
@@ -803,4 +803,36 @@ fn live_smoke_command_refuses_and_plans_without_live_call() {
     );
     assert!(!stderr.contains(CANARY));
     assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+}
+
+#[test]
+fn fork_task_prints_the_origin_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("fork.sqlite");
+    let db_arg = db_path.to_str().expect("path");
+    let clock = FixedClock::new(NOW);
+    let mut db =
+        Database::open_migrated(&db_path, &clock, &mut DeterministicRandom::new(3)).expect("open");
+    db.create_task_with_goal("project-a", "origin", "goal", &clock, &Redactor::empty())
+        .expect("task");
+    drop(db);
+
+    let out = run(&[
+        "fork-task",
+        "--db",
+        db_arg,
+        "--project",
+        "project-a",
+        "--origin",
+        "origin",
+        "--checkpoint",
+        "1",
+        "--task",
+        "fork-1",
+        "--worktree",
+        "worktrees/fork-1",
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["origin_task_id"], "origin");
+    assert_eq!(value["task_id"], "fork-1");
 }
