@@ -7,6 +7,9 @@ The runtime carries out work for a user within a project, even when the user int
 **Project**:
 A boundary for work, knowledge and access permissions. A task belongs to one project.
 
+**Conversation**:
+A persistent exchange of turns between the owner and an agent inside one project. It can start tasks, which can outlive it.
+
 **Goal**:
 A bounded outcome with success and stop conditions that may require several tasks.
 

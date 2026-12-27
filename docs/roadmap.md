@@ -78,6 +78,7 @@ A partial dependency permits integration only against a reviewed contract, never
 | [Round 28](round-28-decisions.md) | Interface levels, contextual surfacing, habit adaptation (study and visual round first) | WP12 |
 | [Round 31](round-31-decisions.md) | Pairing phones (QR) and worker nodes (8-character code); identity only, no remote execution; [QR pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) accepted (fixture evidence; [phone check](packages/evidence/WP13-live-ui-dashboards-slices.md#owner-check--phone-pairing-by-qr-code-2026-12-27) passed); [worker pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) accepted (fixture evidence, two-machine check open); [web device management slice](packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation) accepted (loopback evidence; phone pairing checked, phone revocation not exercised) | WP02; WP05, WP12/13, WP16 |
 | [Round 32](round-32-decisions.md) | Owner's manual test: no re-authentication anywhere, durable device pairing, emergency-stop wording (implemented, [ADR 0172](adr/0172-remove-reauth-durable-device-sessions.md)) | WP02, WP12/13 |
+| [Round 33](round-33-decisions.md) | Chat as the central surface; lean project and agent profile creation first, then chat, then the first-run wizard | WP12, WP13 and owning packages |
 
 ## Highest risks
 
