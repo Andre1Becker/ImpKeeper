@@ -62,7 +62,7 @@ Not executed. The scenario is the [remote second-device recovery](work-plan.md#m
 Open items in the [MVP task list](mvp-task-list.md):
 
 - **4:** canary absence in model input is only observable with the loopback fixture.
-- **6:** diffs in the live view.
+- **6:** phone-pairing check with a real phone.
 - **9:** [fresh smokes, live handover and uninterrupted comparison](packages/evidence/WP15-integration-release-slices.md#owner-live-run--both-providers-and-uninterrupted-comparison-2026-12-26) passed as a separate segment; the full one-task restart/handover/LAN sequence and disconnect observed during `running` remain open.
 - **11:** [independent pre-demo review](packages/evidence/WP15-integration-release-slices.md#independent-pre-demo-review) recorded; retain the owner-reported manual checks and document the live demonstration.
 
