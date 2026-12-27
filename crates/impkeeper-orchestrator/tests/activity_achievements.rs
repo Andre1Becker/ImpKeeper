@@ -153,7 +153,7 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     let clock = FixedClock::new(1_000);
     let redactor = empty();
     let mut db = open(&path, &clock);
-    assert_eq!(db.schema_version().unwrap(), 38);
+    assert_eq!(db.schema_version().unwrap(), 39);
     assert!(db.has_activity_achievements_schema().unwrap());
     db.create_task("project-a", "kept", &clock, &redactor)
         .unwrap();
@@ -186,8 +186,10 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
              DROP TABLE task_impact_ledger;
              DROP TABLE task_impact_actions;
          DROP TABLE task_forks;
+         DROP TABLE result_candidates;
+         DROP TABLE result_conflicts;
              ALTER TABLE quota_snapshots DROP COLUMN window_label;
-             DELETE FROM schema_migrations WHERE version IN (31, 32, 33, 34, 35, 36, 37, 38);",
+             DELETE FROM schema_migrations WHERE version IN (31, 32, 33, 34, 35, 36, 37, 38, 39);",
         )
         .unwrap();
     }
@@ -230,7 +232,7 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     );
 
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 8);
+    assert_eq!(applied.len(), 9);
     assert_eq!(applied[0].version, 31);
     assert_eq!(applied[0].name, "0031_activity_achievements");
     assert_eq!(applied[1].version, 32);
@@ -247,9 +249,9 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     assert_eq!(applied[6].name, "0037_task_impact_budget");
     assert_eq!(applied[7].version, 38);
     assert_eq!(applied[7].name, "0038_task_forks");
-    assert_eq!(applied[7].version, 38);
-    assert_eq!(applied[7].name, "0038_task_forks");
-    assert_eq!(db.schema_version().unwrap(), 38);
+    assert_eq!(applied[8].version, 39);
+    assert_eq!(applied[8].name, "0039_result_conflicts");
+    assert_eq!(db.schema_version().unwrap(), 39);
     assert!(db.has_activity_achievements_schema().unwrap());
     // Existing rows survive; no app event, unlock or notice row is backfilled.
     assert_eq!(db.get_task("project-a", "kept").unwrap().task_id, "kept");

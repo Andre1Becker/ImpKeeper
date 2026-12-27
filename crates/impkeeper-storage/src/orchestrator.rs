@@ -371,6 +371,16 @@ fn claimable_task_id(
     } else {
         String::new()
     };
+    let result_guard = if table_exists(conn, "result_conflicts")? {
+        "AND NOT EXISTS (
+            SELECT 1 FROM result_conflicts
+            WHERE result_conflicts.project_id = tasks.project_id
+              AND result_conflicts.task_id = tasks.task_id
+              AND result_conflicts.state = 'open'
+         )"
+    } else {
+        ""
+    };
     let emergency_guard = if table_exists(conn, "emergency_stop_state")? {
         "AND NOT EXISTS (
             SELECT 1 FROM emergency_stop_halted_tasks
@@ -406,6 +416,7 @@ fn claimable_task_id(
            )
            {delegation_guard}
            {conflict_guard}
+           {result_guard}
            {emergency_guard}
            {stagnation_guard}
          ORDER BY rowid ASC LIMIT 1"

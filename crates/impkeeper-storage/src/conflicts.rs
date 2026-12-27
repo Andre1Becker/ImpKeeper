@@ -165,12 +165,16 @@ fn key_part(value: &str) -> String {
     format!("{}={value}", value.len())
 }
 
-/// Read-only guard used by claim/finish SQL paths; false before schema 9.
+/// Read-only guard used by claim/finish/admission paths, covering write and
+/// non-write result conflicts; false before schema 9.
 pub(crate) fn open_conflict_exists(
     conn: &Connection,
     project_id: &str,
     task_id: &str,
 ) -> Result<bool, StorageError> {
+    if crate::arbitration::open_result_conflict_exists(conn, project_id, task_id)? {
+        return Ok(true);
+    }
     if !table_exists(conn, "write_conflicts")? {
         return Ok(false);
     }
@@ -972,7 +976,7 @@ impl Database {
     }
 }
 
-fn validate_token_value(value: &str, reason: &'static str) -> Result<(), StorageError> {
+pub(crate) fn validate_token_value(value: &str, reason: &'static str) -> Result<(), StorageError> {
     if value.is_empty()
         || value.len() > 128
         || !value
@@ -984,7 +988,11 @@ fn validate_token_value(value: &str, reason: &'static str) -> Result<(), Storage
     Ok(())
 }
 
-fn validate_path_value(value: &str, max: usize, reason: &'static str) -> Result<(), StorageError> {
+pub(crate) fn validate_path_value(
+    value: &str,
+    max: usize,
+    reason: &'static str,
+) -> Result<(), StorageError> {
     if value.is_empty()
         || value.len() > max
         || value.starts_with('/')

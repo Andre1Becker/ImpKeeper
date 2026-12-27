@@ -110,12 +110,13 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 
 | Acceptance check | Fixture evidence in `tests/result_arbitration.rs` |
 |---|---|
-| Two conflicting results block dependent completion until resolved | claim and completion refused, then allowed after selection |
+| Two conflicting results block dependent completion until resolved | claim, completion, impact admission and fork refused; claim succeeds after selection |
+| Candidate limit never drops a rival silently | a differing 17th result opens an owner-only conflict |
 | A majority alone never resolves | 3:1 claims stay open under evidence selection |
 | Evidence-backed selection | a single `check` candidate beats a claim majority; ties and shared receipts refused |
-| Independent review | producer, reused receipt and weaker-evidence selections refused |
+| Independent review | producer, reused receipt, same-slot receipt and weaker-evidence selections refused |
 | Owner decision | missing or mismatched approval refused; exact approval resolves |
-| Replay and stale rejection | stale version, stale candidate count and second decision refused |
+| Replay and stale rejection | stale version, stale candidate count and second decision refused; selection refused under emergency stop and for a terminal task |
 | Restart, isolation, redaction | conflict and decision survive reopen; recovery blocks; foreign project and secret-like values refused |
 
 ## Result

@@ -257,22 +257,6 @@ fn check_conflict_promotion_authority(
     request: &ConflictPromotionRequest<'_>,
     clock: &dyn Clock,
 ) -> Result<(), OrchestratorError> {
-    let Some(stores) = request.authority.stores.as_ref() else {
-        return Err(OrchestratorError::Authority("authority_missing"));
-    };
-    if request.authority.refs.approval_ids.is_empty() {
-        return Err(OrchestratorError::Authority("approval_missing"));
-    }
-    if let Some(label) = evaluate_authority(
-        db,
-        stores,
-        request.project_id,
-        request.task_id,
-        &request.authority.refs,
-        clock.now_unix_seconds(),
-    )? {
-        return Err(OrchestratorError::Authority(label));
-    }
     let expected = conflict_promotion_approval_scope(
         request.project_id,
         request.task_id,
@@ -281,11 +265,47 @@ fn check_conflict_promotion_authority(
         request.base_revision,
         request.candidate,
     );
-    for approval_id in &request.authority.refs.approval_ids {
+    check_exact_approval(
+        db,
+        request.project_id,
+        request.task_id,
+        &request.authority,
+        &expected,
+        clock,
+    )
+}
+
+/// Requires at least one live approval and that every listed one matches
+/// `expected` exactly.
+pub(crate) fn check_exact_approval(
+    db: &impkeeper_storage::Database,
+    project_id: &str,
+    task_id: &str,
+    authority: &ConflictPromotionAuthority<'_>,
+    expected: &ApprovalScope,
+    clock: &dyn Clock,
+) -> Result<(), OrchestratorError> {
+    let Some(stores) = authority.stores.as_ref() else {
+        return Err(OrchestratorError::Authority("authority_missing"));
+    };
+    if authority.refs.approval_ids.is_empty() {
+        return Err(OrchestratorError::Authority("approval_missing"));
+    }
+    if let Some(label) = evaluate_authority(
+        db,
+        stores,
+        project_id,
+        task_id,
+        &authority.refs,
+        clock.now_unix_seconds(),
+    )? {
+        return Err(OrchestratorError::Authority(label));
+    }
+    for approval_id in &authority.refs.approval_ids {
         let Some(approval) = stores.approvals.get(approval_id) else {
             return Err(OrchestratorError::Authority("approval_missing"));
         };
-        if approval.scope != expected {
+        if &approval.scope != expected {
             return Err(OrchestratorError::Authority("approval_denied"));
         }
     }

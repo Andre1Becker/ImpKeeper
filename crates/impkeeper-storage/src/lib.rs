@@ -3,6 +3,7 @@
 
 pub mod activity_achievements;
 pub mod approvals;
+pub mod arbitration;
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
@@ -47,6 +48,10 @@ pub use approvals::{
     MAX_APPROVAL_ACTOR_CHARS, MAX_APPROVAL_ID_CHARS, MAX_APPROVAL_PARAMETERS_BYTES,
     MAX_APPROVAL_REASON_CHARS, MAX_APPROVAL_TARGET_CHARS, MAX_APPROVAL_TOKEN_CHARS,
     has_approvals_schema,
+};
+pub use arbitration::{
+    ResultCandidate, ResultCandidateInput, ResultConflict, ResultEvidenceClass, ResultSelection,
+    ResultSelectionRequest,
 };
 pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,

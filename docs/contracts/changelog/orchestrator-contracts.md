@@ -51,3 +51,4 @@ The pre-restructure text, with one `Contract N` section per version, is kept in 
 | 41 | 2026-12-26 | [0166](../../adr/0166-wp02-emergency-release-grant-check.md) | Repeat broker grant revocation before trusted-host emergency-stop release (`e1e0a1f`) | 37 | — | — | — |
 | 42 | 2026-12-27 | [0178](../../adr/0178-wp05-automatic-impact-admission.md) | Admit the runner tool automatically against a host-configured impact budget | 37 | — | — | — |
 | 43 | 2026-12-27 | [0179](../../adr/0179-wp05-checkpoint-fork.md) | Fork a task from a recorded checkpoint and guard effects across the fork family | 38 | `0038_task_forks.sql` | — | — |
+| 44 | 2026-12-27 | [0180](../../adr/0180-wp05-agent-arbitration.md) | Arbitrate conflicting non-write agent results by evidence, independent review or owner | 39 | `0039_result_conflicts.sql` | — | — |

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 43`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 38 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 44`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 39 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 43, 2026-12-27, [ADR 0179](../adr/0179-wp05-checkpoint-fork.md): checkpoint fork with family-wide effect guard |
+| Latest change | Version 44, 2026-12-27, [ADR 0180](../adr/0180-wp05-agent-arbitration.md): arbitration of conflicting non-write agent results |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -56,12 +56,24 @@ On success the acquire allocates the next monotonic `lease_epoch` for the projec
 
 `Database::list_resource_leases(project_id, kind, name)` is project/resource scoped, fails closed with `resource_arbitration_schema`, and returns at most 128 most recent epochs (`MAX_RESOURCE_LEASE_LIST`) in ascending `lease_epoch` order without writing. Stored rows are revalidated on read: a drifted or tampered `project_id`/`task_id` token or `resource_name` fails closed with `InvalidStoredValue` (`resource_project_id`, `resource_task_id`, `resource_name`). Event payloads are fixed redacted fields only (`action` in `acquired`/`renewed`/`released`/`expired`, `resource_kind`, `resource_name`, `mode` on acquire/renew/release/expired where present, `lease_epoch`, `task_lease_epoch`, `expires_at`); expiry events attach to the expired holder task at its current state version without changing task state or version. A failed redactor or late transaction failure rolls back task status/version, task leases, resource leases and events together.
 
+## Agent arbitration
+
+[ADR 0180](../adr/0180-wp05-agent-arbitration.md) defines the schema-39 boundary for non-write results: migration `0039_result_conflicts.sql` adds `result_candidates` and `result_conflicts`.
+
+- `register_result_candidate` needs the current lease fence and a verified delegation receipt of the current attempt. It stores a subject, candidate and producer IDs, a result digest, a relative artifact reference and the host-declared evidence class (`claim` < `source` < `check`). Identity values the redactor would change are refused. At most 16 candidates per attempt and subject. Differing digests open a conflict. A differing result beyond the limit is refused with `result_candidate_limit` but still opens the conflict and marks it `overflowed`; only the owner path resolves it (`result_candidates_overflow` otherwise). A candidate ID states one result: a second submission under it is refused as a replay, and a resolved conflict accepts no further candidates.
+- Digests are compared within one attempt and subject only. This is intended: a new attempt supersedes the results of earlier ones, and an open conflict prevents a new claim.
+- An open conflict blocks claim, successful completion, impact admission and forking the task (`fork_conflict_open`, also for write conflicts), and recovery blocks the task with `conflict_review_required`. A conflict opened while a run is already executing does not stop runner dispatches that bypass impact admission.
+- A decision binds project, task, task version, attempt, subject and candidate count, is refused under emergency stop or for a terminal task, and is final.
+- Receipt numbers are resolved to delegation slots. `select_result` accepts `Evidence` (one digest strictly above every rival class, backed by a slot no rival uses; counts are ignored) or `Review` (a reviewer that produced none of the task's candidates, a verified receipt from the conflict's attempt or later whose slot backs none of the task's candidates, and a candidate of the highest class). `select_result_as_owner` requires approvals matching `result_selection_approval_scope` (candidate, its result digest and candidate count) exactly and records their single approver as `resolved_by`.
+- Trusted-host facts that the library does not verify: subject, producer, reviewer and `Evidence` actor IDs, the evidence class, that the result digest matches what the receipt's slot produced, and that distinct slots are really independent workers. `Database::resolve_result_conflict` performs no approval check; the owner path must go through the orchestrator.
+- Labels: `result_subject`, `result_candidate`, `result_producer`, `result_digest`, `result_artifact_reference`, `result_actor`, `result_redaction`, `result_duplicate_candidate`, `result_candidate_limit`, `result_candidates_overflow`, `result_conflict_closed`, `result_evidence_missing`, `result_task_state`, `result_conflict_not_found`, `result_candidates_changed`, `result_candidate_missing`, `result_evidence_tied`, `result_evidence_shared`, `result_review_not_independent`, `result_review_evidence_reused`, `result_review_weaker_evidence`; a missing schema is `result_arbitration_schema`.
+
 ## Checkpoint fork
 
 [ADR 0179](../adr/0179-wp05-checkpoint-fork.md) defines the schema-38 boundary: migration `0038_task_forks.sql` adds `task_forks` (origin, family root, checkpoint version, worktree reference unique per project).
 
 - `Orchestrator::fork_task` checks the trusted task facts and any supplied authority references against the new task ID, then `Database::fork_task` creates a queued task, a copy of the recorded checkpoint without pending approvals or agent estimate and the origin link in one immediate transaction. No approval, grant, lease or journal row is copied; the origin is unchanged.
-- Refusals: `fork_checkpoint_unknown`, `fork_effect_uncertain` (any `dispatched` or `uncertain` effect in the fork family), `fork_worktree_in_use`, the emergency-stop labels, task-not-found for a foreign project and task-already-exists for a reused ID. An identical repeated request returns the existing fork.
+- Refusals: `fork_checkpoint_unknown`, `fork_conflict_open` (any open write or result conflict on the origin), `fork_effect_uncertain` (any `dispatched` or `uncertain` effect in the fork family), `fork_worktree_in_use`, the emergency-stop labels, task-not-found for a foreign project and task-already-exists for a reused ID. An identical repeated request returns the existing fork.
 - The worktree reference is a relative host-supplied path; no Git worktree is created.
 - `prepare_effect`, `begin_conflict_promotion` and `try_mark_dispatched` refuse an effect already dispatched by another family member (`fork_effect_already_executed`). Identity is the whole payload, except for a conflict promotion: write target and base revision.
 - Headless command: `impkeeper fork-task --db --project --origin --checkpoint --task --worktree`.

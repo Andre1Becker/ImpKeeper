@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
+pub mod arbitration;
 pub mod conflicts;
 pub mod context;
 pub mod delegation;

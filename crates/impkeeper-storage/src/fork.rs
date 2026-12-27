@@ -233,6 +233,10 @@ impl Database {
         {
             return Ok(fork);
         }
+        // A fork must not leave an unresolved write or result conflict behind.
+        if crate::conflicts::open_conflict_exists(&tx, project_id, origin_task_id)? {
+            return Err(StorageError::Fork("fork_conflict_open"));
+        }
         let checkpoint: Option<(i64, String)> = tx
             .query_row(
                 "SELECT step, state_json FROM checkpoint_history
