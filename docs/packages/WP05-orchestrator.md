@@ -45,7 +45,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
-- [Accepted slice — policy and impact-budget gate for file changes](#accepted-slice--policy-and-impact-budget-gate-for-file-changes) (ADR 0183, orchestrator contract 47; fixture-backed)
+- [Accepted slice — policy and impact-budget gate for file changes](#accepted-slice--policy-and-impact-budget-gate-for-file-changes) (ADR 0183, orchestrator contract 47; fixture-backed, CI 52143164709)
 - [Accepted slice — reversible worktree file changes](#accepted-slice--reversible-worktree-file-changes) (ADR 0182, orchestrator contract 46, schema 41; fixture-backed, CI 52136460340)
 - [Accepted slice — autonomous read and resume on a granted approval](evidence/WP05-orchestrator-slices.md#accepted-slice--autonomous-read-and-resume-on-a-granted-approval) (ADR 0171, runner contract 34, interface contract 45, accepted 2026-12-26 under the standing owner approval, implementation [CI 51982861269](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51982861269) on `f0f1759` passed all four jobs)
 - [Investigation slice — failover target quota wait](#investigation-slice--failover-target-quota-wait) (WP15 live-path finding 2; not reproduced on `b573803` in the tested scope)
@@ -103,7 +103,7 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 
 ## Accepted slice — policy and impact-budget gate for file changes
 
-- **Status:** implemented under the standing owner approval, fixture-backed; review findings addressed, CI pending. [ADR 0183](../adr/0183-wp05-file-change-authority.md), orchestrator contract 47, schema 41 unchanged.
+- **Status:** accepted under the standing owner approval, fixture-backed; review findings addressed (not re-reviewed); [CI run 52143164709](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52143164709) on `0591507` passed all four jobs. `95e5f09` lacked the DCO trailer; `446f6ce` reverts it and `0591507` re-applies it signed, without a force push. [ADR 0183](../adr/0183-wp05-file-change-authority.md), orchestrator contract 47, schema 41 unchanged.
 - **Objective:** meet the two ADR 0182 preconditions for a caller: WP02 policy decision and Q279 impact budget.
 - **Non-goals:** runner, service, CLI or UI wiring; an approval flow for `Ask`.
 - **Allowed files:** orchestrator file changes, a read-only storage precheck, contract constant and literals, their tests, this brief, orchestrator contract, ADR 0183, roadmap.
