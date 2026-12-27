@@ -4,7 +4,9 @@
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::PayloadRedactor;
-use impkeeper_core::telemetry::{TaskTrace, TelemetryExport, UsageReport};
+use impkeeper_core::telemetry::{
+    AnalyticsReadModel, AnalyticsRequest, TaskTrace, TelemetryExport, UsageReport,
+};
 use impkeeper_storage::{CostEvidenceDraft, CostEvidenceRecord, CostEvidenceSummary};
 
 use crate::{Orchestrator, OrchestratorError};
@@ -53,6 +55,14 @@ impl Orchestrator {
         task_id: &str,
     ) -> Result<UsageReport, OrchestratorError> {
         Ok(self.db.task_usage_report(project_id, task_id)?)
+    }
+
+    /// Read-only WP10 project analytics read model over retained rows.
+    pub fn project_analytics_read_model(
+        &self,
+        request: &AnalyticsRequest,
+    ) -> Result<AnalyticsReadModel, OrchestratorError> {
+        Ok(self.db.project_analytics_read_model(request)?)
     }
 
     /// Read-only WP10 redacted single-line JSON export of trace and report.

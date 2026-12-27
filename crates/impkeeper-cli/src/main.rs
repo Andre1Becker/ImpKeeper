@@ -10,6 +10,7 @@ use impkeeper_security::scanner::SecretScanner;
 use impkeeper_storage::{Database, ReplayOutcome};
 use serde_json::json;
 
+mod analytics_report;
 mod broker_grant;
 mod browser_fixture;
 mod certificate;
@@ -204,6 +205,8 @@ enum Command {
     },
     /// Print the labelled WP10 task usage report or linked trace (human text or `--json`) and optionally write a redacted export.
     UsageReport(telemetry_report::UsageReportArgs),
+    /// Print the read-only WP10 project analytics read model for a time window.
+    AnalyticsReport(analytics_report::AnalyticsReportArgs),
     /// Dry-run or confirm a bounded WP10 task-event retention deletion over the existing retention floor.
     TelemetryPrune(telemetry_prune::TelemetryPruneArgs),
     /// Set, clear or show the per-project WP10 telemetry retention policy (`--set`, `--clear` or `--show`).
@@ -424,6 +427,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::UsageReport(args) => {
             return Ok(telemetry_report::usage_report_command(&args));
+        }
+        Command::AnalyticsReport(args) => {
+            return Ok(analytics_report::analytics_report_command(&args));
         }
         Command::TelemetryPrune(args) => {
             return Ok(telemetry_prune::telemetry_prune_command(&args));

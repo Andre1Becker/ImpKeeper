@@ -112,3 +112,13 @@ Archived 2026-12-26 (brief status before the cleanup):
 ## Accepted slice — project analytics read model (fixture-backed)
 
 - Status: in progress; proposal accepted under the standing owner approval, no CI run or independent review recorded. Scope, budget and acceptance checks are in the [brief](../WP10-telemetry-analytics.md#slice-proposal--project-analytics-read-model); [ADR 0187](../../adr/0187-wp10-project-analytics-read-model.md).
+
+### Local fixture result
+
+- Exercised: core validation tests, a storage aggregation test, a real-process `analytics-report` CLI test and the `analytics-report` fixture scenario. The CI line for the scenario is configured only; no CI run exists. No live evidence.
+- `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`: exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: exit 101, 1711 passed, 14 failed.
+  - 12 failures in `live_evidence_isolation`, `live_evidence_report` and `single_task_sequence`: `scripts/mvp/live-report.sh` and `scripts/mvp/live-isolation.sh` require telemetry contract 3. With those literals changed to 4 the three targets passed (24 tests); the change was then reverted because the scripts are outside this slice. **Open: the literals must change before this slice can merge.**
+  - 1 failure was a stale version literal in the orchestrator telemetry test, fixed; that target then passed.
+  - 1 failure, `service_product_api::cli_serve_pause_of_a_resumed_continuation_keeps_the_service_running` (`lease_lost` instead of `invalid_transition`), passed when run alone. The full run was not repeated.
+- Choices within the slice: financial breakdown keys are `<currency>:<cost label>`, not the currency alone, so labels never merge; the cache hit rate uses `measured`, else `provider_reported`, evidence.

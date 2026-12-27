@@ -45,8 +45,10 @@ use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_core::telemetry::{
-    MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT,
-    TracePhase, telemetry_retention_cutoff, validate_telemetry_retention_policy,
+    ANALYTICS_CATEGORY_ORDER, AnalyticsCategory, AnalyticsFilter, AnalyticsFilterDimension,
+    AnalyticsMetricId, AnalyticsRequest, AnalyticsWindow, LabelledCount, MAX_TELEMETRY_PRUNE_ROWS,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, TracePhase,
+    telemetry_retention_cutoff, validate_telemetry_retention_policy,
 };
 use impkeeper_knowledge::{
     FixtureSemanticScorer, IndexTelemetryAction, IndexTelemetryDraft, InvalidationReason,
@@ -171,6 +173,7 @@ pub enum Scenario {
     HandoverContinuity,
     ActivityAchievements,
     TraceUsage,
+    AnalyticsReport,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -515,6 +518,7 @@ pub fn run(
         Scenario::HandoverContinuity => handover_continuity(),
         Scenario::ActivityAchievements => activity_achievements(),
         Scenario::TraceUsage => trace_usage(),
+        Scenario::AnalyticsReport => analytics_report(),
     }
 }
 
@@ -19163,6 +19167,165 @@ fn activity_achievements() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("replay_no_gaps".into(), json!(replay_no_gaps));
     out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
+}
+
+fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
+    const CANARY: &str = "fixture-analytics-report-canary-wp10";
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("analytics-report.sqlite");
+    let fixed = FixedClock::new(NOW);
+    let mut orch = new_orchestrator(&db_path, &fixed)?;
+    let clock = TelemetryClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let pricing = PricingSnapshotDraft {
+        version: "pricing-fixture",
+        currency: "EUR",
+        rates: TelemetryPricingRates {
+            input_micros_per_million: 1_000_000,
+            output_micros_per_million: 1_000_000,
+            cache_read_micros_per_million: 1_000_000,
+            cache_write_micros_per_million: 1_000_000,
+        },
+    };
+
+    // Earlier window: one task with a recorded zero; current window: one task
+    // with provider-reported tokens and an unvalued row.
+    let mut canary_refused = false;
+    for (task, at, input) in [("earlier-task", NOW, 0), ("current-task", NOW + 100, 500)] {
+        clock.at(at);
+        orch.database_mut()
+            .create_task(PROJECT, task, &clock, &empty)?;
+        let draft = |note| CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: task,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(input),
+                output_tokens: Some(0),
+                ..TelemetryTokens::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(input),
+            pricing: Some(pricing),
+            note,
+        };
+        canary_refused = orch
+            .record_cost_evidence(draft(Some(CANARY)), &clock, &redactor)
+            .is_err();
+        orch.record_cost_evidence(draft(None), &clock, &empty)?;
+    }
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "current-task",
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens::default(),
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    clock.at(NOW + 110);
+    orch.database_mut()
+        .create_task("other-project", "foreign-task", &clock, &empty)?;
+
+    let request = AnalyticsRequest {
+        project_id: PROJECT.to_string(),
+        captured_at: NOW + 300,
+        window: AnalyticsWindow {
+            start_at: NOW + 100,
+            end_at: NOW + 200,
+        },
+        comparison: Some(AnalyticsWindow {
+            start_at: NOW,
+            end_at: NOW + 100,
+        }),
+        filters: Vec::new(),
+    };
+    let rows = || -> Result<i64, rusqlite::Error> {
+        rusqlite::Connection::open(&db_path)?.query_row(
+            "SELECT (SELECT COUNT(*) FROM events) + (SELECT COUNT(*) FROM audit_log)",
+            [],
+            |row| row.get(0),
+        )
+    };
+    let rows_before = rows()?;
+    let model = orch.project_analytics_read_model(&request)?;
+    let read_only_ok = rows()? == rows_before;
+
+    let categories_ok = model.validate().is_ok()
+        && model
+            .categories
+            .iter()
+            .map(|row| row.category)
+            .eq(ANALYTICS_CATEGORY_ORDER)
+        && model.categories[AnalyticsCategory::Skills as usize]
+            .metrics
+            .is_empty();
+    let input = model.categories[AnalyticsCategory::Financial as usize]
+        .metrics
+        .iter()
+        .find(|metric| metric.id == AnalyticsMetricId::InputTokens)
+        .ok_or("missing input tokens")?;
+    let reported = |value| LabelledCount {
+        label: TelemetryLabel::ProviderReported,
+        value: Some(value),
+    };
+    let labels_ok = input.totals == [reported(500), LabelledCount::unknown()];
+    let comparison_ok = input.comparison == [reported(0)];
+
+    let mut filtered = request.clone();
+    filtered.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::TaskStatus,
+        value: "completed".to_string(),
+    }];
+    let filter_ok = orch
+        .project_analytics_read_model(&filtered)?
+        .categories
+        .iter()
+        .all(|row| row.breakdown.is_empty());
+
+    let mut unsupported = request.clone();
+    unsupported.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::Provider,
+        value: "fixture".to_string(),
+    }];
+    let mut inverted = request.clone();
+    inverted.window.end_at = inverted.window.start_at;
+    let refusals_ok = canary_refused
+        && error_label(orch.project_analytics_read_model(&unsupported))
+            == "telemetry_analytics_filter"
+        && error_label(orch.project_analytics_read_model(&inverted)) == "telemetry_analytics";
+
+    let text = serde_json::to_string(&model)?;
+    let isolation_ok = !text.contains("foreign-task") && text.contains("current-task");
+    let canary_absent = !text.contains(CANARY)
+        && [db_path.clone(), db_path.with_extension("sqlite-wal")]
+            .iter()
+            .all(|path| {
+                std::fs::read(path).map_or(true, |bytes| {
+                    !bytes
+                        .windows(CANARY.len())
+                        .any(|window| window == CANARY.as_bytes())
+                })
+            });
+
+    Ok(json!({
+        "telemetry_contract_version": model.contract_version,
+        "schema_version": impkeeper_core::DB_SCHEMA_VERSION,
+        "categories_ok": categories_ok,
+        "labels_ok": labels_ok,
+        "comparison_ok": comparison_ok,
+        "filter_ok": filter_ok,
+        "refusals_ok": refusals_ok,
+        "isolation_ok": isolation_ok,
+        "read_only_ok": read_only_ok,
+        "canary_absent": canary_absent,
+    }))
 }
 
 fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {

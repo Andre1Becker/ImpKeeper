@@ -1743,7 +1743,7 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 3);
+    assert_eq!(out["telemetry_contract_version"], 4);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     assert_eq!(out["trace_entries"], 30);
     for key in [
@@ -2806,4 +2806,36 @@ fn activity_achievements_fixture_proves_projection_achievements_and_canary_safet
     assert_eq!(out["unseen_after"], 0);
     let replayed = out["replay_events"].as_u64().unwrap();
     assert!(replayed >= out["unlocked_count"].as_u64().unwrap());
+}
+
+#[test]
+fn analytics_report_fixture_proves_labelled_windows_filters_and_isolation() {
+    let output = impkeeper()
+        .args(["orchestrator-fixture", "--scenario", "analytics-report"])
+        .output()
+        .expect("run analytics-report fixture");
+    let canary = b"fixture-analytics-report-canary-wp10";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(out["telemetry_contract_version"], 4);
+    assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
+    for key in [
+        "categories_ok",
+        "labels_ok",
+        "comparison_ok",
+        "filter_ok",
+        "refusals_ok",
+        "isolation_ok",
+        "read_only_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
 }

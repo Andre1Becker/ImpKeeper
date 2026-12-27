@@ -721,7 +721,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     let report = json_stdout(&output);
     assert_eq!(sorted_keys(&report), expected_keys(&USAGE_REPORT_KEYS));
-    assert_eq!(report["contract_version"], 3);
+    assert_eq!(report["contract_version"], 4);
     assert_eq!(report["project_id"], PROJECT);
     assert_eq!(report["task_id"], TASK);
     assert_eq!(
@@ -843,7 +843,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper usage report (telemetry contract 3)"));
+    assert!(text.contains("impkeeper usage report (telemetry contract 4)"));
     assert!(text.contains("elapsed_seconds: calculated=200"));
     assert!(text.contains("requested_effort: unknown"));
     assert!(!text.contains("requested_effort: 0"));
@@ -963,7 +963,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
         "--trace",
         "--json",
     ]));
-    assert_eq!(trace["contract_version"], 3);
+    assert_eq!(trace["contract_version"], 4);
     assert_eq!(trace["limit"], 256);
     assert_eq!(trace["truncated"], false);
     let entries = trace["entries"].as_array().expect("entries");
@@ -1031,7 +1031,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper task trace (telemetry contract 3)"));
+    assert!(text.contains("impkeeper task trace (telemetry contract 4)"));
     assert!(text.contains("entries: 30"));
     assert!(text.contains("truncated: false"));
     assert!(text.contains("phase=waiting"));
@@ -1110,7 +1110,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 3);
+    assert_eq!(report["contract_version"], 4);
 
     let bytes = std::fs::read(&export_path).expect("export file");
     assert!(!bytes.is_empty());
@@ -1128,7 +1128,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
             "usage_report"
         ])
     );
-    assert_eq!(export["contract_version"], 3);
+    assert_eq!(export["contract_version"], 4);
     assert_eq!(export["export_format"], "json");
     assert_eq!(export["project_id"], PROJECT);
     assert_eq!(export["task_id"], TASK);
@@ -1572,7 +1572,7 @@ fn telemetry_prune_is_dry_run_default_bounded_isolated_and_confirmable() {
             "retention_floor_min_seq"
         ])
     );
-    assert_eq!(dry_report["contract_version"], 3);
+    assert_eq!(dry_report["contract_version"], 4);
     assert_eq!(dry_report["max_rows"], 256);
     assert_eq!(dry_report["dry_run"], true);
     assert_eq!(dry_report["eligible_events"], 9);
@@ -2056,7 +2056,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&show),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(show["contract_version"], 3);
+    assert_eq!(show["contract_version"], 4);
     assert_eq!(show["project_id"], PROJECT);
     assert!(show["policy"].is_null());
     let human = run(&[
@@ -2069,7 +2069,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper retention policy (telemetry contract 3)"));
+    assert!(text.contains("impkeeper retention policy (telemetry contract 4)"));
     assert!(text.contains("project: project-a"));
     assert!(text.contains("policy: none"));
     assert!(!text.contains("max_event_age_seconds"));
@@ -2091,7 +2091,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&set),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(set["contract_version"], 3);
+    assert_eq!(set["contract_version"], 4);
     assert_eq!(
         sorted_keys(&set["policy"]),
         expected_keys(&["max_event_age_seconds", "policy_version", "updated_at"])
@@ -2702,7 +2702,7 @@ fn telemetry_prune_policy_mode_resolves_bound_and_audits_confirmed_deletion() {
             "retention_floor_min_seq",
         ])
     );
-    assert_eq!(old_bound["contract_version"], 3);
+    assert_eq!(old_bound["contract_version"], 4);
     assert_eq!(old_bound["dry_run"], true);
     let resolved = old_bound["before_unix_seconds"]
         .as_i64()
@@ -3078,4 +3078,77 @@ fn db_retention_policy_dump(path: &Path) -> Vec<String> {
         .query_map([], |row| row.get::<_, String>(0))
         .expect("policy rows");
     rows.collect::<Result<Vec<_>, _>>().expect("collect policy")
+}
+
+#[test]
+fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db = db_path.to_str().expect("utf8 path");
+    let end = (T + 1000).to_string();
+    let start = T.to_string();
+    let base = [
+        "analytics-report",
+        "--db",
+        db,
+        "--project",
+        PROJECT,
+        "--window-start",
+        &start,
+        "--window-end",
+        &end,
+    ];
+    let bytes_before = std::fs::read(&db_path).expect("read db");
+
+    let json_output = run(&[&base[..], &["--json"]].concat());
+    let model = json_stdout(&json_output);
+    assert_eq!(model["contract_version"], 4);
+    assert_eq!(model["comparison"], Value::Null);
+    assert_eq!(
+        model["categories"].as_array().expect("categories").len(),
+        11
+    );
+    assert_eq!(
+        sorted_keys(&model["categories"][0]),
+        expected_keys(&["category", "metrics", "breakdown", "truncated"])
+    );
+
+    let human = run(&[&base[..], &["--filter", "task_status=completed"]].concat());
+    assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
+    let text = stdout_text(&human);
+    assert!(text.starts_with("impkeeper analytics report (telemetry contract 4)\n"));
+    assert!(text.contains("filters: task_status=completed"));
+    assert!(text.contains("  tasks_completed (count): calculated=1\n"));
+
+    for (extra, label) in [
+        (
+            &["--filter", "provider=x"][..],
+            "telemetry_analytics_filter",
+        ),
+        (&["--filter", "bogus=x"][..], "telemetry_analytics_filter"),
+        (&["--filter", "task_status"][..], "telemetry_analytics"),
+        (
+            &["--comparison-start", "0", "--comparison-end", &end][..],
+            "telemetry_analytics",
+        ),
+    ] {
+        let refused = run(&[&base[..], extra].concat());
+        assert_failure(&refused, label);
+        assert!(refused.stdout.is_empty());
+    }
+    let usage = run(&[&base[..], &["--comparison-start", "0"]].concat());
+    assert_eq!(usage.status.code(), Some(2));
+
+    let missing = dir.path().join("missing.sqlite");
+    let mut args = base;
+    args[2] = missing.to_str().expect("utf8 path");
+    assert_failure(&run(&args), "telemetry_database");
+    assert!(!missing.exists());
+
+    assert_eq!(std::fs::read(&db_path).expect("read db"), bytes_before);
+    for output in [&json_output, &human] {
+        assert!(!stdout_text(output).contains(CANARY));
+        assert!(!stderr_text(output).contains(CANARY));
+    }
+    assert!(!contains_bytes(&db_path, CANARY));
 }

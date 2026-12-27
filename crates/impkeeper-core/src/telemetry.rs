@@ -1,7 +1,7 @@
-//! WP10 telemetry contract 3: derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 4: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
-//! boundary telemetry (Round 10 Q190). Pure value types and fail-closed
+//! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
 //! validation only: no storage, network, clock, randomness or authority.
 
 use std::fmt;
@@ -1192,6 +1192,403 @@ pub fn validate_telemetry_export(export: &TelemetryExport) -> Result<(), &'stati
     validate_export(export)
 }
 
+/// Upper bound for the filter rows of one project analytics read model.
+pub const MAX_ANALYTICS_FILTERS: usize = 8;
+/// Upper bound for the metric rows of one analytics category.
+pub const MAX_ANALYTICS_METRICS_PER_CATEGORY: usize = 8;
+/// Upper bound for the drill-down rows of one analytics category.
+pub const MAX_ANALYTICS_BREAKDOWN_ROWS: usize = 16;
+
+/// The 11 Round 9 Q156 analytics categories in fixed order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyticsCategory {
+    Overview,
+    Tasks,
+    Models,
+    Providers,
+    Agents,
+    Context,
+    Skills,
+    Tools,
+    Financial,
+    Optimization,
+    SystemResources,
+}
+
+pub const ANALYTICS_CATEGORY_ORDER: [AnalyticsCategory; 11] = [
+    AnalyticsCategory::Overview,
+    AnalyticsCategory::Tasks,
+    AnalyticsCategory::Models,
+    AnalyticsCategory::Providers,
+    AnalyticsCategory::Agents,
+    AnalyticsCategory::Context,
+    AnalyticsCategory::Skills,
+    AnalyticsCategory::Tools,
+    AnalyticsCategory::Financial,
+    AnalyticsCategory::Optimization,
+    AnalyticsCategory::SystemResources,
+];
+
+impl AnalyticsCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::Tasks => "tasks",
+            Self::Models => "models",
+            Self::Providers => "providers",
+            Self::Agents => "agents",
+            Self::Context => "context",
+            Self::Skills => "skills",
+            Self::Tools => "tools",
+            Self::Financial => "financial",
+            Self::Optimization => "optimization",
+            Self::SystemResources => "system_resources",
+        }
+    }
+}
+
+/// Fixed metric vocabulary, shared with the WP12 analytics view contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyticsMetricId {
+    Records,
+    TasksCompleted,
+    TasksFailed,
+    Attempts,
+    Retries,
+    ElapsedSeconds,
+    WaitingSeconds,
+    InputTokens,
+    OutputTokens,
+    CacheReadTokens,
+    ToolCalls,
+    Errors,
+    CostMicros,
+    CacheHitRatePercent,
+    ContextRotations,
+    WorkerRuns,
+    OptimizationProposals,
+    ResourceSeconds,
+}
+
+pub const ANALYTICS_METRIC_ORDER: [AnalyticsMetricId; 18] = [
+    AnalyticsMetricId::Records,
+    AnalyticsMetricId::TasksCompleted,
+    AnalyticsMetricId::TasksFailed,
+    AnalyticsMetricId::Attempts,
+    AnalyticsMetricId::Retries,
+    AnalyticsMetricId::ElapsedSeconds,
+    AnalyticsMetricId::WaitingSeconds,
+    AnalyticsMetricId::InputTokens,
+    AnalyticsMetricId::OutputTokens,
+    AnalyticsMetricId::CacheReadTokens,
+    AnalyticsMetricId::ToolCalls,
+    AnalyticsMetricId::Errors,
+    AnalyticsMetricId::CostMicros,
+    AnalyticsMetricId::CacheHitRatePercent,
+    AnalyticsMetricId::ContextRotations,
+    AnalyticsMetricId::WorkerRuns,
+    AnalyticsMetricId::OptimizationProposals,
+    AnalyticsMetricId::ResourceSeconds,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyticsUnit {
+    Count,
+    Tokens,
+    Micros,
+    Seconds,
+    Percent,
+}
+
+impl AnalyticsUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Tokens => "tokens",
+            Self::Micros => "micros",
+            Self::Seconds => "seconds",
+            Self::Percent => "percent",
+        }
+    }
+}
+
+impl AnalyticsMetricId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Records => "records",
+            Self::TasksCompleted => "tasks_completed",
+            Self::TasksFailed => "tasks_failed",
+            Self::Attempts => "attempts",
+            Self::Retries => "retries",
+            Self::ElapsedSeconds => "elapsed_seconds",
+            Self::WaitingSeconds => "waiting_seconds",
+            Self::InputTokens => "input_tokens",
+            Self::OutputTokens => "output_tokens",
+            Self::CacheReadTokens => "cache_read_tokens",
+            Self::ToolCalls => "tool_calls",
+            Self::Errors => "errors",
+            Self::CostMicros => "cost_micros",
+            Self::CacheHitRatePercent => "cache_hit_rate_percent",
+            Self::ContextRotations => "context_rotations",
+            Self::WorkerRuns => "worker_runs",
+            Self::OptimizationProposals => "optimization_proposals",
+            Self::ResourceSeconds => "resource_seconds",
+        }
+    }
+
+    /// The fixed documented unit of the metric.
+    pub fn unit(self) -> AnalyticsUnit {
+        match self {
+            Self::InputTokens | Self::OutputTokens | Self::CacheReadTokens => AnalyticsUnit::Tokens,
+            Self::CostMicros => AnalyticsUnit::Micros,
+            Self::ElapsedSeconds | Self::WaitingSeconds | Self::ResourceSeconds => {
+                AnalyticsUnit::Seconds
+            }
+            Self::CacheHitRatePercent => AnalyticsUnit::Percent,
+            _ => AnalyticsUnit::Count,
+        }
+    }
+}
+
+/// Fixed filter dimension vocabulary in order. Contract 4 supports only
+/// `task_status`; every other dimension is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyticsFilterDimension {
+    Provider,
+    Model,
+    Agent,
+    Tool,
+    Extension,
+    TaskStatus,
+}
+
+impl AnalyticsFilterDimension {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Model => "model",
+            Self::Agent => "agent",
+            Self::Tool => "tool",
+            Self::Extension => "extension",
+            Self::TaskStatus => "task_status",
+        }
+    }
+}
+
+impl FromStr for AnalyticsFilterDimension {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [
+            Self::Provider,
+            Self::Model,
+            Self::Agent,
+            Self::Tool,
+            Self::Extension,
+            Self::TaskStatus,
+        ]
+        .into_iter()
+        .find(|dimension| dimension.as_str() == value)
+        .ok_or("telemetry_analytics_filter")
+    }
+}
+
+/// Half-open window `[start_at, end_at)` in unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsWindow {
+    pub start_at: i64,
+    pub end_at: i64,
+}
+
+impl AnalyticsWindow {
+    pub fn contains(&self, at: i64) -> bool {
+        at >= self.start_at && at < self.end_at
+    }
+
+    fn is_valid(&self) -> bool {
+        self.start_at >= 0 && self.start_at < self.end_at
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsFilter {
+    pub dimension: AnalyticsFilterDimension,
+    pub value: String,
+}
+
+/// Validated input of one project analytics read model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyticsRequest {
+    pub project_id: String,
+    pub captured_at: i64,
+    pub window: AnalyticsWindow,
+    pub comparison: Option<AnalyticsWindow>,
+    pub filters: Vec<AnalyticsFilter>,
+}
+
+impl AnalyticsRequest {
+    /// Fail-closed input validation: `telemetry_analytics` for a malformed
+    /// request, then `telemetry_analytics_filter` for an unsupported filter.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        validate_analytics_scope(
+            &self.project_id,
+            self.captured_at,
+            self.window,
+            self.comparison,
+            &self.filters,
+        )
+    }
+}
+
+fn validate_analytics_scope(
+    project_id: &str,
+    captured_at: i64,
+    window: AnalyticsWindow,
+    comparison: Option<AnalyticsWindow>,
+    filters: &[AnalyticsFilter],
+) -> Result<(), &'static str> {
+    const INVALID: &str = "telemetry_analytics";
+    if !valid_telemetry_token(project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+        || project_id == "global"
+        || captured_at < 0
+        || !window.is_valid()
+        || window.end_at > captured_at
+        || comparison.is_some_and(|earlier| !earlier.is_valid() || earlier.end_at > window.start_at)
+        || filters.len() > MAX_ANALYTICS_FILTERS
+    {
+        return Err(INVALID);
+    }
+    let valid_value = |value: &str| {
+        !value.is_empty()
+            && value.len() <= MAX_TELEMETRY_CORRELATION_CHARS
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'@' | b'-')
+            })
+    };
+    if !filters.iter().all(|filter| valid_value(&filter.value))
+        || !filters
+            .windows(2)
+            .all(|pair| (pair[0].dimension, &pair[0].value) < (pair[1].dimension, &pair[1].value))
+    {
+        return Err(INVALID);
+    }
+    if filters.iter().any(|filter| {
+        filter.dimension != AnalyticsFilterDimension::TaskStatus
+            || TaskStatus::from_str(&filter.value).is_err()
+    }) {
+        return Err("telemetry_analytics_filter");
+    }
+    Ok(())
+}
+
+/// One metric with per-label totals; labels never merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsMetric {
+    pub id: AnalyticsMetricId,
+    pub unit: AnalyticsUnit,
+    pub totals: Vec<LabelledCount>,
+    pub comparison: Vec<LabelledCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsBreakdownRow {
+    pub key: String,
+    pub label: TelemetryLabel,
+    pub value: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsCategoryRow {
+    pub category: AnalyticsCategory,
+    pub metrics: Vec<AnalyticsMetric>,
+    pub breakdown: Vec<AnalyticsBreakdownRow>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalyticsReadModel {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub captured_at: i64,
+    pub window: AnalyticsWindow,
+    pub comparison: Option<AnalyticsWindow>,
+    pub filters: Vec<AnalyticsFilter>,
+    pub categories: Vec<AnalyticsCategoryRow>,
+}
+
+impl AnalyticsReadModel {
+    /// Fail-closed record validation; returns `telemetry_analytics` or
+    /// `telemetry_analytics_filter`.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        const INVALID: &str = "telemetry_analytics";
+        validate_analytics_scope(
+            &self.project_id,
+            self.captured_at,
+            self.window,
+            self.comparison,
+            &self.filters,
+        )?;
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !self
+                .categories
+                .iter()
+                .map(|row| row.category)
+                .eq(ANALYTICS_CATEGORY_ORDER)
+        {
+            return Err(INVALID);
+        }
+        let valid_totals = |totals: &[LabelledCount]| {
+            totals.iter().all(|total| total.validate().is_ok())
+                && totals
+                    .windows(2)
+                    .all(|pair| label_rank(pair[0].label) < label_rank(pair[1].label))
+        };
+        for row in &self.categories {
+            if row.metrics.len() > MAX_ANALYTICS_METRICS_PER_CATEGORY
+                || !row
+                    .metrics
+                    .windows(2)
+                    .all(|pair| (pair[0].id as usize) < (pair[1].id as usize))
+                || !row.metrics.iter().all(|metric| {
+                    metric.unit == metric.id.unit()
+                        && valid_totals(&metric.totals)
+                        && valid_totals(&metric.comparison)
+                        && (self.comparison.is_some() || metric.comparison.is_empty())
+                        && !(metric.totals.is_empty() && metric.comparison.is_empty())
+                })
+                || row.breakdown.len() > MAX_ANALYTICS_BREAKDOWN_ROWS
+                || row.truncated != (row.breakdown.len() == MAX_ANALYTICS_BREAKDOWN_ROWS)
+                || !row
+                    .breakdown
+                    .windows(2)
+                    .all(|pair| pair[0].key < pair[1].key)
+                || !row.breakdown.iter().all(|entry| {
+                    valid_telemetry_token(&entry.key, MAX_TELEMETRY_CORRELATION_CHARS)
+                        && LabelledCount {
+                            label: entry.label,
+                            value: entry.value,
+                        }
+                        .validate()
+                        .is_ok()
+                })
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2175,5 +2572,136 @@ mod tests {
             "policy_version": 2,
         });
         assert!(serde_json::from_value::<TelemetryRetentionPolicy>(missing).is_err());
+    }
+
+    fn analytics_model() -> AnalyticsReadModel {
+        AnalyticsReadModel {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".into(),
+            captured_at: 30,
+            window: AnalyticsWindow {
+                start_at: 10,
+                end_at: 20,
+            },
+            comparison: None,
+            filters: Vec::new(),
+            categories: ANALYTICS_CATEGORY_ORDER
+                .iter()
+                .map(|category| AnalyticsCategoryRow {
+                    category: *category,
+                    metrics: Vec::new(),
+                    breakdown: Vec::new(),
+                    truncated: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn status_filter(value: &str) -> AnalyticsFilter {
+        AnalyticsFilter {
+            dimension: AnalyticsFilterDimension::TaskStatus,
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn analytics_scope_rules_are_fail_closed() {
+        assert_eq!(analytics_model().validate(), Ok(()));
+        let refused = |change: &dyn Fn(&mut AnalyticsReadModel)| {
+            let mut model = analytics_model();
+            change(&mut model);
+            model.validate().expect_err("refusal")
+        };
+        for label in [
+            refused(&|m| m.project_id = "global".into()),
+            refused(&|m| m.window.start_at = 20),
+            refused(&|m| m.window.start_at = -1),
+            refused(&|m| m.captured_at = 19),
+            refused(&|m| {
+                m.comparison = Some(AnalyticsWindow {
+                    start_at: 0,
+                    end_at: 11,
+                })
+            }),
+            refused(&|m| m.filters = vec![status_filter("running"), status_filter("failed")]),
+            refused(&|m| m.filters = vec![status_filter("failed"), status_filter("failed")]),
+            refused(&|m| m.filters = vec![status_filter("bad value")]),
+            refused(&|m| m.filters = (0..9).map(|i| status_filter(&format!("v{i}"))).collect()),
+            refused(&|m| m.contract_version = 3),
+            refused(&|m| m.categories.swap(0, 1)),
+            refused(&|m| {
+                m.categories.pop();
+            }),
+        ] {
+            assert_eq!(label, "telemetry_analytics");
+        }
+        for filter in [
+            status_filter("nonsense"),
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Provider,
+                value: "openai".into(),
+            },
+        ] {
+            assert_eq!(
+                refused(&|m| m.filters = vec![filter.clone()]),
+                "telemetry_analytics_filter"
+            );
+        }
+    }
+
+    #[test]
+    fn analytics_metric_label_and_breakdown_rules_are_fail_closed() {
+        for (index, metric) in ANALYTICS_METRIC_ORDER.iter().enumerate() {
+            assert_eq!(*metric as usize, index);
+            assert_eq!(
+                serde_json::to_value(metric).expect("metric"),
+                serde_json::json!(metric.as_str())
+            );
+        }
+        let metric = AnalyticsMetric {
+            id: AnalyticsMetricId::InputTokens,
+            unit: AnalyticsUnit::Tokens,
+            totals: vec![LabelledCount::calculated(0), LabelledCount::unknown()],
+            comparison: Vec::new(),
+        };
+        let with = |metric: AnalyticsMetric| {
+            let mut model = analytics_model();
+            model.categories[0].metrics = vec![metric];
+            model.validate()
+        };
+        assert_eq!(with(metric.clone()), Ok(()));
+        let mut bad = vec![metric.clone(); 5];
+        bad[0].unit = AnalyticsUnit::Count;
+        bad[1].totals.reverse();
+        bad[2].totals = vec![LabelledCount {
+            label: TelemetryLabel::Unknown,
+            value: Some(0),
+        }];
+        bad[3].comparison = vec![LabelledCount::calculated(1)];
+        bad[4].totals = Vec::new();
+        for metric in bad {
+            assert_eq!(with(metric), Err("telemetry_analytics"));
+        }
+
+        let rows = |count: usize, truncated: bool| {
+            let mut model = analytics_model();
+            model.categories[1].breakdown = (0..count)
+                .map(|index| AnalyticsBreakdownRow {
+                    key: format!("k{index:02}"),
+                    label: TelemetryLabel::Calculated,
+                    value: Some(1),
+                })
+                .collect();
+            model.categories[1].truncated = truncated;
+            model.validate()
+        };
+        assert_eq!(rows(16, true), Ok(()));
+        assert_eq!(rows(15, false), Ok(()));
+        assert_eq!(rows(16, false), Err("telemetry_analytics"));
+        assert_eq!(rows(17, true), Err("telemetry_analytics"));
+
+        let mut value = serde_json::to_value(analytics_model()).expect("json");
+        value["prompt"] = serde_json::json!("content");
+        assert!(serde_json::from_value::<AnalyticsReadModel>(value).is_err());
     }
 }

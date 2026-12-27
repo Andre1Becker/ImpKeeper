@@ -1,5 +1,5 @@
 //! WP10 fixture-backed telemetry CLI read and redacted export command
-//! (`impkeeper usage-report`, telemetry contract 3). Every mode opens an
+//! (`impkeeper usage-report`, telemetry contract 4). Every mode opens an
 //! existing SQLite database read-only, never creates or migrates one, writes
 //! nothing to the database and makes no network or provider call. The only
 //! write is the explicit `--export` file after all validation and redaction
@@ -31,7 +31,7 @@ pub struct UsageReportArgs {
     /// Project that owns the task.
     #[arg(long)]
     pub project: String,
-    /// Task id to report on (required by telemetry contract 3).
+    /// Task id to report on (required by the telemetry contract).
     #[arg(long)]
     pub task: Option<String>,
     /// Print the compact versioned JSON record instead of human text.
@@ -51,12 +51,12 @@ pub struct UsageReportArgs {
     pub canary: Vec<String>,
 }
 
-fn fail(label: &str) -> ExitCode {
+pub(crate) fn fail(label: &str) -> ExitCode {
     eprintln!("error: {label}");
     ExitCode::from(EXIT_FAILURE)
 }
 
-fn storage_label(error: &StorageError) -> &'static str {
+pub(crate) fn storage_label(error: &StorageError) -> &'static str {
     match error {
         StorageError::Quota(label) => label,
         StorageError::TaskNotFound { .. } => "task_not_found",
@@ -75,7 +75,7 @@ fn storage_label(error: &StorageError) -> &'static str {
     }
 }
 
-fn open_existing_read_only(path: &PathBuf) -> Result<Database, &'static str> {
+pub(crate) fn open_existing_read_only(path: &PathBuf) -> Result<Database, &'static str> {
     if !path.is_file() {
         return Err("telemetry_database");
     }

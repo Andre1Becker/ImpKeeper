@@ -5,15 +5,21 @@
 //! model, worker, network or live call; the explicit policy writes and the
 //! bounded confirmed prune are the only write paths.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
+use impkeeper_context::pressure::RotationReason;
 use impkeeper_core::DB_SCHEMA_VERSION;
 use impkeeper_core::TELEMETRY_CONTRACT_VERSION;
 use impkeeper_core::event::EventType;
 use impkeeper_core::quota::{MAX_QUOTA_TOKEN_CHARS, TelemetryLabel, TelemetryTokens};
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{TaskStatus, WaitReason};
+use impkeeper_core::telemetry::{
+    ANALYTICS_CATEGORY_ORDER, AnalyticsBreakdownRow, AnalyticsCategory, AnalyticsCategoryRow,
+    AnalyticsMetric, AnalyticsMetricId, AnalyticsReadModel, AnalyticsRequest, AnalyticsWindow,
+    MAX_ANALYTICS_BREAKDOWN_ROWS,
+};
 use impkeeper_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
     LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
@@ -1573,6 +1579,377 @@ fn build_report(
     Ok(report)
 }
 
+/// Label-separated sums of one evidence metric. A record without a value only
+/// marks the metric as holding unvalued rows.
+#[derive(Default, Clone, Copy)]
+struct LabelSums {
+    values: [Option<u64>; 5],
+    unvalued: bool,
+}
+
+impl LabelSums {
+    fn add(&mut self, label: TelemetryLabel, value: Option<u64>) -> Result<(), StorageError> {
+        match value {
+            Some(value) if label != TelemetryLabel::Unknown => {
+                add_option(&mut self.values[label_index(label)], Some(value))
+            }
+            _ => {
+                self.unvalued = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn totals(&self, include_values: bool) -> Vec<LabelledCount> {
+        let mut totals: Vec<LabelledCount> = TELEMETRY_LABEL_ORDER
+            .iter()
+            .zip(self.values)
+            .filter(|_| include_values)
+            .filter_map(|(label, value)| {
+                value.map(|value| LabelledCount {
+                    label: *label,
+                    value: Some(value),
+                })
+            })
+            .collect();
+        if self.unvalued {
+            totals.push(LabelledCount::unknown());
+        }
+        totals
+    }
+}
+
+#[derive(Default)]
+struct WindowTotals {
+    records: u64,
+    tasks_completed: u64,
+    tasks_failed: u64,
+    attempts: u64,
+    retries: u64,
+    tool_calls: u64,
+    errors: u64,
+    context_rotations: u64,
+    input_tokens: LabelSums,
+    output_tokens: LabelSums,
+    cache_read_tokens: LabelSums,
+    cost_micros: LabelSums,
+    /// `(cache_read, input)` over records carrying both values, per label.
+    cache_pairs: [Option<(u64, u64)>; 5],
+    cost_records: u64,
+    task_events: BTreeMap<String, u64>,
+    rotation_reasons: BTreeMap<String, u64>,
+    currency_costs: BTreeMap<(String, usize), u64>,
+}
+
+impl WindowTotals {
+    fn cache_hit_rate(&self) -> Result<Vec<LabelledCount>, StorageError> {
+        // Estimated evidence never feeds a rate.
+        for label in [TelemetryLabel::Measured, TelemetryLabel::ProviderReported] {
+            if let Some((cache_read, input)) = self.cache_pairs[label_index(label)]
+                && input > 0
+            {
+                let rate = u128::from(cache_read) * 100 / u128::from(input);
+                let rate = u64::try_from(rate).or_else(|_| overflow())?;
+                return Ok(vec![LabelledCount::calculated(rate)]);
+            }
+        }
+        Ok(if self.cost_records == 0 {
+            Vec::new()
+        } else {
+            vec![LabelledCount::unknown()]
+        })
+    }
+
+    fn totals(
+        &self,
+        metric: AnalyticsMetricId,
+        single_currency: bool,
+    ) -> Result<Vec<LabelledCount>, StorageError> {
+        use AnalyticsMetricId as Id;
+        let count = |value: u64| Ok(vec![LabelledCount::calculated(value)]);
+        match metric {
+            Id::Records => count(self.records),
+            Id::TasksCompleted => count(self.tasks_completed),
+            Id::TasksFailed => count(self.tasks_failed),
+            Id::Attempts => count(self.attempts),
+            Id::Retries => count(self.retries),
+            Id::ToolCalls => count(self.tool_calls),
+            Id::Errors => count(self.errors),
+            Id::ContextRotations => count(self.context_rotations),
+            Id::InputTokens => Ok(self.input_tokens.totals(true)),
+            Id::OutputTokens => Ok(self.output_tokens.totals(true)),
+            Id::CacheReadTokens => Ok(self.cache_read_tokens.totals(true)),
+            Id::CostMicros => Ok(self.cost_micros.totals(single_currency)),
+            Id::CacheHitRatePercent => self.cache_hit_rate(),
+            // Carried forward: no retained row supports these yet.
+            Id::ElapsedSeconds
+            | Id::WaitingSeconds
+            | Id::WorkerRuns
+            | Id::OptimizationProposals
+            | Id::ResourceSeconds => Ok(Vec::new()),
+        }
+    }
+}
+
+/// Validated rows of one task, ready for window aggregation.
+struct AnalyticsTask {
+    task_id: String,
+    events: Vec<RawEvent>,
+    attempts: Vec<RawAttempt>,
+    step_outcomes: Vec<RawStepOutcome>,
+    /// `(created_at, status)` in sequence order.
+    statuses: Vec<(i64, TaskStatus)>,
+    costs: Vec<(i64, CostEvidencePayload)>,
+    rotations: Vec<(i64, RotationReason)>,
+}
+
+fn load_analytics_task(
+    conn: &Connection,
+    project_id: &str,
+    task_id: String,
+) -> Result<AnalyticsTask, StorageError> {
+    if !valid_telemetry_token(&task_id, MAX_TELEMETRY_CORRELATION_CHARS) {
+        return payload_error();
+    }
+    let events = load_events(conn, project_id, &task_id)?;
+    let attempts = load_attempts(conn, project_id, &task_id)?;
+    let step_outcomes = load_step_outcomes(conn, project_id, &task_id)?;
+    let mut statuses = Vec::new();
+    let mut costs = Vec::new();
+    let mut rotations = Vec::new();
+    for event in &events {
+        match event.event_type {
+            EventType::TaskCreated => statuses.push((event.created_at, TaskStatus::Queued)),
+            EventType::TaskStatusChanged => {
+                let (status, _) = parse_status_payload(&event.payload_json)?;
+                statuses.push((event.created_at, status));
+            }
+            EventType::CostEvidenceRecorded => {
+                costs.push((event.created_at, parse_payload(&event.payload_json)?));
+            }
+            EventType::ContextRotated => {
+                let reason = serde_json::from_str::<Value>(&event.payload_json)
+                    .ok()
+                    .and_then(|value| RotationReason::parse(value.get("reason")?.as_str()?))
+                    .ok_or(StorageError::Quota("telemetry_payload"))?;
+                rotations.push((event.created_at, reason));
+            }
+            _ => {}
+        }
+    }
+    Ok(AnalyticsTask {
+        task_id,
+        events,
+        attempts,
+        step_outcomes,
+        statuses,
+        costs,
+        rotations,
+    })
+}
+
+fn accumulate_window(
+    tasks: &[AnalyticsTask],
+    window: AnalyticsWindow,
+) -> Result<WindowTotals, StorageError> {
+    let mut totals = WindowTotals::default();
+    for task in tasks {
+        for event in &task.events {
+            if window.contains(event.created_at) {
+                checked_add(&mut totals.records, 1)?;
+                checked_add(
+                    totals.task_events.entry(task.task_id.clone()).or_default(),
+                    1,
+                )?;
+            }
+        }
+        for (at, status) in &task.statuses {
+            match status {
+                TaskStatus::Completed if window.contains(*at) => {
+                    checked_add(&mut totals.tasks_completed, 1)?;
+                }
+                TaskStatus::Failed if window.contains(*at) => {
+                    checked_add(&mut totals.tasks_failed, 1)?;
+                }
+                _ => {}
+            }
+        }
+        for attempt in &task.attempts {
+            if window.contains(attempt.created_at) {
+                checked_add(&mut totals.attempts, 1)?;
+                if attempt.mode == "retry" {
+                    checked_add(&mut totals.retries, 1)?;
+                }
+            }
+        }
+        for outcome in &task.step_outcomes {
+            if window.contains(outcome.recorded_at) {
+                match outcome.kind.as_str() {
+                    "tool_call" => checked_add(&mut totals.tool_calls, 1)?,
+                    "failure" => checked_add(&mut totals.errors, 1)?,
+                    _ => {}
+                }
+            }
+        }
+        for (at, reason) in &task.rotations {
+            if window.contains(*at) {
+                checked_add(&mut totals.context_rotations, 1)?;
+                checked_add(
+                    totals
+                        .rotation_reasons
+                        .entry(reason.as_str().to_string())
+                        .or_default(),
+                    1,
+                )?;
+            }
+        }
+        for (at, cost) in &task.costs {
+            if !window.contains(*at) {
+                continue;
+            }
+            checked_add(&mut totals.cost_records, 1)?;
+            totals
+                .input_tokens
+                .add(cost.token_label, cost.input_tokens)?;
+            totals
+                .output_tokens
+                .add(cost.token_label, cost.output_tokens)?;
+            totals
+                .cache_read_tokens
+                .add(cost.token_label, cost.cache_read_tokens)?;
+            totals.cost_micros.add(cost.cost_label, cost.cost_micros)?;
+            if let (Some(cache_read), Some(input)) = (cost.cache_read_tokens, cost.input_tokens) {
+                let pair = totals.cache_pairs[label_index(cost.token_label)].get_or_insert((0, 0));
+                checked_add(&mut pair.0, cache_read)?;
+                checked_add(&mut pair.1, input)?;
+            }
+            if let (Some(currency), Some(micros)) = (&cost.pricing_currency, cost.cost_micros) {
+                checked_add(
+                    totals
+                        .currency_costs
+                        .entry((currency.clone(), label_index(cost.cost_label)))
+                        .or_default(),
+                    micros,
+                )?;
+            }
+        }
+    }
+    Ok(totals)
+}
+
+fn breakdown_rows(rows: BTreeMap<String, (TelemetryLabel, u64)>) -> Vec<AnalyticsBreakdownRow> {
+    rows.into_iter()
+        .take(MAX_ANALYTICS_BREAKDOWN_ROWS)
+        .map(|(key, (label, value))| AnalyticsBreakdownRow {
+            key,
+            label,
+            value: Some(value),
+        })
+        .collect()
+}
+
+fn calculated_rows(rows: &BTreeMap<String, u64>) -> Vec<AnalyticsBreakdownRow> {
+    breakdown_rows(
+        rows.iter()
+            .map(|(key, value)| (key.clone(), (TelemetryLabel::Calculated, *value)))
+            .collect(),
+    )
+}
+
+/// Fixed metric placement per category, each list in metric order.
+fn category_metrics(category: AnalyticsCategory) -> &'static [AnalyticsMetricId] {
+    use AnalyticsMetricId as Id;
+    match category {
+        AnalyticsCategory::Overview => &[Id::Records, Id::TasksCompleted, Id::TasksFailed],
+        AnalyticsCategory::Tasks => &[
+            Id::TasksCompleted,
+            Id::TasksFailed,
+            Id::Attempts,
+            Id::Retries,
+        ],
+        AnalyticsCategory::Context => &[Id::CacheHitRatePercent, Id::ContextRotations],
+        AnalyticsCategory::Tools => &[Id::ToolCalls, Id::Errors],
+        AnalyticsCategory::Financial => &[
+            Id::InputTokens,
+            Id::OutputTokens,
+            Id::CacheReadTokens,
+            Id::CostMicros,
+        ],
+        _ => &[],
+    }
+}
+
+fn build_analytics(
+    request: &AnalyticsRequest,
+    tasks: &[AnalyticsTask],
+) -> Result<AnalyticsReadModel, StorageError> {
+    let current = accumulate_window(tasks, request.window)?;
+    let earlier = request
+        .comparison
+        .map(|window| accumulate_window(tasks, window))
+        .transpose()?;
+    // Currencies of both windows: a comparison never crosses currencies.
+    let currencies: BTreeSet<&str> = std::iter::once(&current)
+        .chain(earlier.as_ref())
+        .flat_map(|totals| totals.currency_costs.keys())
+        .map(|(currency, _)| currency.as_str())
+        .collect();
+    let single_currency = currencies.len() <= 1;
+    let mut categories = Vec::with_capacity(ANALYTICS_CATEGORY_ORDER.len());
+    for category in ANALYTICS_CATEGORY_ORDER {
+        let mut metrics = Vec::new();
+        for id in category_metrics(category) {
+            let totals = current.totals(*id, single_currency)?;
+            let comparison = match &earlier {
+                Some(earlier) => earlier.totals(*id, single_currency)?,
+                None => Vec::new(),
+            };
+            if !totals.is_empty() || !comparison.is_empty() {
+                metrics.push(AnalyticsMetric {
+                    id: *id,
+                    unit: id.unit(),
+                    totals,
+                    comparison,
+                });
+            }
+        }
+        let breakdown = match category {
+            AnalyticsCategory::Tasks => calculated_rows(&current.task_events),
+            AnalyticsCategory::Context => calculated_rows(&current.rotation_reasons),
+            AnalyticsCategory::Financial => breakdown_rows(
+                current
+                    .currency_costs
+                    .iter()
+                    .map(|((currency, rank), micros)| {
+                        let label = TELEMETRY_LABEL_ORDER[*rank];
+                        (format!("{currency}:{}", label.as_str()), (label, *micros))
+                    })
+                    .collect(),
+            ),
+            _ => Vec::new(),
+        };
+        categories.push(AnalyticsCategoryRow {
+            category,
+            metrics,
+            truncated: breakdown.len() == MAX_ANALYTICS_BREAKDOWN_ROWS,
+            breakdown,
+        });
+    }
+    let model = AnalyticsReadModel {
+        contract_version: TELEMETRY_CONTRACT_VERSION,
+        project_id: request.project_id.clone(),
+        captured_at: request.captured_at,
+        window: request.window,
+        comparison: request.comparison,
+        filters: request.filters.clone(),
+        categories,
+    };
+    model
+        .validate()
+        .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+    Ok(model)
+}
+
 impl Database {
     /// Shared fail-closed telemetry schema guard for the CLI precheck and the
     /// telemetry read/prune paths: a missing `schema_migrations` table, a
@@ -1642,6 +2019,43 @@ impl Database {
         let data = load_raw_data(&self.conn, project_id, task_id)?;
         let timeline = build_transitions(&data)?;
         build_report(project_id, task_id, &data, &timeline)
+    }
+
+    /// Project analytics read model over the retained rows of one project's
+    /// tasks (telemetry contract 4). Reads one consistent snapshot; writes
+    /// nothing and invokes no provider.
+    pub fn project_analytics_read_model(
+        &self,
+        request: &AnalyticsRequest,
+    ) -> Result<AnalyticsReadModel, StorageError> {
+        request.validate().map_err(StorageError::Quota)?;
+        require_telemetry_schema(&self.conn)?;
+        // Dropped without commit: nothing is written.
+        let tx = self.conn.unchecked_transaction()?;
+        let task_ids = tx
+            .prepare("SELECT task_id FROM tasks WHERE project_id = ?1 ORDER BY task_id ASC")?
+            .query_map(params![request.project_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tasks = Vec::new();
+        for task_id in task_ids {
+            let task = load_analytics_task(&tx, &request.project_id, task_id)?;
+            // Latest status by sequence order at or before the window end.
+            let status = task
+                .statuses
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= request.window.end_at)
+                .map(|(_, status)| status.as_str());
+            if request.filters.is_empty()
+                || request
+                    .filters
+                    .iter()
+                    .any(|filter| status == Some(filter.value.as_str()))
+            {
+                tasks.push(task);
+            }
+        }
+        build_analytics(request, &tasks)
     }
 
     /// Single-line JSON export of the bounded task trace and its labelled usage

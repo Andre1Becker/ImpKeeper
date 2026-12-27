@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use impkeeper_context::pressure::{RotationReason, RotationResource};
 use impkeeper_context::{CacheMeasurementInput, ProviderCacheReport};
 use impkeeper_core::TELEMETRY_CONTRACT_VERSION;
 use impkeeper_core::clock::Clock;
@@ -13,16 +14,17 @@ use impkeeper_core::quota::{
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::{ResumePolicy, WaitReason};
 use impkeeper_core::telemetry::{
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS,
-    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS, MAX_TELEMETRY_TRACE_LIMIT,
-    TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase, TraceSource,
-    validate_telemetry_retention_policy,
+    AnalyticsCategory, AnalyticsFilter, AnalyticsFilterDimension, AnalyticsMetricId,
+    AnalyticsReadModel, AnalyticsRequest, AnalyticsWindow, MAX_TELEMETRY_DELEGATION_SLOT_CHARS,
+    MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS,
+    MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase,
+    TraceSource, validate_telemetry_retention_policy,
 };
 use impkeeper_storage::{
     CacheObservationDraft, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, Database,
     DelegationFence, DelegationState, FailoverDecisionDraft, FinishOutcome, HandoverDraft,
-    LeaseProof, PricingSnapshotDraft, ReplayOutcome, StepKind, StepOutcomeInput, StorageError,
-    WaitRequest,
+    LeaseProof, PricingSnapshotDraft, ReplayOutcome, RotationDraft, StepKind, StepOutcomeInput,
+    StorageError, WaitRequest,
 };
 use serde_json::{Value, json};
 
@@ -484,7 +486,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 3);
+    assert_eq!(trace.contract_version, 4);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1077,7 +1079,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 3);
+    assert_eq!(report.contract_version, 4);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1354,7 +1356,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 3);
+    assert_eq!(export.contract_version, 4);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2658,4 +2660,326 @@ fn schema_34_upgrade_adds_empty_policy_table_and_preserves_rows() {
         .set_telemetry_retention_policy(PROJECT, 3600, T + 1)
         .expect("set after upgrade");
     assert_eq!(policy.policy_version, 1);
+}
+
+fn analytics_request(
+    start_at: i64,
+    end_at: i64,
+    comparison: Option<(i64, i64)>,
+    statuses: &[&str],
+) -> AnalyticsRequest {
+    AnalyticsRequest {
+        project_id: PROJECT.to_string(),
+        captured_at: T + 10_000,
+        window: AnalyticsWindow { start_at, end_at },
+        comparison: comparison.map(|(start_at, end_at)| AnalyticsWindow { start_at, end_at }),
+        filters: statuses
+            .iter()
+            .map(|status| AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::TaskStatus,
+                value: (*status).to_string(),
+            })
+            .collect(),
+    }
+}
+
+type Totals = Vec<(TelemetryLabel, Option<u64>)>;
+
+fn metric_of(
+    model: &AnalyticsReadModel,
+    category: AnalyticsCategory,
+    id: AnalyticsMetricId,
+) -> Option<(Totals, Totals)> {
+    let pairs = |totals: &[impkeeper_core::telemetry::LabelledCount]| {
+        totals.iter().map(|t| (t.label, t.value)).collect()
+    };
+    model.categories[category as usize]
+        .metrics
+        .iter()
+        .find(|metric| metric.id == id)
+        .map(|metric| (pairs(&metric.totals), pairs(&metric.comparison)))
+}
+
+fn breakdown_of(
+    model: &AnalyticsReadModel,
+    category: AnalyticsCategory,
+) -> Vec<(&str, Option<u64>)> {
+    model.categories[category as usize]
+        .breakdown
+        .iter()
+        .map(|row| (row.key.as_str(), row.value))
+        .collect()
+}
+
+fn calculated(value: u64) -> Totals {
+    vec![(TelemetryLabel::Calculated, Some(value))]
+}
+
+#[test]
+fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
+    use AnalyticsCategory as Category;
+    use AnalyticsMetricId as Id;
+    use TelemetryLabel::{Estimated, Measured, ProviderReported, Unknown};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db_path, mut db, clock) = build_fixture(&dir);
+    let empty = Redactor::empty();
+
+    // One manual rotation in the current window.
+    clock.at(T + 210);
+    db.rotate_context(
+        RotationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            reason: RotationReason::Manual,
+            actor: "owner",
+            note: None,
+            resource: RotationResource {
+                tokens_before: 100,
+                tokens_after: 50,
+            },
+        },
+        &clock,
+        &empty,
+    )
+    .expect("rotation");
+    // A task that fails and is retried, and a zero-token evidence row in the
+    // earlier window.
+    clock.at(T + 220);
+    db.create_task(PROJECT, "retry-task", &clock, &empty)
+        .expect("create");
+    let claim = db
+        .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    db.finish_task(
+        PROJECT,
+        "retry-task",
+        claim.task.version,
+        LeaseProof {
+            owner: "worker-1",
+            lease_epoch: claim.lease.lease_epoch,
+        },
+        FinishOutcome::Failed { reason: "fixture" },
+        &clock,
+        &empty,
+    )
+    .expect("fail");
+    let version = db.get_task(PROJECT, "retry-task").expect("task").version;
+    db.retry_task(PROJECT, "retry-task", version, None, &clock, &empty)
+        .expect("retry");
+    clock.at(T - 500);
+    db.create_task(PROJECT, "earlier-task", &clock, &empty)
+        .expect("create");
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "earlier-task",
+            token_label: Estimated,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1),
+                output_tokens: Some(0),
+                ..TelemetryTokens::default()
+            },
+            cost_label: Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: Some(CANARY),
+        },
+        &clock,
+        &empty,
+    )
+    .expect("earlier evidence");
+    // Another project never contributes.
+    clock.at(T + 230);
+    db.create_task(OTHER, "foreign-task", &clock, &empty)
+        .expect("foreign");
+
+    let request = analytics_request(T, T + 1000, Some((T - 1000, T)), &[]);
+    let events = table_count(&db_path, "events");
+    let audit = table_count(&db_path, "audit_log");
+    let task = db.get_task(PROJECT, TASK).expect("task");
+    let model = db.project_analytics_read_model(&request).expect("model");
+    assert_eq!(table_count(&db_path, "events"), events);
+    assert_eq!(table_count(&db_path, "audit_log"), audit);
+    assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
+    assert_eq!(model.contract_version, 4);
+    assert_eq!(model.validate(), Ok(()));
+    let text = serde_json::to_string(&model).expect("json");
+    assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
+
+    let records: i64 = rusqlite::Connection::open(&db_path)
+        .expect("open")
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE project_id = ?1 AND created_at >= ?2",
+            [PROJECT.to_string(), T.to_string()],
+            |row| row.get(0),
+        )
+        .expect("count");
+    for (category, id, current, earlier) in [
+        (Category::Overview, Id::Records, records as u64, 2),
+        (Category::Overview, Id::TasksCompleted, 1, 0),
+        (Category::Tasks, Id::TasksFailed, 1, 0),
+        (Category::Tasks, Id::Attempts, 4, 1),
+        (Category::Tasks, Id::Retries, 1, 0),
+        (Category::Context, Id::ContextRotations, 1, 0),
+        (Category::Tools, Id::ToolCalls, 1, 0),
+        (Category::Tools, Id::Errors, 1, 0),
+    ] {
+        assert_eq!(
+            metric_of(&model, category, id),
+            Some((calculated(current), calculated(earlier))),
+            "{id:?}"
+        );
+    }
+    let tokens = |measured, reported, estimated| {
+        vec![
+            (Measured, Some(measured)),
+            (ProviderReported, Some(reported)),
+            (Estimated, Some(estimated)),
+            (Unknown, None),
+        ]
+    };
+    assert_eq!(
+        metric_of(&model, Category::Financial, Id::InputTokens),
+        Some((tokens(100, 2_000_000, 10), vec![(Estimated, Some(1))]))
+    );
+    assert_eq!(
+        metric_of(&model, Category::Financial, Id::OutputTokens),
+        Some((tokens(20, 1_050_000, 5), vec![(Estimated, Some(0))]))
+    );
+    assert_eq!(
+        metric_of(&model, Category::Financial, Id::CacheReadTokens),
+        Some((tokens(10, 200_000, 0), vec![(Unknown, None)]))
+    );
+    // EUR and USD: no single-currency total, only the unvalued marker.
+    assert_eq!(
+        metric_of(&model, Category::Financial, Id::CostMicros),
+        Some((vec![(Unknown, None)], vec![(Unknown, None)]))
+    );
+    assert_eq!(
+        breakdown_of(&model, Category::Financial),
+        vec![
+            ("EUR:calculated", Some(10_000_000)),
+            ("EUR:estimated", Some(42)),
+            ("EUR:provider_reported", Some(7_500_000)),
+            ("USD:measured", Some(5)),
+        ]
+    );
+    assert_eq!(
+        metric_of(&model, Category::Context, Id::CacheHitRatePercent),
+        Some((calculated(10), vec![(Unknown, None)]))
+    );
+    assert_eq!(
+        breakdown_of(&model, Category::Context),
+        vec![("manual", Some(1))]
+    );
+    for category in [
+        Category::Models,
+        Category::Providers,
+        Category::Agents,
+        Category::Skills,
+        Category::Optimization,
+        Category::SystemResources,
+    ] {
+        let row = &model.categories[category as usize];
+        assert!(row.metrics.is_empty() && row.breakdown.is_empty() && !row.truncated);
+    }
+
+    // The window end is exclusive.
+    let cut = db
+        .project_analytics_read_model(&analytics_request(T, T + 200, None, &[]))
+        .expect("cut");
+    assert_eq!(
+        metric_of(&cut, Category::Tasks, Id::TasksCompleted),
+        Some((calculated(0), Vec::new()))
+    );
+
+    // Status filter: latest transition at or before the window end.
+    let completed = db
+        .project_analytics_read_model(&analytics_request(
+            T,
+            T + 1000,
+            Some((T - 1000, T)),
+            &["completed"],
+        ))
+        .expect("completed");
+    assert_eq!(
+        breakdown_of(&completed, Category::Tasks)
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        vec![TASK]
+    );
+    assert_eq!(
+        metric_of(&completed, Category::Overview, Id::Records).map(|m| m.1),
+        Some(calculated(0))
+    );
+    let queued = db
+        .project_analytics_read_model(&analytics_request(T, T + 1000, None, &["queued"]))
+        .expect("queued");
+    assert_eq!(
+        breakdown_of(&queued, Category::Tasks)
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        vec!["retry-task"]
+    );
+
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&analytics_request(T, T, None, &[]))),
+        "telemetry_analytics"
+    );
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&analytics_request(
+            T,
+            T + 1,
+            None,
+            &["nonsense"]
+        ))),
+        "telemetry_analytics_filter"
+    );
+
+    // More than 16 tasks truncate deterministically.
+    clock.at(T + 300);
+    for index in 0..17 {
+        db.create_task(PROJECT, &format!("bulk-{index:02}"), &clock, &empty)
+            .expect("bulk");
+    }
+    let many = db.project_analytics_read_model(&request).expect("many");
+    let row = &many.categories[Category::Tasks as usize];
+    assert!(row.truncated);
+    assert_eq!(row.breakdown.len(), 16);
+    assert_eq!(row.breakdown[0].key, "bulk-00");
+    assert_eq!(row.breakdown[15].key, "bulk-15");
+
+    // Checked sums fail closed, then a tampered row wins over the overflow.
+    let conn = rusqlite::Connection::open(&db_path).expect("open");
+    conn.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 18500)
+         INSERT INTO events
+            (project_id, task_id, type, payload_json, state_version, created_at, schema_version)
+         SELECT project_id, task_id, type,
+                json_set(payload_json, '$.cost_micros', 1000000000000000),
+                state_version, created_at, schema_version
+         FROM (SELECT * FROM events
+               WHERE type = 'cost_evidence_recorded'
+                 AND json_extract(payload_json, '$.cost_label') = 'estimated'
+               LIMIT 1), n",
+        [],
+    )
+    .expect("bulk evidence");
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request)),
+        "telemetry_overflow"
+    );
+    conn.execute(
+        "UPDATE events SET payload_json = '{}' WHERE type = 'context_rotated'",
+        [],
+    )
+    .expect("tamper");
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request)),
+        "telemetry_payload"
+    );
 }
