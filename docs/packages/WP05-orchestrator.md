@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Q275 replay view and reversible operations; agent arbitration (second Q277 sentence); ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: Q275 replay view and reversible operations; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -100,27 +100,9 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Independent review fixes:** After wake, the fixture reopens the store and checks the same single handover, attempt 2's binding to it, and persisted `completed` or `blocked` status according to billing authorization. Each matrix case stops and joins both TLS fixtures without consuming the unused reply on revocation. After these fixes, the focused CLI target passed 25 tests (exit 0); format and diff checks also exited 0.
 - **Disposition:** Keep the fixture as regression coverage. No runner behavior or contract change. The wait/requeue paths keep the current attempt and the existing one-switch guard prevents another failover once a handover exists; the reported third attempt and `resume_binding_mismatch` did not occur. Leave the live-path finding open for review or a concrete reproduction; no live evidence or package/gate closure claimed.
 
-## Current slice — agent arbitration
-
-- **Status:** Proposed under the standing owner approval.
-- **Proposal:** Second sentence of Round 22 Q277 ([ADR 0180](../adr/0180-wp05-agent-arbitration.md)). Durable non-write result candidates, deterministic conflict detection and explicit selection (evidence, independent review, owner) in the orchestrator and storage libraries; orchestrator contract 44, schema 39.
-- **Non-goals:** UI, product API routes, runner integration, semantic conflict detection, live providers.
-- **Allowed files and tools:** `impkeeper-storage`, `impkeeper-orchestrator`, `impkeeper-core` version constants, `migrations/`, version literals in tests and fixtures, WP05 docs; local Rust/Git, disposable SQLite.
-- **Budget:** at most 4 agent-hours, EUR 0.
-
-| Acceptance check | Fixture evidence in `tests/result_arbitration.rs` |
-|---|---|
-| Two conflicting results block dependent completion until resolved | claim, completion, impact admission and fork refused; claim succeeds after selection |
-| Candidate limit never drops a rival silently | a differing 17th result opens an owner-only conflict |
-| A majority alone never resolves | 3:1 claims stay open under evidence selection |
-| Evidence-backed selection | a single `check` candidate beats a claim majority; ties and shared receipts refused |
-| Independent review | producer, reused receipt, same-slot receipt and weaker-evidence selections refused |
-| Owner decision | missing or mismatched approval refused; exact approval resolves |
-| Replay and stale rejection | stale version, stale candidate count and second decision refused; selection refused under emergency stop and for a terminal task |
-| Restart, isolation, redaction | conflict and decision survive reopen; recovery blocks; foreign project and secret-like values refused |
-
 ## Result
 
+- [Agent arbitration result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--agent-arbitration-fixture-backed)
 - [Checkpoint fork result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--checkpoint-fork-fixture-backed)
 - [Automatic impact-budget admission result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--automatic-impact-budget-admission-fixture-backed)
 - [Per-task impact budget result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#per-task-impact-budget-result-fixture-backed-independently-reviewed-owner-accepted)

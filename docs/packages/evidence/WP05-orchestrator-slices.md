@@ -97,6 +97,30 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Remote CI:** proposal run 51843433162 on `fe0e222` passed; implementation run [51852250136](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51852250136) on `4a06b41` passed all four jobs (commit-policy, checks, ui and desktop); acceptance-commit run [51853987781](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51853987781) on `4404de2` passed all four jobs (commit-policy, checks, ui and desktop).
 - **Owner acceptance:** under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18 this slice is accepted 2026-12-25 based on the recorded local fixture/real-process evidence and passing implementation CI; WP05 closure, the owner live denial run and Gate C remain open.
 
+## Accepted slice — agent arbitration (fixture-backed)
+
+- **Status:** Accepted under the standing owner approval; fixture-backed only. The independent review's findings are fixed in the implementation commit with tests; the fixes were not re-reviewed.
+- **Proposal:** Second sentence of Round 22 Q277 ([ADR 0180](../../adr/0180-wp05-agent-arbitration.md)). Durable non-write result candidates, deterministic conflict detection and explicit selection (evidence, independent review, owner) in the orchestrator and storage libraries; orchestrator contract 44, schema 39.
+- **Non-goals:** UI, product API routes, runner integration, semantic conflict detection, live providers.
+- **Allowed files and tools:** `impkeeper-storage`, `impkeeper-orchestrator`, `impkeeper-core` version constants, `migrations/`, version literals in tests and fixtures, WP05 docs; local Rust/Git, disposable SQLite.
+- **Budget:** at most 4 agent-hours, EUR 0.
+
+| Acceptance check | Fixture evidence in `tests/result_arbitration.rs` |
+|---|---|
+| Two conflicting results block dependent completion until resolved | claim, completion, impact admission and fork refused; claim succeeds after selection |
+| Candidate limit never drops a rival silently | a differing 17th result opens an owner-only conflict |
+| A majority alone never resolves | 3:1 claims stay open under evidence selection |
+| Evidence-backed selection | a single `check` candidate beats a claim majority; ties and shared receipts refused |
+| Independent review | producer, reused receipt, same-slot receipt and weaker-evidence selections refused |
+| Owner decision | missing or mismatched approval refused; exact approval resolves |
+| Replay and stale rejection | stale version, stale candidate count and second decision refused; selection refused under emergency stop and for a terminal task |
+| Restart, isolation, redaction | conflict and decision survive reopen; recovery blocks; foreign project and secret-like values refused |
+
+- **Result:** Implemented in `5564471` ([ADR 0180](../../adr/0180-wp05-agent-arbitration.md); orchestrator contract 44, schema 39). Review fixes: a differing result beyond the 16-candidate limit opens an owner-only conflict; independence is judged on delegation slots; candidate receipts must belong to the current attempt; the owner approval binds the result digest and its approver is recorded; a task with an open conflict cannot be forked.
+- **Local gates:** `cargo test --locked --workspace --no-fail-fast` passed 1679, failed 0. Clippy with `-D warnings`, the format check and `git diff --check` exited 0.
+- **Remote CI:** [run 52105920733](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52105920733) on `5564471` passed checks, commit policy, UI and desktop.
+- **Open:** no runner integration, product API or UI; a conflict opened mid-run does not stop runner dispatches that bypass impact admission; subjects, IDs, evidence classes, digest-to-receipt match and real worker independence are trusted-host facts; WP05 closure and Gate C.
+
 ## Accepted slice — checkpoint fork (fixture-backed)
 
 - **Status:** Accepted under the standing owner approval; fixture-backed only, no live provider call. The independent review's blocking finding (a conflict promotion could be repeated inside a fork family) is fixed in the implementation commit with a regression test; the fix was not re-reviewed.
