@@ -181,8 +181,12 @@ export async function fetchLiveRegistry(
 /** Creates one record; empty optional fields are left to the service defaults. */
 export async function createLiveRecord(
   input: Request & { kind: 'projects' | 'agent-profiles'; draft: Record<string, string> },
-): Promise<LiveRegistryResult<null>> {
+): Promise<LiveRegistryResult<{ auditRecorded: boolean }>> {
   const draft = Object.fromEntries(Object.entries(input.draft).filter(([, value]) => value !== ''));
   const answer = await call(input, `/api/v1/${input.kind}`, draft);
-  return answer.ok ? { ok: true, value: null } : answer;
+  if (!answer.ok) {
+    return answer;
+  }
+  const body = answer.value as { audit_recorded?: unknown } | null;
+  return { ok: true, value: { auditRecorded: body?.audit_recorded !== false } };
 }

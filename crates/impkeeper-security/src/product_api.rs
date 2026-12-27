@@ -49,7 +49,7 @@ use impkeeper_storage::error::StorageError;
 use impkeeper_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use impkeeper_storage::orchestrator::SteerUpdate;
 use impkeeper_storage::quota::QuotaSnapshot;
-use impkeeper_storage::registry::RegistryError;
+use impkeeper_storage::registry::{AgentProfileDraft, RegistryError};
 use impkeeper_storage::route_pin_change_required;
 use impkeeper_storage::route_policy::RouteScopeSetting;
 use serde::{Deserialize, Serialize};
@@ -822,7 +822,9 @@ const REGISTRY_UNAVAILABLE: ProductRegistryError = ProductRegistryError {
 fn registry_error(error: RegistryError) -> ProductRegistryError {
     let status = match error {
         RegistryError::Invalid(_) => 400,
-        RegistryError::AlreadyExists | RegistryError::UnknownAgentProfile => 409,
+        RegistryError::AlreadyExists
+        | RegistryError::UnknownAgentProfile
+        | RegistryError::ProjectHasState => 409,
         RegistryError::Sqlite(_) => return REGISTRY_UNAVAILABLE,
     };
     ProductRegistryError {
@@ -1549,6 +1551,15 @@ impl ProductEmergencyReport {
 /// safe-point checkpoint supplied in the control request.
 pub trait ProductControlSource: Send + Sync {
     /// Contract-version-19 creation of one registry record; the body is the
+    /// Validates a registry creation without writing and returns the resolved
+    /// values the audit records.
+    fn registry_plan(
+        &self,
+        _collection: RegistryCollection,
+        _draft: Value,
+    ) -> Result<Value, ProductRegistryError> {
+        Err(REGISTRY_UNAVAILABLE)
+    }
     /// registry draft and the answer the create response body.
     fn registry_create(
         &self,
@@ -1655,6 +1666,7 @@ pub struct StorageProductControl {
     redactor: Redactor,
     approvals: Option<Arc<ApprovalStore>>,
     broker: Option<Arc<Broker>>,
+    protected_paths: Vec<std::path::PathBuf>,
 }
 
 impl StorageProductControl {
@@ -1665,7 +1677,14 @@ impl StorageProductControl {
             redactor,
             approvals: None,
             broker: None,
+            protected_paths: Vec::new(),
         }
+    }
+
+    /// Files of this service that no project root may equal, contain or lie in.
+    pub fn with_protected_paths(mut self, paths: Vec<std::path::PathBuf>) -> Self {
+        self.protected_paths = paths;
+        self
     }
 
     /// Shares the provider route's WP02 `Broker` so emergency-stop activation
@@ -1811,6 +1830,41 @@ fn map_control_error(error: StorageError) -> ProductControlError {
 }
 
 impl ProductControlSource for StorageProductControl {
+    fn registry_plan(
+        &self,
+        collection: RegistryCollection,
+        draft: Value,
+    ) -> Result<Value, ProductRegistryError> {
+        let db = self.db.lock().map_err(|_| REGISTRY_UNAVAILABLE)?;
+        let now = self.clock.now_unix_seconds();
+        Ok(match collection {
+            RegistryCollection::Projects => {
+                let plan = db
+                    .plan_project(&registry_draft(draft)?, now, &self.protected_paths)
+                    .map_err(registry_error)?;
+                json!({
+                    "slug": plan.record.slug,
+                    "root": plan.record.root,
+                    "policy_preset": plan.record.policy_preset,
+                    "agent_profile": plan.record.agent_profile,
+                    "adopted": plan.adopted,
+                })
+            }
+            RegistryCollection::AgentProfiles => {
+                let profile = registry_draft::<AgentProfileDraft>(draft)?
+                    .resolve(now)
+                    .map_err(registry_error)?;
+                if db
+                    .has_agent_profile(&profile.slug)
+                    .map_err(registry_error)?
+                {
+                    return Err(registry_error(RegistryError::AlreadyExists));
+                }
+                json!({"slug": profile.slug, "autonomy_level": profile.autonomy_level})
+            }
+        })
+    }
+
     fn registry_create(
         &self,
         collection: RegistryCollection,
@@ -1822,8 +1876,9 @@ impl ProductControlSource for StorageProductControl {
             RegistryCollection::Projects => (
                 "project",
                 json!(
-                    db.create_project(&registry_draft(draft)?, now)
+                    db.create_project(&registry_draft(draft)?, now, &self.protected_paths)
                         .map_err(registry_error)?
+                        .record
                 ),
             ),
             RegistryCollection::AgentProfiles => (

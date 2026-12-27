@@ -144,3 +144,22 @@ fn creation_accepts_a_database_without_the_registry_schema() {
     std::fs::write(dir.join("state.db"), "").expect("empty database");
     json(&run(dir, &["profile", "new", "--name", "Helper"]));
 }
+
+#[test]
+fn a_failed_audit_entry_after_the_write_still_reports_the_record() {
+    let dir = tempdir().expect("dir");
+    let dir = dir.path();
+    json(&run(dir, &["profile", "new", "--name", "Helper"]));
+    rusqlite::Connection::open(dir.join("audit.db"))
+        .expect("audit")
+        .execute_batch(
+            "CREATE TRIGGER no_allowed BEFORE INSERT ON audit_log
+             WHEN NEW.outcome = 'allowed' BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .expect("trigger");
+    let created = json(&run(dir, &["profile", "new", "--name", "Late"]));
+    assert_eq!(created["audit_incomplete"][0], "late");
+    let listed = json(&run(dir, &["profile", "list"]));
+    assert_eq!(listed["agent_profiles"].as_array().expect("rows").len(), 2);
+    assert_eq!(listed["truncated"], false);
+}

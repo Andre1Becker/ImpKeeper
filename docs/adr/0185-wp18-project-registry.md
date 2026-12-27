@@ -11,3 +11,5 @@ No security or autonomy override is stored or editable, so no path skips the Q30
 Creating projects and profiles before setup activation deviates from Q303 until WP01 delivers the setup record (Q355 orders this slice first).
 
 The manifest adds one compiled-in Rust crate, `toml`, to the CLI only; it introduces no runtime service or toolkit (ADR 0011).
+
+Review amendment: ids compare case-insensitively; taking over stored state is explicit (`adopt`) and audited, and roots may not reach home, service files or other projects. The alternative, adopting silently, would hand a new project old tasks without the owner seeing it.

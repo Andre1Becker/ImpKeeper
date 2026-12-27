@@ -1,6 +1,7 @@
 //! `impkeeper project` and `impkeeper profile` (WP18 slice 1, registry
 //! contracts). Creation is an owner action on the service host and is audited
-//! before and after the write.
+//! before and after the write. A failed entry after the write is reported as
+//! `audit_incomplete`, because the record exists.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
 use impkeeper_storage::db::Database;
-use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
+use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft, paths_overlap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -66,7 +67,7 @@ enum ProjectCommand {
 struct NewProject {
     #[command(flatten)]
     target: Target,
-    #[arg(long, conflicts_with_all = ["name", "slug", "root", "policy_preset", "agent_profile"])]
+    #[arg(long, conflicts_with_all = ["name", "slug", "root", "policy_preset", "agent_profile", "adopt"])]
     manifest: Option<PathBuf>,
     #[arg(long, required_unless_present = "manifest")]
     name: Option<String>,
@@ -81,6 +82,9 @@ struct NewProject {
     policy_preset: Option<String>,
     #[arg(long, required_unless_present = "manifest")]
     agent_profile: Option<String>,
+    /// Take over state already stored under this project id.
+    #[arg(long)]
+    adopt: bool,
 }
 
 #[derive(Debug, Args)]
@@ -151,7 +155,10 @@ fn absolute(base: &Path, root: &str) -> Result<String, Failure> {
 pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
     let new = match args.command {
         ProjectCommand::List { db } => {
-            return Ok(json!({"projects": read(&db)?.list_projects(LIST_LIMIT)?}));
+            return Ok(listing(
+                "projects",
+                read(&db)?.list_projects(LIST_LIMIT + 1)?,
+            ));
         }
         ProjectCommand::New(new) => new,
     };
@@ -171,6 +178,7 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
                 root: new.root.unwrap_or_default(),
                 policy_preset: new.policy_preset.unwrap_or_default(),
                 agent_profile: new.agent_profile.unwrap_or_default(),
+                adopt: new.adopt,
             }],
             PathBuf::new(),
         ),
@@ -180,46 +188,62 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
     }
 
     // Validate every entry before the first write.
+    let protected = [new.target.db.clone(), new.target.audit_db.clone()];
     let existing = existing(&new.target.db)?;
     let mut planned = Vec::new();
     let mut slugs = HashSet::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     for draft in &drafts {
-        let project = draft.resolve(SystemClock.now_unix_seconds())?;
-        let (known_profile, taken) = match &existing {
-            Some(db) => (
-                db.has_agent_profile(&project.agent_profile)?,
-                db.has_project(&project.slug)?,
-            ),
-            None => (false, false),
-        };
-        if !known_profile {
-            return Err("unknown_agent_profile".into());
-        }
-        if taken || !slugs.insert(project.slug.clone()) {
+        let now = SystemClock.now_unix_seconds();
+        draft.resolve(now)?;
+        // Without a registry there is no profile to refer to.
+        let plan = existing.as_ref().ok_or("unknown_agent_profile")?;
+        let plan = plan.plan_project(draft, now, &protected)?;
+        if !slugs.insert(plan.record.slug.to_ascii_lowercase()) {
             return Err("already_exists".into());
         }
-        planned.push(project);
-    }
-    apply(&new.target, "projects", &planned, |db, audit| {
-        let mut created = Vec::new();
-        for (draft, plan) in drafts.iter().zip(&planned) {
-            let detail = json!({
-                "policy_preset": plan.policy_preset,
-                "agent_profile": plan.agent_profile,
-            });
-            record(audit, "project new", Some(&plan.slug), "started", &detail)?;
-            let project = db.create_project(draft, plan.created_at)?;
-            record(audit, "project new", Some(&plan.slug), "allowed", &detail)?;
-            created.push(project);
+        let root = PathBuf::from(&plan.record.root);
+        if roots.iter().any(|other| paths_overlap(other, &root)) {
+            return Err("invalid_root".into());
         }
-        Ok(created)
-    })
+        roots.push(root);
+        planned.push(plan);
+    }
+    apply(
+        &new.target,
+        "projects",
+        &planned,
+        |db, audit, incomplete| {
+            let mut created = Vec::new();
+            for (draft, plan) in drafts.iter().zip(&planned) {
+                let record_of = &plan.record;
+                let detail = json!({
+                    "slug": record_of.slug,
+                    "root": record_of.root,
+                    "policy_preset": record_of.policy_preset,
+                    "agent_profile": record_of.agent_profile,
+                    "adopted": plan.adopted,
+                });
+                let slug = Some(record_of.slug.as_str());
+                record(audit, "project new", slug, "started", &detail)?;
+                let project = db.create_project(draft, record_of.created_at, &protected)?;
+                if record(audit, "project new", slug, "allowed", &detail).is_err() {
+                    incomplete.push(record_of.slug.clone());
+                }
+                created.push(project);
+            }
+            Ok(created)
+        },
+    )
 }
 
 pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
     let new = match args.command {
         ProfileCommand::List { db } => {
-            return Ok(json!({"agent_profiles": read(&db)?.list_agent_profiles(LIST_LIMIT)?}));
+            return Ok(listing(
+                "agent_profiles",
+                read(&db)?.list_agent_profiles(LIST_LIMIT + 1)?,
+            ));
         }
         ProfileCommand::New(new) => new,
     };
@@ -248,25 +272,32 @@ pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
             Some(db) => db.has_agent_profile(&profile.slug)?,
             None => false,
         };
-        if taken || !slugs.insert(profile.slug.clone()) {
+        if taken || !slugs.insert(profile.slug.to_ascii_lowercase()) {
             return Err("already_exists".into());
         }
         planned.push(profile);
     }
-    apply(&new.target, "agent_profiles", &planned, |db, audit| {
-        let mut created = Vec::new();
-        for (draft, plan) in drafts.iter().zip(&planned) {
-            let detail = json!({
-                "agent_profile": plan.slug,
-                "autonomy_level": plan.autonomy_level,
-            });
-            record(audit, "profile new", None, "started", &detail)?;
-            let profile = db.create_agent_profile(draft, plan.created_at)?;
-            record(audit, "profile new", None, "allowed", &detail)?;
-            created.push(profile);
-        }
-        Ok(created)
-    })
+    apply(
+        &new.target,
+        "agent_profiles",
+        &planned,
+        |db, audit, incomplete| {
+            let mut created = Vec::new();
+            for (draft, plan) in drafts.iter().zip(&planned) {
+                let detail = json!({
+                    "slug": plan.slug,
+                    "autonomy_level": plan.autonomy_level,
+                });
+                record(audit, "profile new", None, "started", &detail)?;
+                let profile = db.create_agent_profile(draft, plan.created_at)?;
+                if record(audit, "profile new", None, "allowed", &detail).is_err() {
+                    incomplete.push(plan.slug.clone());
+                }
+                created.push(profile);
+            }
+            Ok(created)
+        },
+    )
 }
 
 /// The database to validate against; `None` while it has no registry yet (the
@@ -288,7 +319,7 @@ fn apply<T: Serialize>(
     target: &Target,
     section: &str,
     planned: &[T],
-    write: impl FnOnce(&mut Database, &AuditLog) -> Result<Vec<T>, Failure>,
+    write: impl FnOnce(&mut Database, &AuditLog, &mut Vec<String>) -> Result<Vec<T>, Failure>,
 ) -> Result<Value, Failure> {
     if planned.is_empty() {
         return Err("invalid_manifest: nothing to create".into());
@@ -302,8 +333,23 @@ fn apply<T: Serialize>(
     let audit = AuditLog::open(&target.audit_db, Arc::new(SystemClock))
         .map_err(|_| "audit database unavailable; nothing changed")?;
     let mut db = Database::open_migrated(&target.db, &SystemClock, &mut SystemRandom)?;
-    let created = write(&mut db, &audit)?;
-    Ok(json!({"dry_run": false, "created": {section: created}}))
+    let mut incomplete = Vec::new();
+    let created = write(&mut db, &audit, &mut incomplete)?;
+    let mut report = json!({"dry_run": false, "created": {section: created}});
+    if !incomplete.is_empty() {
+        eprintln!(
+            "warning: created, but the audit entry after the write failed: {}",
+            incomplete.join(", ")
+        );
+        report["audit_incomplete"] = json!(incomplete);
+    }
+    Ok(report)
+}
+
+fn listing<T: Serialize>(key: &str, mut rows: Vec<T>) -> Value {
+    let truncated = rows.len() > LIST_LIMIT;
+    rows.truncate(LIST_LIMIT);
+    json!({key: rows, "truncated": truncated})
 }
 
 fn record(

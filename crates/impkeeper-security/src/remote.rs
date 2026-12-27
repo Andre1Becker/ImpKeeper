@@ -3331,23 +3331,34 @@ fn handle_product_registry(
             {
                 return deny(400, PRODUCT_ERROR_INVALID_BODY);
             }
-            // Audit before mutation: without an audit row nothing is created.
-            let record = |outcome: &str, project: Option<&str>| {
+            // The audit records the resolved values, not the request.
+            let detail = match control.registry_plan(collection, draft.clone()) {
+                Ok(detail) => detail,
+                Err(error) => return deny(error.status, error.label),
+            };
+            let project = match collection {
+                RegistryCollection::Projects => detail["slug"].as_str(),
+                RegistryCollection::AgentProfiles => None,
+            };
+            let record = |outcome: &str| {
                 shared.audit.append(AuditInput {
                     project_id: project.map(str::to_string),
                     actor: auth.session.device_id.clone(),
                     action: AuditAction::PolicyChange,
                     target: path.to_string(),
                     outcome: outcome.to_string(),
-                    detail: json!({"name": draft.get("name")}),
+                    detail: detail.clone(),
                 })
             };
-            if record("started", None).is_err() {
+            // Audit before mutation: without an audit row nothing is created.
+            if record("started").is_err() {
                 return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
             }
-            match control.registry_create(collection, draft.clone()) {
-                Ok(body) => {
-                    let _ = record("allowed", body["project"]["slug"].as_str());
+            match control.registry_create(collection, draft) {
+                Ok(mut body) => {
+                    // The record exists, so a failed entry is reported, not
+                    // answered as a refusal.
+                    body["audit_recorded"] = json!(record("allowed").is_ok());
                     (201, body)
                 }
                 Err(error) => return deny(error.status, error.label),
@@ -3355,13 +3366,10 @@ fn handle_product_registry(
         }
         _ => return HttpResponse::json(404, json!({"error": "not found"})),
     };
-    if !shared
-        .redactor
-        .redact_json(&body)
-        .is_ok_and(|redacted| redacted == body)
-    {
+    // Redacts the affected values only; one such record does not hide the rest.
+    let Ok(body) = shared.redactor.redact_json(&body) else {
         return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
-    }
+    };
     HttpResponse::json(status, body)
 }
 
@@ -12676,6 +12684,33 @@ mod tests {
         }
 
         #[test]
+        fn product_api_registry_is_readable_but_not_writable_on_a_read_only_service() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db = open_writer(&clock, &dir.path().join("product.sqlite"), 61);
+            let (server, cert_dir, _audit_dir) = start_product_server_with_scope(
+                clock.clone(),
+                Arc::new(StorageProductData::new(db)),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            for path in ["/api/v1/projects", "/api/v1/agent-profiles"] {
+                let (status, _, _) = owner.send_raw("GET", path, &[], b"");
+                assert_eq!(status, 200, "GET {path}");
+                let (status, _, body) = owner.send_raw("POST", path, &[], br#"{"name":"X"}"#);
+                assert_eq!(status, 403, "POST {path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"error": "route_not_allowed"})
+                );
+            }
+            server.shutdown();
+        }
+
+        #[test]
         fn product_api_registry_is_owner_only_audited_and_validated() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -12719,6 +12754,59 @@ mod tests {
             assert!(writer.has_project("app").unwrap());
 
             let secret = json!({"name": "Leak", "instructions": CANARY}).to_string();
+            // Refused before anything is stored, whoever's secret it is.
+            let shaped = format!("ghp_{}", "b2".repeat(18));
+            let shaped = json!({"name": "Leak", "instructions": shaped}).to_string();
+            let (status, body) = post(&mut owner, "/api/v1/agent-profiles", &shaped);
+            assert_eq!((status, body), (400, json!({"error": "secret_in_record"})));
+            let csrf = std::mem::replace(&mut owner.csrf, "wrong".into());
+            let (status, _, _) = owner.send_raw("POST", "/api/v1/projects", &[], b"{}");
+            assert_eq!(status, 403, "wrong CSRF token");
+            owner.csrf = csrf;
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/projects",
+                &[("Origin", "https://evil.test")],
+                b"{}",
+            );
+            assert_eq!(status, 403, "wrong origin");
+
+            // A record the redactor knows is redacted alone.
+            writer_registry(&db_path, &clock, CANARY);
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/agent-profiles", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["agent_profiles"].as_array().unwrap().len(), 2);
+            assert!(!String::from_utf8_lossy(&response).contains(CANARY));
+
+            // Stored state needs adoption, and the adoption is audited.
+            let mut adopting = json!({
+                "name": "project-a", "root": dir.path().join("old"),
+                "policy_preset": "standard", "agent_profile": "helper"
+            });
+            let task = br#"{"task_id":"task-old","goal":"goal"}"#;
+            let (status, _, _) =
+                owner.send_raw("POST", "/api/v1/projects/project-a/tasks", &[], task);
+            assert_eq!(status, 201);
+            let (status, body) = post(&mut owner, "/api/v1/projects", &adopting.to_string());
+            assert_eq!((status, body), (409, json!({"error": "project_has_state"})));
+            adopting["adopt"] = json!(true);
+            let (status, body) = post(&mut owner, "/api/v1/projects", &adopting.to_string());
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(body["audit_recorded"], true);
+
+            // A failed entry after the write does not turn into a refusal.
+            rusqlite::Connection::open(audit_dir.path().join("audit.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_allowed BEFORE INSERT ON audit_log
+                     WHEN NEW.outcome = 'allowed' BEGIN SELECT RAISE(ABORT, 'x'); END;",
+                )
+                .unwrap();
+            let (status, body) = post(&mut owner, "/api/v1/agent-profiles", r#"{"name":"Late"}"#);
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(body["audit_recorded"], false);
+
             for (request, status_expected, label) in [
                 (project.as_str(), 409, "already_exists"),
                 (r#"{"name":"X"}"#, 400, "invalid_body"),
@@ -12739,7 +12827,8 @@ mod tests {
                 assert_eq!(status, 200);
                 let value: Value = serde_json::from_slice(&response).unwrap();
                 assert_keys(&value, &["contract_version", key, "truncated"]);
-                assert_eq!(value[key].as_array().unwrap().len(), 1);
+                let expected = if key == "projects" { 2 } else { 3 };
+                assert_eq!(value[key].as_array().unwrap().len(), expected);
             }
 
             server.shared.sessions.execute_for_test(&format!(
@@ -12764,7 +12853,38 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(created, 2);
+            assert_eq!(created, 3);
+            let details: Vec<(String, String)> = audit
+                .prepare(
+                    "SELECT project_id, detail_json FROM audit_log
+                     WHERE action = 'policy_change' AND project_id IS NOT NULL ORDER BY seq",
+                )
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(details[0].0, "app");
+            for part in [
+                "\"slug\":\"app\"",
+                "\"policy_preset\":\"standard\"",
+                "\"root\"",
+            ] {
+                assert!(details[0].1.contains(part), "{}", details[0].1);
+            }
+            assert!(details.last().unwrap().1.contains("\"adopted\":true"));
+        }
+
+        /// A second writer stores a profile the API itself would refuse.
+        fn writer_registry(db_path: &Path, clock: &Arc<FixedClock>, instructions: &str) {
+            let draft = impkeeper_storage::registry::AgentProfileDraft {
+                name: "Old".into(),
+                instructions: Some(instructions.into()),
+                ..Default::default()
+            };
+            open_writer(clock, db_path, 59)
+                .create_agent_profile(&draft, NOW)
+                .unwrap();
         }
 
         #[test]

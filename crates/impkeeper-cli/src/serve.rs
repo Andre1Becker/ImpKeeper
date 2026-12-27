@@ -536,6 +536,37 @@ fn validate_product_api_args(
     }))
 }
 
+/// Every state, audit, session, secret and vault file this service knows.
+fn protected_paths(args: &ServeArgs, provider: Option<&ProviderRouteConfig>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = [
+        &args.api_audit_db,
+        &args.api_enrollment_token_file,
+        &args.api_enrollment_token_store,
+        &args.api_session_store,
+        &args.api_tls_cert,
+        &args.api_tls_key,
+        &args.api_unix_socket,
+        &args.provider_route,
+        &args.stop_file,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    paths.push(args.db.clone());
+    if let Some(provider) = provider {
+        paths.extend([
+            provider.vault_file.clone(),
+            provider.vault_passphrase_file.clone(),
+            provider.grant_store_file.clone(),
+            provider.broker_audit_db.clone(),
+            provider.capability_db.clone(),
+        ]);
+        paths.extend(provider.ca_certificate_file.clone());
+    }
+    paths
+}
+
 /// With a provider route file every configured store, database, secret and PEM
 /// path must be pairwise distinct, including the optional product-API paths.
 fn validate_combined_paths(
@@ -868,7 +899,8 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             let server = if options.write_enabled {
                 let control_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
                 let mut control =
-                    StorageProductControl::new(control_db, clock.clone(), redactor.clone());
+                    StorageProductControl::new(control_db, clock.clone(), redactor.clone())
+                        .with_protected_paths(protected_paths(args, provider_config.as_ref()));
                 if let Some(store) = approvals.as_ref() {
                     control = control.with_approvals(Arc::clone(store));
                 }

@@ -19,10 +19,12 @@ export interface LiveRegistryProps {
 const ERRORS: Record<string, string> = {
   already_exists: 'That id already exists.',
   unknown_agent_profile: 'That agent profile does not exist.',
+  project_has_state: 'That id already has stored work. Adopt it on the service host.',
+  secret_in_record: 'That text looks like it contains a credential.',
   invalid_body: 'The service refused a field.',
   invalid_name: 'Names need 1 to 80 characters.',
   invalid_slug: 'Ids use letters, digits, - and _ (at most 64).',
-  invalid_root: 'Use an absolute directory path whose parent exists.',
+  invalid_root: 'Use a directory path apart from home, service files and other projects.',
   route_not_allowed: 'This service is read-only.',
   owner_required: 'Only the owner can manage projects.',
 };
@@ -95,7 +97,8 @@ export function LiveRegistry({ apiBase, project, csrfToken, fetchImpl }: LiveReg
         setProfile(EMPTY_PROFILE);
       }
       await load();
-      setStatus(kind === 'projects' ? 'Project created.' : 'Agent profile created.');
+      const created = kind === 'projects' ? 'Project created.' : 'Agent profile created.';
+      setStatus(result.value.auditRecorded ? created : `${created} The audit log missed it.`);
     });
   };
 

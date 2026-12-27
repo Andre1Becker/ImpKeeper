@@ -1,7 +1,7 @@
 -- WP18 slice 1: agent profiles and projects. `projects.slug` is the project id
 -- used by tasks; no foreign key from `tasks`, so existing ids stay valid.
 CREATE TABLE agent_profiles (
-    slug TEXT PRIMARY KEY CHECK (length(slug) BETWEEN 1 AND 64),
+    slug TEXT PRIMARY KEY COLLATE NOCASE CHECK (length(slug) BETWEEN 1 AND 64),
     name TEXT NOT NULL CHECK (name <> ''),
     instructions TEXT NOT NULL,
     preferred_model TEXT,
@@ -11,7 +11,7 @@ CREATE TABLE agent_profiles (
 );
 
 CREATE TABLE projects (
-    slug TEXT PRIMARY KEY CHECK (length(slug) BETWEEN 1 AND 64),
+    slug TEXT PRIMARY KEY COLLATE NOCASE CHECK (length(slug) BETWEEN 1 AND 64),
     name TEXT NOT NULL CHECK (name <> ''),
     root_path TEXT NOT NULL CHECK (root_path <> ''),
     policy_preset TEXT NOT NULL CHECK (policy_preset IN

@@ -24,6 +24,7 @@ fn project(root: &std::path::Path) -> ProjectDraft {
         root: root.to_str().expect("utf8").into(),
         policy_preset: "standard".into(),
         agent_profile: "helper".into(),
+        adopt: false,
     }
 }
 
@@ -40,7 +41,10 @@ fn unset_values_take_the_defaults() {
     assert_eq!(created.autonomy_level, "autonomous");
 
     let root = dir.path().join("app");
-    let created = db.create_project(&project(&root), 8).expect("project");
+    let created = db
+        .create_project(&project(&root), 8, &[])
+        .expect("project")
+        .record;
     assert_eq!(created.slug, "my-web-app");
     assert_eq!(created.data_class, "confidential");
     assert!(
@@ -57,13 +61,16 @@ fn one_profile_serves_several_projects_and_existing_roots_stay() {
     let mut db = database(dir.path());
     db.create_agent_profile(&profile("Helper"), 1)
         .expect("profile");
-    std::fs::write(dir.path().join("keep.txt"), "x").expect("file");
-    db.create_project(&project(dir.path()), 2).expect("first");
-    let mut second = project(dir.path());
+    db.create_project(&project(&dir.path().join("one")), 2, &[])
+        .expect("first");
+    let existing = dir.path().join("two");
+    std::fs::create_dir(&existing).expect("two");
+    std::fs::write(existing.join("keep.txt"), "x").expect("file");
+    let mut second = project(&existing);
     second.slug = Some("Existing_task-id".into());
-    db.create_project(&second, 3).expect("second");
+    db.create_project(&second, 3, &[]).expect("second");
     assert_eq!(db.list_projects(10).expect("list").len(), 2);
-    assert!(dir.path().join("keep.txt").is_file());
+    assert!(existing.join("keep.txt").is_file());
 }
 
 #[test]
@@ -95,15 +102,15 @@ fn refused_drafts_write_nothing() {
     for (change, label) in cases {
         let mut draft = project(&root);
         change(&mut draft);
-        let error = db.create_project(&draft, 2).expect_err(label);
+        let error = db.create_project(&draft, 2, &[]).expect_err(label);
         assert_eq!(error.label(), label);
     }
     assert!(!root.exists());
     assert!(db.list_projects(10).expect("list").is_empty());
 
-    db.create_project(&project(&root), 2).expect("project");
+    db.create_project(&project(&root), 2, &[]).expect("project");
     assert!(matches!(
-        db.create_project(&project(&root), 3),
+        db.create_project(&project(&root), 3, &[]),
         Err(RegistryError::AlreadyExists)
     ));
     assert!(matches!(
@@ -117,4 +124,122 @@ fn refused_drafts_write_nothing() {
         let error = db.create_agent_profile(&draft, 3).expect_err(level);
         assert_eq!(error.label(), "invalid_autonomy_level");
     }
+}
+
+fn ready(dir: &std::path::Path) -> Database {
+    let mut db = database(dir);
+    db.create_agent_profile(&profile("Helper"), 1)
+        .expect("profile");
+    db
+}
+
+fn named(name: &str, root: &std::path::Path) -> ProjectDraft {
+    ProjectDraft {
+        name: name.into(),
+        ..project(root)
+    }
+}
+
+#[test]
+fn roots_that_reach_home_service_state_or_another_project_are_refused() {
+    let dir = tempdir().expect("dir");
+    let state = dir.path().join("state");
+    std::fs::create_dir(&state).expect("state dir");
+    let mut db = ready(&state);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    db.create_project(&named("taken", &dir.path().join("taken")), 2, &[])
+        .expect("first");
+
+    for (label, root) in [
+        ("filesystem root", std::path::PathBuf::from("/")),
+        ("home", home.clone()),
+        ("above home", home.parent().expect("parent").to_path_buf()),
+        ("contains the database", dir.path().to_path_buf()),
+        ("database directory", state.clone()),
+        ("same as another root", dir.path().join("taken")),
+        ("inside another root", dir.path().join("taken/sub")),
+        ("future session store", state.join("state.db.sessions")),
+    ] {
+        let existed = root.exists();
+        let error = db
+            .create_project(&named("other", &root), 3, &[])
+            .expect_err(label);
+        assert_eq!(error.label(), "invalid_root", "{label}");
+        assert_eq!(root.exists(), existed, "{label}: nothing left behind");
+    }
+    assert_eq!(db.list_projects(10).expect("list").len(), 1);
+}
+
+#[test]
+fn slugs_ignore_case() {
+    let dir = tempdir().expect("dir");
+    let mut db = ready(&dir.path().join(""));
+    assert!(matches!(
+        db.create_agent_profile(&profile("HELPER2"), 1)
+            .and_then(|_| db.create_agent_profile(&profile("helper2"), 1)),
+        Err(RegistryError::AlreadyExists)
+    ));
+    let roots = tempdir().expect("roots");
+    db.create_project(&named("App", &roots.path().join("a")), 2, &[])
+        .expect("first");
+    let mut second = named("x", &roots.path().join("b"));
+    second.slug = Some("APP".into());
+    assert!(matches!(
+        db.create_project(&second, 3, &[]),
+        Err(RegistryError::AlreadyExists)
+    ));
+    assert!(!roots.path().join("b").exists());
+}
+
+#[test]
+fn credential_shaped_text_is_never_stored() {
+    let dir = tempdir().expect("dir");
+    let mut db = database(dir.path());
+    for secret in [
+        format!("sk-ant-api03-{}", "a1".repeat(20)),
+        format!("ghp_{}", "b2".repeat(18)),
+        format!("AKIA{}", "C3".repeat(8)),
+        "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+    ] {
+        let mut draft = profile("Leak");
+        draft.instructions = Some(format!("Use key={secret}."));
+        let error = db.create_agent_profile(&draft, 1).expect_err(&secret);
+        assert_eq!(error.label(), "secret_in_record");
+    }
+    let mut draft = profile("Fine");
+    draft.instructions = Some("Be task-oriented; ask-before-deleting.".into());
+    db.create_agent_profile(&draft, 1).expect("plain words");
+}
+
+#[test]
+fn a_protected_file_is_out_of_reach_and_stored_state_needs_adoption() {
+    let dir = tempdir().expect("dir");
+    let mut db = ready(&dir.path().join(""));
+    let roots = tempdir().expect("roots");
+    let vault = roots.path().join("keys/vault.bin");
+    let mut draft = named("App", &roots.path().join("keys"));
+    let error = db
+        .create_project(&draft, 2, std::slice::from_ref(&vault))
+        .expect_err("vault");
+    assert_eq!(error.label(), "invalid_root");
+    assert!(!roots.path().join("keys").exists());
+
+    draft.root = roots.path().join("app").to_str().unwrap().into();
+    db.create_task(
+        "app",
+        "task-1",
+        &SystemClock,
+        &impkeeper_core::redaction::Redactor::empty(),
+    )
+    .expect("task");
+    let error = db.create_project(&draft, 2, &[]).expect_err("state");
+    assert_eq!(error.label(), "project_has_state");
+    let mut other_case = draft.clone();
+    other_case.slug = Some("APP".into());
+    other_case.adopt = true;
+    let error = db.create_project(&other_case, 2, &[]).expect_err("case");
+    assert_eq!(error.label(), "project_has_state");
+    assert!(!roots.path().join("app").exists());
+    draft.adopt = true;
+    assert!(db.create_project(&draft, 2, &[]).expect("adopt").adopted);
 }

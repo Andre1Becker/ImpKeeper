@@ -136,11 +136,11 @@ enum Command {
         #[arg(long, value_enum, default_value = "citation")]
         scenario: runtime_fixture::Scenario,
     },
-    /// Run one eligible durable task through the headless runner on a loopback provider route.
     /// Create and list projects.
     Project(registry_command::ProjectArgs),
     /// Create and list agent profiles.
     Profile(registry_command::ProfileArgs),
+    /// Run one eligible durable task through the headless runner on a loopback provider route.
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
     Serve(Box<serve::ServeArgs>),

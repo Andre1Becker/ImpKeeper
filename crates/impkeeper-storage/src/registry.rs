@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -61,6 +61,17 @@ pub struct ProjectDraft {
     pub root: String,
     pub policy_preset: String,
     pub agent_profile: String,
+    /// Take over state already stored under this project id.
+    #[serde(default)]
+    pub adopt: bool,
+}
+
+/// A validated project and whether it takes over stored state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannedProject {
+    #[serde(flatten)]
+    pub record: Project,
+    pub adopted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,6 +104,8 @@ pub enum RegistryError {
     AlreadyExists,
     #[error("unknown_agent_profile")]
     UnknownAgentProfile,
+    #[error("project_has_state")]
+    ProjectHasState,
     #[error("registry_unavailable")]
     Sqlite(#[from] rusqlite::Error),
 }
@@ -103,6 +116,7 @@ impl RegistryError {
             Self::Invalid(label) => label,
             Self::AlreadyExists => "already_exists",
             Self::UnknownAgentProfile => "unknown_agent_profile",
+            Self::ProjectHasState => "project_has_state",
             Self::Sqlite(_) => "registry_unavailable",
         }
     }
@@ -114,6 +128,40 @@ fn line(value: &str, max: usize, label: &'static str) -> Result<String, Registry
         return Err(RegistryError::Invalid(label));
     }
     Ok(value.to_string())
+}
+
+/// Refuses well-known credential shapes. A narrow screen, not a detector: the
+/// registry contracts list what passes.
+fn screen(value: &str) -> Result<(), RegistryError> {
+    // Prefix and the minimum length of the whole token.
+    const SHAPES: [(&str, usize); 12] = [
+        ("sk-", 23),
+        ("ghp_", 24),
+        ("gho_", 24),
+        ("ghu_", 24),
+        ("ghs_", 24),
+        ("ghr_", 24),
+        ("github_pat_", 30),
+        ("glpat-", 26),
+        ("xoxb-", 20),
+        ("xoxp-", 20),
+        ("AKIA", 20),
+        ("AIza", 39),
+    ];
+    let private_key = value.contains("-----BEGIN") && value.contains("PRIVATE KEY-----");
+    let token = value
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+        .any(|token| {
+            SHAPES
+                .iter()
+                .any(|(prefix, min)| token.len() >= *min && token.starts_with(prefix))
+                // A JSON web token.
+                || (token.len() >= 40 && token.starts_with("eyJ") && token.matches('.').count() == 2)
+        });
+    if private_key || token {
+        return Err(RegistryError::Invalid("secret_in_record"));
+    }
+    Ok(())
 }
 
 /// The given slug, or one derived from the name. Same alphabet as a project id.
@@ -155,6 +203,12 @@ impl AgentProfileDraft {
             .as_deref()
             .map(|model| line(model, MAX_MODEL_CHARS, "invalid_preferred_model"))
             .transpose()?;
+        for text in [&name, &slug, &instructions]
+            .into_iter()
+            .chain(preferred_model.as_ref())
+        {
+            screen(text)?;
+        }
         let autonomy_level = self
             .autonomy_level
             .as_deref()
@@ -204,6 +258,8 @@ impl ProjectDraft {
     pub fn resolve(&self, created_at: i64) -> Result<Project, RegistryError> {
         let name = line(&self.name, MAX_NAME_CHARS, "invalid_name")?;
         let slug = slug(self.slug.as_deref(), &name)?;
+        screen(&name)?;
+        screen(&slug)?;
         if !POLICY_PRESETS.contains(&self.policy_preset.as_str()) {
             return Err(RegistryError::Invalid("invalid_policy_preset"));
         }
@@ -218,6 +274,131 @@ impl ProjectDraft {
             created_at,
         })
     }
+}
+
+/// Canonical form of a path that may not exist yet.
+fn canonical(path: &Path) -> PathBuf {
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return found;
+    }
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical(parent).join(name),
+        _ => path,
+    }
+}
+
+/// Whether one path equals, contains or lies inside the other.
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Refuses a root that reaches the filesystem root, the home directory, a
+/// protected file or another project's root.
+fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<(), RegistryError> {
+    const REFUSED: RegistryError = RegistryError::Invalid("invalid_root");
+    // Also refuses a root above the home directory; below it is fine.
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    if root.parent().is_none() || home.is_some_and(|h| canonical(Path::new(&h)).starts_with(root)) {
+        return Err(REFUSED);
+    }
+    // The state database and the service's default session store beside it.
+    let db = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let sessions = db.as_ref().map(|path| {
+        let mut path = path.clone().into_os_string();
+        path.push(".sessions");
+        PathBuf::from(path)
+    });
+    if protected
+        .iter()
+        .chain(db.iter())
+        .chain(sessions.iter())
+        .any(|path| paths_overlap(root, &canonical(path)))
+    {
+        return Err(REFUSED);
+    }
+    let mut statement = conn.prepare("SELECT root_path FROM projects")?;
+    let others = statement.query_map([], |row| row.get::<_, String>(0))?;
+    for other in others {
+        if paths_overlap(root, Path::new(&other?)) {
+            return Err(REFUSED);
+        }
+    }
+    Ok(())
+}
+
+/// Whether any table of the state database holds rows of this project id:
+/// `(any case, exact)`.
+fn stored_state(conn: &Connection, slug: &str) -> Result<(bool, bool), rusqlite::Error> {
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'project_id'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let (mut any, mut exact) = (false, false);
+    for table in tables {
+        let (found, same): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COUNT(CASE WHEN project_id = ?1 COLLATE BINARY THEN 1 END)
+                 FROM \"{table}\" WHERE project_id = ?1 COLLATE NOCASE"
+            ),
+            [slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        any |= found > same;
+        exact |= same > 0;
+    }
+    Ok((any, exact))
+}
+
+/// Every creation check, read-only; the record carries the canonical root and
+/// the stored spelling of its profile.
+fn plan(
+    conn: &Connection,
+    draft: &ProjectDraft,
+    created_at: i64,
+    protected: &[PathBuf],
+) -> Result<PlannedProject, RegistryError> {
+    let mut record = draft.resolve(created_at)?;
+    record.agent_profile = conn
+        .query_row(
+            "SELECT slug FROM agent_profiles WHERE slug = ?1",
+            [&record.agent_profile],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(RegistryError::UnknownAgentProfile)?;
+    if conn
+        .query_row(
+            "SELECT 1 FROM projects WHERE slug = ?1",
+            [&record.slug],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some()
+    {
+        return Err(RegistryError::AlreadyExists);
+    }
+    let root = canonical(&check_root(&record.root)?);
+    check_reach(conn, &root, protected)?;
+    record.root = root
+        .to_str()
+        .ok_or(RegistryError::Invalid("invalid_root"))?
+        .to_string();
+    // State under another spelling would not follow the new id: never adopted.
+    let (other_case, exact) = stored_state(conn, &record.slug)?;
+    if other_case || (exact && !draft.adopt) {
+        return Err(RegistryError::ProjectHasState);
+    }
+    Ok(PlannedProject {
+        record,
+        adopted: exact,
+    })
 }
 
 fn unique(error: rusqlite::Error) -> RegistryError {
@@ -274,56 +455,60 @@ impl Database {
         Ok(profile)
     }
 
+    /// Validates a project against the stored records without writing.
+    /// `protected` names further files no root may reach.
+    pub fn plan_project(
+        &self,
+        draft: &ProjectDraft,
+        created_at: i64,
+        protected: &[PathBuf],
+    ) -> Result<PlannedProject, RegistryError> {
+        plan(&self.conn, draft, created_at, protected)
+    }
+
     /// Records a project; a missing root directory is created (and removed
     /// again when the record cannot be written).
     pub fn create_project(
         &mut self,
         draft: &ProjectDraft,
         created_at: i64,
-    ) -> Result<Project, RegistryError> {
-        const REFUSED: RegistryError = RegistryError::Invalid("invalid_root");
-        let mut project = draft.resolve(created_at)?;
-        if !self.has_agent_profile(&project.agent_profile)? {
-            return Err(RegistryError::UnknownAgentProfile);
-        }
-        if self.has_project(&project.slug)? {
-            return Err(RegistryError::AlreadyExists);
-        }
-        let path = check_root(&project.root)?;
+        protected: &[PathBuf],
+    ) -> Result<PlannedProject, RegistryError> {
+        // Checks and insert share one write transaction.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let planned = plan(&tx, draft, created_at, protected)?;
+        let project = &planned.record;
+        let path = Path::new(&project.root);
         let created = !path.is_dir();
         if created {
-            std::fs::create_dir(&path).map_err(|_| REFUSED)?;
+            std::fs::create_dir(path).map_err(|_| RegistryError::Invalid("invalid_root"))?;
         }
-        let inserted = std::fs::canonicalize(&path)
-            .ok()
-            .and_then(|root| root.to_str().map(str::to_string))
-            .ok_or(REFUSED)
-            .and_then(|root| {
-                project.root = root;
-                self.conn
-                    .execute(
-                        "INSERT INTO projects (slug, name, root_path, policy_preset,
-                             data_class, agent_profile, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                        params![
-                            project.slug,
-                            project.name,
-                            project.root,
-                            project.policy_preset,
-                            project.data_class,
-                            project.agent_profile,
-                            project.created_at
-                        ],
-                    )
-                    .map_err(unique)
-            });
+        let inserted = tx
+            .execute(
+                "INSERT INTO projects (slug, name, root_path, policy_preset,
+                     data_class, agent_profile, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    project.slug,
+                    project.name,
+                    project.root,
+                    project.policy_preset,
+                    project.data_class,
+                    project.agent_profile,
+                    project.created_at
+                ],
+            )
+            .map_err(unique)
+            .and_then(|_| tx.commit().map_err(RegistryError::Sqlite));
         if let Err(error) = inserted {
             if created {
-                let _ = std::fs::remove_dir(&path);
+                let _ = std::fs::remove_dir(path);
             }
             return Err(error);
         }
-        Ok(project)
+        Ok(planned)
     }
 
     /// At most `limit` agent profiles in ascending slug order.
