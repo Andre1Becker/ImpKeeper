@@ -9,3 +9,5 @@ The alternative, letting the running service adopt new projects, would let a pai
 No security or autonomy override is stored or editable, so no path skips the Q309 confirmation; the autonomy level is chosen only at creation, from a default that is already the widest.
 
 Creating projects and profiles before setup activation deviates from Q303 until WP01 delivers the setup record (Q355 orders this slice first).
+
+The manifest adds one compiled-in Rust crate, `toml`, to the CLI only; it introduces no runtime service or toolkit (ADR 0011).
