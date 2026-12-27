@@ -563,3 +563,45 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Acceptance:** two builds give equal archives; checksums match the unpacked files; licence texts are included; a real `impkeeper serve --api-ui-dir` serves every unpacked file unchanged; missing index, symlink and missing notice are refused.
 - **Result (local, fixture-backed):** `python3 scripts/check-ui-package.py` passed all nine checks with 26 bundle files; archive about 1.86 MB. Independent review found the unlisted Vite/Rolldown helpers, packaging with missing licence texts, a possible hang of the check and packaging of files the service refuses; all are fixed. The refusal cases are manual runs, not CI. Manual negative runs exited 1 for a symlink in the bundle, a removed `index.html` and a changed dependency version. The first lockfile check found `scheduler` 0.28.0 shipped without a notice; the row is added.
 - **Not covered:** signing, SBOM, binaries, systemd unit, distribution packages (WP15); cross-host byte equality; no browser run from the unpacked archive (the served bytes equal the build).
+
+## Current slice — pair a phone from the web UI, device list and revocation
+
+- **Status:** proposed under the standing owner approval (2026-12-27). Basis: [Round 31](../../round-31-decisions.md) Q341, Q342, Q344, Q345 (without its re-authentication clause, [Round 32](../../round-32-decisions.md) Q347), [ADR 0173](../../adr/0173-pairing-and-worker-node-identity.md), [ADR 0175](../../adr/0175-wp02-worker-node-credential.md), [ADR 0176](../../adr/0176-wp13-web-device-management.md).
+- **Prerequisite:** met by the accepted [QR pairing](WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) and [worker pairing](WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) slices.
+- **Objective:** a paired owner pairs a phone from the live view, sees every paired device and worker node, revokes any of them and confirms a waiting worker.
+- **Non-goals:** issuing worker pairing codes from the browser, the code fallback for phones, renaming devices, passkeys, the Android app (WP16), any change to session lifetime.
+
+### Shared contract (remote boundary contract 4, interface contract 48)
+
+| Route | Read-only service | Behaviour |
+|---|---|---|
+| `GET /api/v1/admin/devices` | served | Unrevoked, unexpired devices and pending or confirmed workers, newest first, at most 100 of each with a truncation flag; marks the current device; reports whether pairing a phone and confirming are available |
+| `POST /api/v1/admin/pairing-link` `{"project_id"}` | refused | Issues a QR pairing token as `impkeeper pair qr` does (600 s, replaces the previous unused one) and returns the QR module rows, origin and expiry, never the token or link as text |
+| `POST /api/v1/admin/workers/confirm` `{"worker_id"}` | refused | Confirms one waiting worker; `409 not_waiting` otherwise |
+| `POST /api/v1/admin/workers/revoke` `{"worker_id"}` | served | Revokes one worker |
+| `POST /api/v1/auth/revoke-session` | served | Existing route, used for devices |
+
+- Every route needs an owner session; `POST` needs the existing `X-CSRF-Token` and allowlisted `Origin`. A worker credential is refused.
+- The link origin is the configured `--api-allowed-origin` entry matching the request's `Origin`, and must be `https`. `Host` and forwarded headers are never used.
+- Pairing a phone needs the durable enrollment-token store (`503 source_unavailable` without it).
+- Every accepted and refused request writes a metadata-only audit row. Issuing a link and confirming a worker write their row first and do nothing when that fails.
+- Page: a "Devices" card, loaded on demand. Revoking and confirming take two actions. The QR code disappears on expiry, on hiding and when the view disconnects.
+
+### Allowed files and tools
+
+- `crates/impkeeper-security/` (`remote.rs`, a new pairing-link module, `Cargo.toml` for the already used `qrcode` crate, tests), `crates/impkeeper-cli/src/pair.rs`, `Cargo.lock`, `ui/`, the security and interface contracts, `docs/runbooks/lan-tls.md`, ADR 0176 and indexes. Local tools and synthetic fixtures only.
+
+### Acceptance
+
+| Check | Proof |
+|---|---|
+| Link pairs once, replaces the previous one, expires | Route tests with an injected clock |
+| Origin | `Host` has no influence; non-`https` and unlisted origins issue nothing |
+| Owner, CSRF, origin, read-only, worker credential | Route tests including the fail-closed worker test |
+| No leak | Token absent from audit rows and store bytes; response and page carry no token text |
+| List, revoke, confirm | Route tests, Vitest and a Chromium spec with two-step confirmation and current-device mark |
+| Accessibility | Axe and keyboard check in the Chromium spec, listed in `ui/flake-policy.json` |
+
+### Budget
+
+Cap of 4 agent-hours, €0 external spend, one independent review.
