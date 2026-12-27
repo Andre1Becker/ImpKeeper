@@ -329,6 +329,23 @@ fn refusals_write_nothing() {
             );
         }
     }
+    f.orch
+        .database_mut()
+        .create_task(PROJECT, "task-c", &f.clock, &Redactor::empty())
+        .expect("task");
+    let sibling = FileChangeScope {
+        task_id: "task-c",
+        expected_version: 1,
+        proof: None,
+        ..good
+    };
+    assert_eq!(
+        label(
+            f.orch
+                .revert_file_change(&f.root, &sibling, "mine", &f.clock)
+        ),
+        "file_change_unknown"
+    );
     assert_eq!(f.get("a"), Some(b"two".to_vec()));
 
     f.orch

@@ -1496,7 +1496,7 @@ Sentences moved verbatim from the [runner contract](../../contracts/runner-contr
 ## Implemented slice — reversible worktree file changes (fixture-backed)
 
 - **Scope:** [ADR 0182](../../adr/0182-wp05-reversible-file-changes.md), orchestrator contract 46, schema 41 (`0041_task_file_changes.sql`). Proposal in the [package brief](../WP05-orchestrator.md#implemented-slice--reversible-worktree-file-changes).
-- **Fixture evidence:** `crates/impkeeper-orchestrator/tests/reversible_file_changes.rs`, 5 tests: round trips, later edit and later change, refusals with unchanged bytes, crash windows (unwritten intent, lost `applied` or `reverted` update, failed revert write) and upgrade from schema 40. Lost updates are simulated with a SQLite trigger, not a process kill.
+- **Fixture evidence:** `crates/impkeeper-orchestrator/tests/reversible_file_changes.rs`, 5 tests: round trips, later edit and later change, refusals with unchanged bytes, crash windows (unwritten intent, lost `applied` or `reverted` update, failed revert write) and upgrade from schema 40. Lost updates are simulated with a SQLite trigger, not a process kill. The same-project foreign-task case was added after the workspace run; only this test file was rerun.
 - **Gates (local, 2026-12-27):** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-targets --no-fail-fast` (run with `--offline`). No remote CI, independent review or live evidence.
 - **Remaining:** no production caller; see the ADR consequences for race, retention and unresolved-change limits.
 
