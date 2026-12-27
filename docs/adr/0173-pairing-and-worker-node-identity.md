@@ -1,6 +1,6 @@
 # ADR 0173: Device pairing and worker-node identity
 
-**Status: accepted** (2026-12-26, [Round 31](../round-31-decisions.md) Q339-Q346). QR phone pairing is implemented ([WP02 slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code)); pairing codes and worker-node identity are not.
+**Status: accepted** (2026-12-26, [Round 31](../round-31-decisions.md) Q339-Q346). QR phone pairing is implemented ([WP02 slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code)); Worker-node pairing by code and its identity are implemented ([slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only)); the code fallback for phones and the web UI confirmation are not.
 
 ## Context
 

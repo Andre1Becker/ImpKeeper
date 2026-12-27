@@ -2,6 +2,56 @@
 
 Post-closure evidence for the [WP02 brief](../WP02-security-vault.md). The package closed on 2026-12-16; its original result stays in the brief. This slice evidence is local and fixture-only, not live evidence.
 
+## Accepted slice — pair a worker node by code (identity only)
+
+- **Status:** accepted under the standing owner approval (2026-12-27). [Implementation CI 52039853626](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52039853626) on `724713b` passed commit-policy, checks, UI and desktop. Fixture evidence only; no two-machine LAN check. Basis: [Round 31](../../round-31-decisions.md) Q343, Q344, Q345 (without its re-authentication clause, [Round 32](../../round-32-decisions.md) Q347) and Q346, [ADR 0173](../../adr/0173-pairing-and-worker-node-identity.md), [ADR 0175](../../adr/0175-wp02-worker-node-credential.md).
+- **Objective:** the operator prints a short code on the server, enters it on another machine after comparing the server certificate fingerprint, confirms the waiting worker on the server, and that machine can then report its status and nothing else.
+- **Non-goals:** remote execution, a web UI (slice 4), web API routes for confirming or listing workers, the code fallback for phones (open, needs the UI), mutual TLS, certificate distribution.
+
+### Shared contract (agree before parallel work)
+
+- Code: eight Crockford Base32 characters shown as `XXXX-XXXX`, read case-insensitively with or without the hyphen; single use, 600 seconds, one active code (a new one replaces it), invalidated by the fifth wrong code presented, whoever sent it. Only its hash is stored.
+- Server commands: `impkeeper pair code --session-store <path> --tls-cert <pem> --audit-db <path>` prints the code, its expiry and the SHA-256 fingerprint of the served certificate. `impkeeper pair pending --session-store <path>` lists waiting workers with name, type and source address. `impkeeper pair confirm --session-store <path> --worker <id> --audit-db <path>` confirms one. A waiting request lapses after 600 seconds.
+- Device list: `enrollment devices` also lists workers; `enrollment revoke --session <id>` also accepts a worker id; `enrollment contain` also revokes every worker and the active code.
+- Routes: `POST /api/v1/worker/pair` (header `X-Pairing-Code`, body `{"name","type"}`) returns a worker id and a `worker-` credential in a waiting state. `POST /api/v1/worker/status` (`Authorization: Bearer`, body `{"status": "idle"|"busy"|"error"}`) is the only route the credential opens, and only after confirmation. Both use the existing proxy/host allowlist and per-peer lockout; a known worker credential is looked up before the lockout.
+- Identity: workers live in their own tables of the session store file. No owner route reads them, so the credential is refused everywhere else.
+- Worker commands: `impkeeper worker pair --url <https-origin> --name <text> --type <word> --state <path>` shows the received fingerprint, waits for `yes`, then reads the code from standard input and writes a mode-0600 state file. `impkeeper worker status --state <path> --status <word>` uses only the pinned certificate.
+- Audit: rows for code issue, every pairing attempt, confirm, revoke and containment; `pair qr --audit-db <path>` (optional) records QR issuance. Accepted status reports are not audited.
+
+### Allowed files and tools
+
+- `crates/impkeeper-security/src/` (`remote.rs`, `session_store.rs`, `certificate.rs`, new worker modules), `crates/impkeeper-cli/src/` (`main.rs`, `pair.rs`, `enrollment.rs`, a new `worker.rs`) and tests.
+- Security and runner operator contracts, `docs/runbooks/lan-tls.md`, ADR 0175. No new third-party dependency. Local tools and synthetic fixtures only.
+
+### Acceptance
+
+| Check | Proof |
+|---|---|
+| Code form, single use, expiry, replacement, five wrong codes | Store tests with an injected clock; route tests for the wire answers |
+| Pending until confirmed | Status is refused before confirmation and accepted after it |
+| No owner rights | The credential is tried as cookie, CSRF, enrollment and bearer header on every owner route, read-only and write-capable: all refused, no state change |
+| Revocation and containment | Status is refused after `enrollment revoke` and `contain` |
+| Certificate pinning | Real-process test: the worker refuses another certificate and sends no code or credential to it; declining the fingerprint sends nothing |
+| Audit and leaks | Rows exist for issue, attempts, confirm and revoke; code and credential absent from audit rows and store bytes |
+
+### Budget
+
+Cap of 3 agent-hours, €0 external spend, one independent review.
+
+### Carried forward and risks
+
+- Anyone who can reach the server can use up an active code (accepted in Q343).
+- Behind a reverse proxy the shown source address is the proxy's and the pinned certificate is the proxy's.
+- A changed certificate requires pairing again (Q346).
+- Residual risk: a reader of the session store can brute-force the 40-bit code from its unsalted hash within the 10 minutes ([ADR 0175](../../adr/0175-wp02-worker-node-credential.md)).
+
+### Local result — 2026-12-27
+
+- **Built:** the shared contract above (`pair code|pending|confirm`, `worker pair|status`, the two worker routes, worker tables, pinned client, device-list, revoke and containment integration).
+- **Independent review:** approved with one important and seven minor findings, all fixed: the operator confirms only the id the worker printed; a known credential is looked up before the lockout; the state file is created before the code is spent and must be owner-only to be read; the client has a connect timeout and an overall deadline; worker table definitions are checked; the offline brute-force risk is documented; tests added for proxy/host and query-string refusal and for a confirmed worker after containment.
+- **Gates (local):** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --all-targets --locked --no-fail-fast` (1649 passed, 0 failed, 0 ignored, 122 targets), `cargo deny check`, `docs_links` and `git diff --check` passed. No UI change, so no UI gates.
+- **Limits:** loopback fixtures only; no two-machine or live LAN check. The connect timeout does not cover host name resolution. The phone code fallback and web confirmation stay open.
+
 ## Slice — trusted-host emergency-stop release grant check
 
 **Status: accepted under standing owner approval with fixture evidence and passing implementation CI [51944130385](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51944130385) on `e1e0a1f` (`commit-policy`, `checks`, `ui`, `desktop`).** No live-evidence gate is closed.
