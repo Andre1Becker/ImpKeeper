@@ -181,3 +181,4 @@
 | [0177](0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan`: fail-closed search of retained files for every stored credential, printing paths and counts only; runner contract 36 |
 | [0178](0178-wp05-automatic-impact-admission.md) | Admit the runner's tool against a configured impact budget before the provider turn; over budget parks the task until approval and explicit resume | accepted |
 | [0179](0179-wp05-checkpoint-fork.md) | Fork a task from a recorded checkpoint; guard journalled effects across the fork family; uncertain effects block the fork | accepted |
+| [0180](0180-wp05-agent-arbitration.md) | Arbitrate conflicting non-write agent results by evidence, independent review or owner; never by majority | accepted |
