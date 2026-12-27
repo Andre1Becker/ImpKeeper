@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: planned — brief drafted; no slice proposed or implemented
+- Status: in progress — slice 1 (projects and agent profiles) implemented with local fixture evidence, CI pending; slices 2–4 not proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -21,6 +21,22 @@ Planned slices, in order. Each needs its own proposal with allowed files, contra
 
 Contracts to agree before parallel work: project and profile records, conversation and turn records, stream events and their replay cursor.
 
+## Slice 1 proposal — lean projects and agent profiles
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** Create, list and select projects and agent profiles through the CLI, the product API and the live UI.
+
+**Non-goals.** Conversations, agent profile templates (Q307), setup record and first-run wizard, interactive TTY wizard, editing or deleting records, security or autonomy overrides, enforcement of the stored preset, autonomy level, data class or preferred model, budgets, knowledge indexing, serving more than one project per service.
+
+**Contracts.** New [registry contracts](../contracts/registry-contracts.md): records, validation, defaults, manifest version 1 and routes. SQLite schema 42 (additive; `tasks.project_id` gets no foreign key, so existing ids stay valid). Product API contract 19.
+
+**Allowed files.** `migrations/0042_*`; `crates/impkeeper-storage`, `crates/impkeeper-core` (schema version), `crates/impkeeper-security` (`product_api.rs`, `remote.rs`), `crates/impkeeper-cli` (command, tests, schema-version expectations); `Cargo.toml`/`Cargo.lock` (`toml` parser); `ui/packages/design-system`, `ui/apps/web`; contract docs, ADR, this brief, roadmap and indexes. Added during implementation: schema and contract version expectations in existing tests of all crates and in `scripts/mvp/`.
+
+**Budget.** One implementation session; no live provider calls, no paid services.
+
+**Stated, open deviation from Q303.** Q303 refuses `project new`/`profile new` before setup activation. No setup record exists yet and Q355 orders this slice before the wizard, so the commands run without that check. It stays open until WP01 delivers the setup record.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
@@ -35,7 +51,7 @@ Agreed per slice before execution.
 
 ## Slice history
 
-None.
+- Slice 1, 2026-12-27: implemented as proposed on `wp18/projects-profiles` ([registry contracts](../contracts/registry-contracts.md), [ADR 0185](../adr/0185-wp18-project-registry.md)). Local fixture tests only; no live evidence, no CI record yet. Open: the Q303 activation refusal; the interactive TTY wizard; copying a profile (Q307); a project created at run time is not served until a service is started for it, and the service does not read the registry.
 
 ## Result
 

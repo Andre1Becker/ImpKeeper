@@ -1,5 +1,7 @@
 # Interface contracts
 
+**Interface contract 49 (2026-12-27, [ADR 0185](../adr/0185-wp18-project-registry.md)):** the connected live view has a "Projects" card, loaded on demand, that lists projects and agent profiles of the [registry](registry-contracts.md), creates them and links to a project this session serves; other projects are marked as not served. The live product API mirror is version 19.
+
 **Interface contract 48 (2026-12-27, [ADR 0176](../adr/0176-wp13-web-device-management.md)):** the connected live view has a "Devices" card, loaded on demand: paired devices (the current one marked) and worker nodes, revocation and worker confirmation in two actions, and "Pair a phone" with the QR code and expiry. The code disappears on expiry, on Hide and when the view disconnects; revoking the current device ends the view. No token text reaches the page.
 
 **Interface contract 46 (2026-12-26, [ADR 0172](../adr/0172-remove-reauth-durable-device-sessions.md), product API 18):** the live view has no re-authentication form, state or route; clauses below that mention owner re-authentication, its secret or `fresh_reauth_required` are withdrawn. A paired browser connects by itself after a reload or in a new tab (`GET /api/v1/auth/session`), Connect with an empty token reuses the pairing, "Unpair device" revokes it after a confirmation, a service restart no longer ends the session, the release buttons read "Release emergency stop" and "Confirm release", and stop refusals name the emergency stop.
@@ -7,10 +9,10 @@
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 48` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 18` |
+| Interface contract | `UI_CONTRACT_VERSION = 49` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 19` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 48, 2026-12-27, [ADR 0176](../adr/0176-wp13-web-device-management.md): device list, revocation, worker confirmation and phone pairing in the live view |
+| Latest change | Version 49, 2026-12-27, [ADR 0185](../adr/0185-wp18-project-registry.md): projects and agent profiles card in the live view |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
