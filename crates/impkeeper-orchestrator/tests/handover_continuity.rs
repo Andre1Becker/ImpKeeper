@@ -370,7 +370,7 @@ fn paused_task(path: &Path, clock: &FixedClock) -> (Orchestrator, u32) {
 
 #[test]
 fn failover_build_commits_canonical_context_handover_and_continuation() {
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 46);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 47);
     assert_eq!(impkeeper_core::CONTEXT_ENGINE_CONTRACT_VERSION, 7);
     assert_eq!(impkeeper_core::QUOTA_FAILOVER_CONTRACT_VERSION, 8);
     assert_eq!(impkeeper_core::SESSION_HANDOVER_CONTRACT_VERSION, 1);
