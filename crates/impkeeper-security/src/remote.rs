@@ -70,6 +70,8 @@ use crate::worker_store::{
     valid_worker_name,
 };
 
+mod device_admin;
+
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Hard cap on tracked peers in the auth-failure map. A full map never evicts
@@ -1385,9 +1387,15 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     };
 
     if shared.config.product_read_only {
-        // Unpairing only removes access, so a read-only service serves it too.
-        let allowed = (request.method == "GET" && is_product_read_path(&request.path))
-            || (request.method == "POST" && request.path == "/api/v1/auth/revoke-session");
+        // Unpairing and revoking only remove access, so a read-only service
+        // serves them and the device list too.
+        let allowed = (request.method == "GET"
+            && (is_product_read_path(&request.path) || request.path == device_admin::DEVICES_PATH))
+            || (request.method == "POST"
+                && matches!(
+                    request.path.as_str(),
+                    "/api/v1/auth/revoke-session" | device_admin::WORKER_REVOKE_PATH
+                ));
         if !allowed {
             shared.audit(
                 None,
@@ -1678,11 +1686,7 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
         token_hash: token_hash(&session_token),
         session_id: session_id.clone(),
         device_id: format!("device-{n}"),
-        device_name: request
-            .headers
-            .get("x-device-name")
-            .cloned()
-            .unwrap_or_else(|| "enrolled-device".into()),
+        device_name: device_name(request.headers.get("x-device-name")),
         role: "owner".into(),
         created_at: now,
         expires_at: now + SESSION_IDLE_TTL_SECONDS,
@@ -1717,6 +1721,32 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
 }
 
 /// A one-time enrollment token must never be cached.
+/// The client's `X-Device-Name`, shown in device lists: at most 64 characters,
+/// without control or direction-changing characters.
+fn device_name(requested: Option<&String>) -> String {
+    let name: String = requested
+        .map(String::as_str)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+        .take(64)
+        .collect();
+    match name.trim() {
+        "" => "enrolled-device".into(),
+        name => name.into(),
+    }
+}
+
 fn enrollment_token_response(token: &str) -> HttpResponse {
     let mut response = HttpResponse::json(200, json!({"enrollment_token": token}));
     response
@@ -1727,6 +1757,9 @@ fn enrollment_token_response(token: &str) -> HttpResponse {
 
 fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResponse {
     let path = request.path.as_str();
+    if let Some(response) = device_admin::route(shared, request, auth) {
+        return response;
+    }
     if request.method == "GET" && path == SESSION_PATH {
         return handle_session_recovery(shared, request, auth);
     }
@@ -8426,6 +8459,23 @@ mod tests {
             redactor_secrets: &[&str],
             store: Option<Arc<EnrollmentTokenStore>>,
         ) -> (RunningServer, TempDir, TempDir) {
+            let origins = ["https://localhost"];
+            start_product_control_server_with_origins(
+                clock,
+                db_path,
+                redactor_secrets,
+                store,
+                &origins,
+            )
+        }
+
+        fn start_product_control_server_with_origins(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+            store: Option<Arc<EnrollmentTokenStore>>,
+            origins: &[&str],
+        ) -> (RunningServer, TempDir, TempDir) {
             let product_db = open_writer(&clock, db_path, 41);
             let control_db = open_writer(&clock, db_path, 43);
             let cert_dir = tempfile::tempdir().unwrap();
@@ -8442,7 +8492,7 @@ mod tests {
                 tls: Some(tls),
                 trusted_proxies: vec![],
                 allowed_hosts: vec!["localhost".into()],
-                allowed_origins: vec!["https://localhost".into()],
+                allowed_origins: origins.iter().map(|o| (*o).to_string()).collect(),
                 allowed_projects: vec!["project-a".into(), "project-b".into()],
                 product_read_only: false,
                 socket_path: None,
@@ -17993,6 +18043,448 @@ mod tests {
             assert_eq!(blocked, 1);
         }
 
+        mod device_routes {
+            use super::worker_routes::{audit_text, pair_worker, report};
+            use super::*;
+            use crate::worker_store::WorkerState;
+
+            struct Fixture {
+                clock: Arc<FixedClock>,
+                server: RunningServer,
+                cert_dir: TempDir,
+                audit_dir: TempDir,
+                dir: TempDir,
+                store: Arc<EnrollmentTokenStore>,
+                owner: TlsClient,
+            }
+
+            fn fixture() -> Fixture {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let dir = tempfile::tempdir().unwrap();
+                let store =
+                    Arc::new(EnrollmentTokenStore::open(&dir.path().join("tokens.db")).unwrap());
+                let (server, cert_dir, audit_dir) = start_product_control_server_with_store(
+                    Arc::clone(&clock),
+                    &dir.path().join("devices.sqlite"),
+                    &[],
+                    Some(Arc::clone(&store)),
+                );
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                Fixture {
+                    clock,
+                    server,
+                    cert_dir,
+                    audit_dir,
+                    dir,
+                    store,
+                    owner,
+                }
+            }
+
+            fn call(client: &mut TlsClient, method: &str, path: &str, body: &str) -> (u16, Value) {
+                let (status, _, body) = client.send_raw(method, path, &[], body.as_bytes());
+                (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+            }
+
+            const LINK: &str = "/api/v1/admin/pairing-link";
+            const BODY: &str = r#"{"project_id":"project-a"}"#;
+
+            fn decode(modules: &Value) -> String {
+                let rows: Vec<Vec<bool>> = modules
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.as_str().unwrap().chars().map(|c| c == '1').collect())
+                    .collect();
+                const SCALE: usize = 4;
+                let size = (rows.len() + 8) * SCALE;
+                let mut image = rqrr::PreparedImage::prepare_from_greyscale(size, size, |x, y| {
+                    let module = |v: usize| (v / SCALE).checked_sub(4).filter(|v| *v < rows.len());
+                    match (module(x), module(y)) {
+                        (Some(x), Some(y)) if rows[y][x] => 0,
+                        _ => 255,
+                    }
+                });
+                let grids = image.detect_grids();
+                assert_eq!(grids.len(), 1, "one readable QR code");
+                grids[0].decode().expect("decodable QR code").1
+            }
+
+            /// Issues a link and returns the token inside the QR code.
+            fn issue(f: &mut Fixture) -> String {
+                let (status, headers, body) = f.owner.send_raw("POST", LINK, &[], BODY.as_bytes());
+                let text = String::from_utf8_lossy(&body).into_owned();
+                assert_eq!(status, 200, "{text}");
+                assert!(no_store(&headers));
+                assert!(
+                    !text.contains("enroll-") && !text.contains("#pair"),
+                    "{text}"
+                );
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(value["origin"], "https://localhost");
+                assert_eq!(value["expires_in_seconds"], 600);
+                assert_eq!(value["expires_at"], f.clock.now_unix_seconds() + 600);
+                let link = decode(&value["modules"]);
+                let token = link
+                    .strip_prefix("https://localhost/?live=1&project=project-a#pair=")
+                    .unwrap_or_else(|| panic!("unexpected link {link}"));
+                assert!(token.starts_with("enroll-") && token.len() == 71);
+                token.to_string()
+            }
+
+            fn pair(f: &Fixture, token: &str) -> u16 {
+                f.server.shared.auth_failures.lock().unwrap().clear();
+                let mut phone = connect_tls(&f.server, f.cert_dir.path(), "localhost");
+                phone
+                    .send_raw(
+                        "POST",
+                        "/api/v1/auth/enroll",
+                        &[("X-Enrollment-Token", token), ("X-Device-Name", "phone")],
+                        b"",
+                    )
+                    .0
+            }
+
+            #[test]
+            fn a_pairing_link_pairs_once_is_replaced_expires_and_leaves_no_token_text() {
+                let mut f = fixture();
+                let first = issue(&mut f);
+                assert_eq!(pair(&f, &first), 200);
+                assert_eq!(pair(&f, &first), 401);
+                let replaced = issue(&mut f);
+                let current = issue(&mut f);
+                assert_eq!(pair(&f, &replaced), 401);
+                f.clock.advance(599);
+                assert_eq!(pair(&f, &current), 200);
+                let late = issue(&mut f);
+                f.clock.advance(600);
+                assert_eq!(pair(&f, &late), 401);
+                let audit = audit_text(f.audit_dir.path());
+                assert!(
+                    audit.contains(&format!("enrollment {LINK} allowed")),
+                    "{audit}"
+                );
+                for token in [&first, &current, &late] {
+                    assert!(!audit.contains(token.as_str()));
+                    for file in std::fs::read_dir(f.dir.path()).unwrap() {
+                        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                        assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
+                    }
+                }
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn the_link_origin_never_comes_from_the_host_header() {
+                let mut f = fixture();
+                let (status, _, body) = f.owner.send_raw(
+                    "POST",
+                    LINK,
+                    &[
+                        ("Host", "evil.example"),
+                        ("X-Forwarded-Host", "evil.example"),
+                    ],
+                    BODY.as_bytes(),
+                );
+                assert_eq!(status, 200);
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert!(decode(&value["modules"]).starts_with("https://localhost/?"));
+                let before = f.store.counts().unwrap();
+                let (status, _, _) = f.owner.send_raw(
+                    "POST",
+                    LINK,
+                    &[("Origin", "https://evil.example")],
+                    BODY.as_bytes(),
+                );
+                assert_eq!(status, 403);
+                assert_eq!(f.store.counts().unwrap(), before);
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn device_routes_require_owner_csrf_and_valid_bodies() {
+                let mut f = fixture();
+                let before = f.store.counts().unwrap();
+                for body in [
+                    "",
+                    "{}",
+                    r#"{"project_id":"project-a","x":1}"#,
+                    r#"{"project_id":"a b"}"#,
+                ] {
+                    let (status, value) = call(&mut f.owner, "POST", LINK, body);
+                    assert_eq!(
+                        (status, &value["error"]),
+                        (400, &json!("invalid_body")),
+                        "{body}"
+                    );
+                }
+                let (status, _) = call(&mut f.owner, "POST", LINK, r#"{"project_id":"other"}"#);
+                assert_eq!(status, 403);
+                for path in [
+                    "/api/v1/admin/workers/confirm",
+                    "/api/v1/admin/workers/revoke",
+                ] {
+                    let (status, _) = call(&mut f.owner, "POST", path, "{}");
+                    assert_eq!(status, 400, "{path}");
+                }
+                let (status, _) = call(&mut f.owner, "GET", "/api/v1/admin/devices?x=1", "");
+                assert_eq!(status, 400);
+
+                let csrf = std::mem::take(&mut f.owner.csrf);
+                for path in [
+                    LINK,
+                    "/api/v1/admin/workers/confirm",
+                    "/api/v1/admin/workers/revoke",
+                ] {
+                    let (status, _) = call(&mut f.owner, "POST", path, BODY);
+                    assert_eq!(status, 403, "{path}");
+                }
+                f.owner.csrf = csrf;
+
+                f.server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    f.owner.session_id
+                ));
+                for (method, path) in [
+                    ("GET", "/api/v1/admin/devices"),
+                    ("POST", LINK),
+                    ("POST", "/api/v1/admin/workers/confirm"),
+                    ("POST", "/api/v1/admin/workers/revoke"),
+                ] {
+                    let (status, value) = call(&mut f.owner, method, path, BODY);
+                    assert_eq!(
+                        (status, &value["error"]),
+                        (403, &json!("owner required")),
+                        "{path}"
+                    );
+                }
+                assert_eq!(f.store.counts().unwrap(), before);
+                assert!(audit_text(f.audit_dir.path()).contains("owner_required"));
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn an_allowlisted_http_origin_issues_nothing() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let dir = tempfile::tempdir().unwrap();
+                let store =
+                    Arc::new(EnrollmentTokenStore::open(&dir.path().join("tokens.db")).unwrap());
+                let (server, cert_dir, audit_dir) = start_product_control_server_with_origins(
+                    clock,
+                    &dir.path().join("devices.sqlite"),
+                    &[],
+                    Some(Arc::clone(&store)),
+                    &["https://localhost", "http://localhost"],
+                );
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let before = store.counts().unwrap();
+                let (status, _, body) = owner.send_raw(
+                    "POST",
+                    LINK,
+                    &[("Origin", "http://localhost")],
+                    BODY.as_bytes(),
+                );
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    (status, &value["error"]),
+                    (403, &json!("https_origin_required"))
+                );
+                assert_eq!(store.counts().unwrap(), before);
+                assert!(audit_text(audit_dir.path()).contains("https_origin_required"));
+                server.shutdown();
+            }
+
+            #[test]
+            fn an_owner_without_every_configured_project_cannot_issue_a_link() {
+                let mut f = fixture();
+                let before = f.store.counts().unwrap();
+                f.server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '[\"project-a\"]' \
+                     WHERE session_id = '{}'",
+                    f.owner.session_id
+                ));
+                let (status, value) = call(&mut f.owner, "POST", LINK, BODY);
+                assert_eq!(
+                    (status, &value["error"]),
+                    (403, &json!("project not allowed"))
+                );
+                assert_eq!(f.store.counts().unwrap(), before);
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn a_device_name_is_bounded_and_filtered_at_enrollment() {
+                let mut f = fixture();
+                let token = issue(&mut f);
+                let mut phone = connect_tls(&f.server, f.cert_dir.path(), "localhost");
+                let name = format!("ab\u{202e}c\u{7}{}", "x".repeat(100));
+                let headers = [
+                    ("X-Enrollment-Token", token.as_str()),
+                    ("X-Device-Name", name.as_str()),
+                ];
+                let status = phone
+                    .send_raw("POST", "/api/v1/auth/enroll", &headers, b"")
+                    .0;
+                assert_eq!(status, 200);
+                let (_, list) = call(&mut f.owner, "GET", "/api/v1/admin/devices", "");
+                let stored = list["devices"][1]["name"].as_str().unwrap();
+                assert_eq!(stored, format!("abc{}", "x".repeat(61)));
+                assert_eq!(device_name(Some(&"\u{200f} ".into())), "enrolled-device");
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn the_device_list_confirms_and_revokes_workers_and_devices() {
+                let mut f = fixture();
+                let token = issue(&mut f);
+                assert_eq!(pair(&f, &token), 200);
+                let mut worker = connect_tls(&f.server, f.cert_dir.path(), "localhost");
+                let (worker_id, credential) = pair_worker(&f.server, &mut worker);
+
+                let (status, list) = call(&mut f.owner, "GET", "/api/v1/admin/devices", "");
+                assert_eq!(status, 200, "{list}");
+                assert_eq!(list["can_pair_phone"], true);
+                assert_eq!(list["can_confirm_workers"], true);
+                assert_eq!(list["devices_truncated"], false);
+                let devices = list["devices"].as_array().unwrap();
+                assert_eq!(devices.len(), 2);
+                assert_eq!(devices[0]["session_id"], json!(f.owner.session_id));
+                assert_eq!(devices[0]["current"], true);
+                assert_eq!(devices[1]["current"], false);
+                assert_eq!(devices[1]["name"], "phone");
+                assert_eq!(
+                    list["workers"],
+                    json!([{
+                        "worker_id": worker_id,
+                        "name": "build box",
+                        "type": "agent",
+                        "source_address": "127.0.0.1",
+                        "created_at": NOW,
+                        "state": "pending",
+                        "last_status": null,
+                        "last_seen_at": null,
+                    }])
+                );
+                let text = list.to_string();
+                assert!(!text.contains(&token_hash(&credential)) && !text.contains("token_hash"));
+                assert!(!text.contains(&token_hash(&f.owner.cookie)));
+
+                let confirm = "/api/v1/admin/workers/confirm";
+                let revoke = "/api/v1/admin/workers/revoke";
+                let body = json!({ "worker_id": worker_id }).to_string();
+                assert_eq!(call(&mut f.owner, "POST", confirm, &body).0, 200);
+                assert_eq!(
+                    report(&mut worker, &credential, r#"{"status":"idle"}"#),
+                    200
+                );
+                let (status, value) = call(&mut f.owner, "POST", confirm, &body);
+                assert_eq!((status, &value["error"]), (409, &json!("not_waiting")));
+                assert_eq!(call(&mut f.owner, "POST", revoke, &body).0, 200);
+                assert_eq!(
+                    report(&mut worker, &credential, r#"{"status":"idle"}"#),
+                    401
+                );
+                let unknown = r#"{"worker_id":"node-unknown"}"#;
+                assert_eq!(call(&mut f.owner, "POST", revoke, unknown).0, 404);
+
+                let phone = json!({ "session_id": devices[1]["session_id"] }).to_string();
+                let path = "/api/v1/auth/revoke-session";
+                assert_eq!(call(&mut f.owner, "POST", path, &phone).0, 200);
+                let (_, list) = call(&mut f.owner, "GET", "/api/v1/admin/devices", "");
+                assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+                assert_eq!(list["workers"], json!([]));
+                let audit = audit_text(f.audit_dir.path());
+                for row in [
+                    "remote_session /api/v1/admin/devices allowed",
+                    "enrollment /api/v1/admin/workers/confirm allowed",
+                    "enrollment /api/v1/admin/workers/confirm denied",
+                    "session_revoked /api/v1/admin/workers/revoke allowed",
+                    "session_revoked /api/v1/admin/workers/revoke denied",
+                ] {
+                    assert!(audit.contains(row), "{row}: {audit}");
+                }
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn without_an_audit_row_nothing_is_issued_or_confirmed() {
+                let mut f = fixture();
+                let mut worker = connect_tls(&f.server, f.cert_dir.path(), "localhost");
+                let (worker_id, _) = pair_worker(&f.server, &mut worker);
+                let before = f.store.counts().unwrap();
+                rusqlite::Connection::open(f.audit_dir.path().join("audit.db"))
+                    .unwrap()
+                    .execute_batch("DROP TABLE audit_log")
+                    .unwrap();
+                assert_eq!(call(&mut f.owner, "POST", LINK, BODY).0, 503);
+                let body = json!({ "worker_id": worker_id }).to_string();
+                let path = "/api/v1/admin/workers/confirm";
+                assert_eq!(call(&mut f.owner, "POST", path, &body).0, 503);
+                assert_eq!(f.store.counts().unwrap(), before);
+                let workers = f.server.shared.sessions.workers(NOW).unwrap();
+                assert_eq!(workers[0].state, WorkerState::Pending);
+                f.server.shutdown();
+            }
+
+            #[test]
+            fn a_read_only_or_storeless_service_does_not_pair_but_lists_and_revokes() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let dir = tempfile::tempdir().unwrap();
+                let db_path = dir.path().join("devices.sqlite");
+                let (server, cert_dir, _audit) =
+                    start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let (status, value) = call(&mut owner, "POST", LINK, BODY);
+                assert_eq!(
+                    (status, &value["error"]),
+                    (503, &json!("source_unavailable"))
+                );
+                let (_, list) = call(&mut owner, "GET", "/api/v1/admin/devices", "");
+                assert_eq!(list["can_pair_phone"], false);
+                assert_eq!(list["can_confirm_workers"], true);
+                server.shutdown();
+
+                let db = {
+                    let mut random = impkeeper_core::ids::DeterministicRandom::new(17);
+                    impkeeper_storage::Database::open_migrated(
+                        &db_path,
+                        clock.as_ref(),
+                        &mut random,
+                    )
+                    .unwrap()
+                };
+                let (server, cert_dir, _audit) = start_product_server_with_scope(
+                    clock,
+                    Arc::new(StorageProductData::new(db)),
+                    &[],
+                    vec!["project-a".into()],
+                    true,
+                );
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let (status, list) = call(&mut owner, "GET", "/api/v1/admin/devices", "");
+                assert_eq!(status, 200);
+                assert_eq!(list["can_pair_phone"], false);
+                assert_eq!(list["can_confirm_workers"], false);
+                for path in [LINK, "/api/v1/admin/workers/confirm"] {
+                    let (status, value) = call(&mut owner, "POST", path, BODY);
+                    assert_eq!(
+                        (status, &value["error"]),
+                        (403, &json!("route_not_allowed"))
+                    );
+                }
+                let mut worker = connect_tls(&server, cert_dir.path(), "localhost");
+                let (worker_id, _) = pair_worker(&server, &mut worker);
+                let body = json!({ "worker_id": worker_id }).to_string();
+                let path = "/api/v1/admin/workers/revoke";
+                assert_eq!(call(&mut owner, "POST", path, &body).0, 200);
+                server.shutdown();
+            }
+        }
+
         mod worker_routes {
             use super::*;
             use crate::worker_store::{WorkerState, normalize_pairing_code};
@@ -18017,7 +18509,7 @@ mod tests {
                 )
             }
 
-            fn report(client: &mut TlsClient, credential: &str, body: &str) -> u16 {
+            pub(super) fn report(client: &mut TlsClient, credential: &str, body: &str) -> u16 {
                 let bearer = format!("Bearer {credential}");
                 client
                     .send_raw(
@@ -18030,7 +18522,10 @@ mod tests {
             }
 
             /// Pairs one worker over the wire and returns (worker id, credential).
-            fn pair_worker(server: &RunningServer, client: &mut TlsClient) -> (String, String) {
+            pub(super) fn pair_worker(
+                server: &RunningServer,
+                client: &mut TlsClient,
+            ) -> (String, String) {
                 server
                     .shared
                     .sessions
@@ -18048,7 +18543,7 @@ mod tests {
                 )
             }
 
-            fn audit_text(dir: &Path) -> String {
+            pub(super) fn audit_text(dir: &Path) -> String {
                 let conn = rusqlite::Connection::open(dir.join("audit.db")).unwrap();
                 let mut statement = conn
                     .prepare(
@@ -18189,6 +18684,10 @@ mod tests {
                 ("GET", "/api/v1/projects/project-a/extensions"),
                 ("POST", "/api/v1/projects/project-a/interactive/start"),
                 ("POST", "/api/v1/auth/enroll"),
+                ("GET", "/api/v1/admin/devices"),
+                ("POST", "/api/v1/admin/pairing-link"),
+                ("POST", "/api/v1/admin/workers/confirm"),
+                ("POST", "/api/v1/admin/workers/revoke"),
                 ("GET", "/api/v1/worker/status"),
                 ("GET", "/api/v1/worker/pair"),
                 ("POST", "/api/v1/worker/other"),

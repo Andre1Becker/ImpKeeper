@@ -1272,9 +1272,12 @@ export async function revokeLiveSession(input: {
     return { ok: false, label: 'network_error' };
   }
   // 401: the service already refuses this session, so nothing is left to revoke.
-  return response.status === 200 || response.status === 401
-    ? { ok: true, value: true }
-    : { ok: false, label: LIVE_PAYLOAD_INVALID };
+  if (response.status === 200 || response.status === 401) {
+    return { ok: true, value: true };
+  }
+  const body = await readJsonBody(response);
+  const error = body.ok && isRecord(body.value) ? body.value.error : undefined;
+  return { ok: false, label: typeof error === 'string' ? error : LIVE_PAYLOAD_INVALID };
 }
 
 type JsonBodyResult = { ok: true; value: unknown } | { ok: false; label: string };

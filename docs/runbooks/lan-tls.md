@@ -188,7 +188,7 @@ Record the second-device demonstration separately from fixtures: device, LAN add
 
 ## Paired devices
 
-A paired device stays valid across restarts until it is revoked or unused for 30 days. The store (`--api-session-store`, default `<db>.sessions`, mode 0600) keeps only token hashes. The web UI unpairs the current browser only. The API can revoke another device if its session ID is already known; to list and revoke a lost device, use the service host:
+A paired device stays valid across restarts until it is revoked or unused for 30 days. The store (`--api-session-store`, default `<db>.sessions`, mode 0600) keeps only token hashes. In the web UI, **Devices → Load devices** in a connected live view lists devices and worker nodes, revokes any of them and confirms a waiting worker. **Pair a phone** shows the same kind of QR code as `pair qr`; it needs a write-enabled service with `--api-enrollment-token-store`, and the code points to the HTTPS address the browser itself uses, so open the view under an address the phone can reach. On the service host the same is possible with:
 
 ```bash
 impkeeper enrollment devices --session-store <db>.sessions

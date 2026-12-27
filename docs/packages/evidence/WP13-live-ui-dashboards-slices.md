@@ -584,7 +584,8 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - Every route needs an owner session; `POST` needs the existing `X-CSRF-Token` and allowlisted `Origin`. A worker credential is refused.
 - The link origin is the configured `--api-allowed-origin` entry matching the request's `Origin`, and must be `https`. `Host` and forwarded headers are never used.
 - Pairing a phone needs the durable enrollment-token store (`503 source_unavailable` without it).
-- Every accepted and refused request writes a metadata-only audit row. Issuing a link and confirming a worker write their row first and do nothing when that fails.
+- Audit rows are metadata only: success of the list, link, confirm and worker revoke, and refusals for role, input, project, origin, store availability, worker state or unknown worker id. A `503` storage failure may leave only the `started` row or none; the existing `revoke-session` route records successful revocations only. Issuing a link and confirming a worker write their row first and do nothing when that fails.
+- The paired device gets every configured project, so only a session holding all of them may issue a link.
 - Page: a "Devices" card, loaded on demand. Revoking and confirming take two actions. The QR code disappears on expiry, on hiding and when the view disconnects.
 
 ### Allowed files and tools

@@ -7,14 +7,13 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
+use impkeeper_security::enrollment::is_https_origin;
 use impkeeper_security::worker_client::{WorkerServer, pinned_post, server_fingerprint};
 use impkeeper_security::worker_store::{
     normalize_pairing_code, valid_worker_kind, valid_worker_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-use crate::pair::is_https_origin;
 
 const MAX_STATE_BYTES: u64 = 4096;
 

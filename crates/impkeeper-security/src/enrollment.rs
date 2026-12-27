@@ -67,6 +67,55 @@ pub fn validate_enrollment_token_text(raw: &str) -> Option<&str> {
     Some(trimmed)
 }
 
+/// Exactly `https://host[:port]`: no user info, path, query or fragment.
+pub fn is_https_origin(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (host_ok, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let Some((host, after)) = rest.split_once(']') else {
+                return false;
+            };
+            let port = match after.strip_prefix(':') {
+                Some(port) => Some(port),
+                None if after.is_empty() => None,
+                None => return false,
+            };
+            (host.parse::<std::net::Ipv6Addr>().is_ok(), port)
+        }
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            let host_ok = !host.is_empty()
+                && host.len() <= 253
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            (host_ok, port)
+        }
+    };
+    host_ok
+        && port.is_none_or(|port| {
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0)
+        })
+}
+
+/// The project id form the live view accepts.
+pub fn is_project_id(project: &str) -> bool {
+    (1..=64).contains(&project.len())
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The QR pairing link: the token travels in the fragment (ADR 0173).
+pub fn pairing_link(origin: &str, project: &str, token: &str) -> String {
+    format!("{origin}/?live=1&project={project}#pair={token}")
+}
+
 /// Generate a one-time enrollment token from 32 OS-random bytes encoded as 64
 /// lowercase hex characters with the `enroll-` prefix.
 pub fn generate_enrollment_token() -> Result<String, EnrollmentTokenError> {

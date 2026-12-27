@@ -3692,3 +3692,84 @@ test('a second QR link in an open tab is handled by a reload', async ({ page }) 
   expect(tokens).toEqual([token]);
   expect(page.url()).not.toContain('#');
 });
+
+test('the owner pairs a phone and manages devices by keyboard with two-step confirmation', async ({
+  page,
+}) => {
+  await installLiveRoutes(page);
+  const posts: string[] = [];
+  const device = (id: string, name: string, current: boolean) => ({
+    session_id: id,
+    name,
+    role: 'owner',
+    created_at: 1_767_225_600,
+    expires_at: 1_769_817_600,
+    current,
+  });
+  await page.route(/\/api\/v1\/(admin\/|auth\/revoke-session)/, async (route) => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      posts.push(`${new URL(request.url()).pathname} ${request.postData()}`);
+    }
+    const body = request.url().endsWith('/admin/devices')
+      ? {
+          devices_truncated: false,
+          workers_truncated: false,
+          can_pair_phone: true,
+          can_confirm_workers: true,
+          devices: [device('session-2', 'laptop', true), device('session-3', 'phone', false)],
+          workers: [
+            {
+              worker_id: 'node-1',
+              name: 'build box',
+              type: 'agent',
+              source_address: '192.0.2.7',
+              created_at: 1_767_225_600,
+              state: 'pending',
+              last_status: null,
+              last_seen_at: null,
+            },
+          ],
+        }
+      : request.url().endsWith('/admin/pairing-link')
+        ? {
+            origin: 'https://impkeeper.example',
+            expires_at: 1_767_226_200,
+            expires_in_seconds: 600,
+            modules: Array.from({ length: 21 }, (_, row) => (row % 2 === 0 ? '1' : '0').repeat(21)),
+          }
+        : { ok: true };
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await page.getByTestId('live-devices-load').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-device-session-2')).toContainText('This device');
+  await page.getByTestId('live-pair-phone').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-pair-qr')).toBeVisible();
+
+  const revoke = page.getByTestId('live-device-revoke-session-3');
+  await revoke.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-devices-action-close')).toBeFocused();
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(revoke).toBeFocused();
+  expect(posts.filter((post) => post.includes('revoke'))).toEqual([]);
+  await revoke.click();
+  await page.getByTestId('live-devices-action-confirm').click();
+  await expect(page.getByTestId('live-devices-status')).toContainText('phone revoked');
+  expect(posts).toContain('/api/v1/auth/revoke-session {"session_id":"session-3"}');
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+});

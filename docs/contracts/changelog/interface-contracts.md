@@ -87,3 +87,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 45 | 2026-12-26 | [0171](../../adr/0171-wp05-autonomous-read-and-approval-resume.md) | A live task row waiting for approval says it resumes when approved instead of manual resume | — |
 | 46 | 2026-12-26 | [0172](../../adr/0172-remove-reauth-durable-device-sessions.md) | Remove re-authentication from the live view; paired browsers reconnect by themselves; live product API mirror at version 18 | `ce85c3c` |
 | 47 | 2026-12-27 | [0173](../../adr/0173-pairing-and-worker-node-identity.md) | The live view pairs an unpaired browser from a `#pair=` QR link and removes the fragment first | — |
+| 48 | 2026-12-27 | [0176](../../adr/0176-wp13-web-device-management.md) | Device list, revocation, worker confirmation and phone pairing in the live view | — |

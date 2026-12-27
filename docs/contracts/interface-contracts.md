@@ -1,14 +1,16 @@
 # Interface contracts
 
+**Interface contract 48 (2026-12-27, [ADR 0176](../adr/0176-wp13-web-device-management.md)):** the connected live view has a "Devices" card, loaded on demand: paired devices (the current one marked) and worker nodes, revocation and worker confirmation in two actions, and "Pair a phone" with the QR code and expiry. The code disappears on expiry, on Hide and when the view disconnects; revoking the current device ends the view. No token text reaches the page.
+
 **Interface contract 46 (2026-12-26, [ADR 0172](../adr/0172-remove-reauth-durable-device-sessions.md), product API 18):** the live view has no re-authentication form, state or route; clauses below that mention owner re-authentication, its secret or `fresh_reauth_required` are withdrawn. A paired browser connects by itself after a reload or in a new tab (`GET /api/v1/auth/session`), Connect with an empty token reuses the pairing, "Unpair device" revokes it after a confirmation, a service restart no longer ends the session, the release buttons read "Release emergency stop" and "Confirm release", and stop refusals name the emergency stop.
 
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 47` |
+| Interface contract | `UI_CONTRACT_VERSION = 48` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 18` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 47, 2026-12-27, [ADR 0173](../adr/0173-pairing-and-worker-node-identity.md): the live view pairs from a QR pairing link |
+| Latest change | Version 48, 2026-12-27, [ADR 0176](../adr/0176-wp13-web-device-management.md): device list, revocation, worker confirmation and phone pairing in the live view |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -32,7 +34,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 47` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 48` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.

@@ -106,6 +106,7 @@ import {
 } from '../live';
 import { groupActivity, liveEntries, groupAnnouncement } from '../activity';
 import { LiveEventList } from './LiveEventList';
+import { LiveDevices } from './LiveDevices';
 import { LiveTaskListSection } from './LiveTaskListSection';
 import {
   LIVE_APPROVAL_HEADING_ID,
@@ -2707,6 +2708,16 @@ export function LiveWorkspace({
                 selectedTaskId={selectedTaskId}
                 onSelect={selectTask}
               />
+              {csrfToken !== null && connectedProject !== null ? (
+                <LiveDevices
+                  key={`${sessionId}:${connectedProject}`}
+                  apiBase={base}
+                  project={connectedProject}
+                  csrfToken={csrfToken}
+                  fetchImpl={sessionFetch}
+                  onRevokedSelf={disconnect}
+                />
+              ) : null}
               <details className="sb-live-about">
                 <summary>About this view</summary>
                 {note}
