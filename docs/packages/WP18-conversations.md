@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slices 3–4 not proposed
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) proposed; slice 4 not proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -50,6 +50,22 @@ Recorded before implementation under the standing owner approval.
 **Allowed files.** `migrations/0043_*`; `crates/impkeeper-storage`, `crates/impkeeper-core` (schema version, streaming redaction), `crates/impkeeper-providers` (incremental text callback), `crates/impkeeper-orchestrator` (chat service), `crates/impkeeper-security` (`product_api.rs`, `remote.rs`), `crates/impkeeper-cli` (`serve`, tests, version expectations); version expectations in existing tests, `scripts/mvp/` and `ui/`; contract docs, ADR, this brief and indexes.
 
 **Budget.** One implementation session; fixture providers only, no live provider calls, no paid services.
+
+## Slice 3 proposal — chat window
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** In the live view (`?live=1`) the owner can list and create conversations of the connected project, read their history, send a message with a chosen model, watch the reply stream in and cancel it. Chat is the first centre view when the service serves conversations; otherwise the task view stays first and chat states why it is unavailable.
+
+**Non-goals.** Tools, tasks or approvals in chat (slice 4), Markdown or HTML rendering (replies are shown as plain text), attachments, branching, voice, renaming or deleting conversations, a chat in the fixture shell, any change to the product API, schema or Rust code.
+
+**Contracts.** The [conversation contracts](../contracts/conversation-contracts.md), unchanged. The client parses responses strictly, ignores SSE comments, resubscribes with the last cursor and never resends a write whose outcome is unknown.
+
+**Allowed files.** `ui/` (design system, web app, tests, flake policy, `README.md`); contract docs if the UI contract version moves, this brief, roadmap and indexes.
+
+**Acceptance checks.** A reload shows the stored history; streamed text appears once, also after a reconnect; cancel keeps the partial reply; refusals are shown with a readable reason and keep the typed message; switching the project or ending the session drops chat data; the composer and list work by keyboard and at phone width.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
 ## Acceptance tests
 
