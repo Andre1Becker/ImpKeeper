@@ -18,11 +18,22 @@ use sha2::{Digest, Sha256};
 use crate::{Orchestrator, OrchestratorError};
 
 /// One change to one file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum FileEdit<'a> {
     Create(&'a [u8]),
     Replace(&'a [u8]),
     Delete,
+}
+
+/// Omits the new contents: file contents do not belong in logs.
+impl std::fmt::Debug for FileEdit<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Create(_) => f.write_str("Create(..)"),
+            Self::Replace(_) => f.write_str("Replace(..)"),
+            Self::Delete => f.write_str("Delete"),
+        }
+    }
 }
 
 struct Current {
@@ -69,7 +80,8 @@ fn read(path: &Path) -> Result<Option<Current>, StorageError> {
     }))
 }
 
-/// Atomically replaces the file with `contents`, or removes it for `None`.
+/// Atomically replaces the file with `contents`, or removes it for `None`. An
+/// error means the file is unchanged; [`sync_parent`] makes success durable.
 fn write(path: &Path, contents: Option<&[u8]>, mode: Option<u32>) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     match contents {
@@ -98,13 +110,21 @@ fn write(path: &Path, contents: Option<&[u8]>, mode: Option<u32>) -> std::io::Re
             written?;
         }
     }
-    fs::File::open(parent)?.sync_all()
+    Ok(())
+}
+
+fn sync_parent(path: &Path) -> Result<(), StorageError> {
+    path.parent()
+        .ok_or(std::io::ErrorKind::InvalidInput.into())
+        .and_then(|parent| fs::File::open(parent)?.sync_all())
+        .map_err(|_: std::io::Error| refused("file_change_io"))
 }
 
 impl Orchestrator {
     /// Records the inverse of `edit`, then applies it below `root`. Repeating an
     /// applied request returns its record without writing; an unresolved one is
-    /// never retried.
+    /// never retried. A change known not to have written is closed as
+    /// `Reverted` and still returns its error.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_file_change(
         &mut self,
@@ -171,19 +191,38 @@ impl Orchestrator {
             clock,
             redactor,
         )?;
-        Ok(self
+        let mut unwritten = None;
+        let change = self
             .db
             .update_file_change(scope, change_id, clock, |change, _| {
                 if change.state != FileChangeState::Intent {
                     return Err(refused("file_change_unresolved"));
                 }
-                let target = confine(&target.root, &change.rel_path)?;
-                if read(&target.path)?.map(|current| digest(&current.bytes)) != change.pre_digest {
-                    return Err(refused("file_change_diverged"));
+                let attempt = (|| {
+                    let target = confine(&target.root, &change.rel_path)?;
+                    if read(&target.path)?.map(|current| digest(&current.bytes))
+                        != change.pre_digest
+                    {
+                        return Err(refused("file_change_diverged"));
+                    }
+                    write(&target.path, contents, mode).map_err(|_| refused("file_change_io"))?;
+                    Ok(target.path)
+                })();
+                match attempt {
+                    Ok(path) => {
+                        sync_parent(&path)?;
+                        Ok(FileChangeState::Applied)
+                    }
+                    Err(error) => {
+                        unwritten = Some(error);
+                        Ok(FileChangeState::Reverted)
+                    }
                 }
-                write(&target.path, contents, mode).map_err(|_| refused("file_change_io"))?;
-                Ok(FileChangeState::Applied)
-            })?)
+            })?;
+        match unwritten {
+            Some(error) => Err(error.into()),
+            None => Ok(change),
+        }
     }
 
     /// Restores the preimage only while the file still has the recorded post
@@ -233,6 +272,7 @@ impl Orchestrator {
                 if let (_, Some((path, mode))) = inspect(change, superseded)? {
                     write(&path, change.preimage.as_deref(), mode)
                         .map_err(|_| refused("file_change_io"))?;
+                    sync_parent(&path)?;
                 }
                 Ok(FileChangeState::Reverted)
             })?)

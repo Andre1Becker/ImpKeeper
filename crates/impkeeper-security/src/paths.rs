@@ -38,9 +38,10 @@ pub struct ConfinedFile {
 }
 
 /// Confines `rel` to a regular file, or a missing one, below `root`. Rejects
-/// traversal, absolute paths, symlinks, other devices and hardlinked files; all
-/// parent directories must already exist. The check does not hold a handle, so
-/// the caller must not run it against a concurrently hostile tree.
+/// traversal, absolute paths, `.git` components, symlinks, other devices and
+/// hardlinked files; all parent directories must already exist. The check does
+/// not hold a handle, so the caller must not run it against a concurrently
+/// hostile tree.
 pub fn confine_file(root: &Path, rel: &str) -> Result<ConfinedFile, ProjectPathError> {
     use std::os::unix::fs::MetadataExt;
     let root = fs::canonicalize(root).map_err(|_| ProjectPathError::Denied)?;
@@ -57,6 +58,10 @@ pub fn confine_file(root: &Path, rel: &str) -> Result<ConfinedFile, ProjectPathE
         return Err(ProjectPathError::Denied);
     }
     let path = root.join(&relative);
+    // Git metadata, including a worktree's `.git` file, is never a worktree file.
+    if path.iter().any(|part| part == ".git") {
+        return Err(ProjectPathError::Denied);
+    }
     let mut cursor = root.clone();
     for part in relative.iter() {
         cursor.push(part);
@@ -374,6 +379,25 @@ mod tests {
                 .join("projects/project-b/files/secret.txt")
                 .exists()
         );
+    }
+
+    #[test]
+    fn confine_file_refuses_git_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+        fs::create_dir_all(dir.path().join("sub/.git")).unwrap();
+        for rel in [".git", "./.git", "sub/.git/config", ".git/new"] {
+            assert_eq!(
+                confine_file(dir.path(), rel),
+                Err(ProjectPathError::Denied),
+                "{rel}"
+            );
+        }
+        assert_eq!(
+            confine_file(&dir.path().join("sub/.git"), "config"),
+            Err(ProjectPathError::Denied)
+        );
+        assert!(confine_file(dir.path(), ".gitignore").is_ok());
     }
 
     #[test]

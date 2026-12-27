@@ -62,7 +62,7 @@ impl FileChangeState {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct NewFileChange<'a> {
     pub change_id: &'a str,
     /// Canonical worktree root.
@@ -74,6 +74,17 @@ pub struct NewFileChange<'a> {
     pub pre_digest: Option<&'a str>,
     pub pre_mode: Option<u32>,
     pub post_digest: Option<&'a str>,
+}
+
+/// Omits the preimage: file contents do not belong in logs.
+impl std::fmt::Debug for NewFileChange<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewFileChange")
+            .field("change_id", &self.change_id)
+            .field("rel_path", &self.rel_path)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -259,7 +270,8 @@ impl Database {
         }
         let unresolved: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_file_changes
-             WHERE project_id = ?1 AND root = ?2 AND rel_path = ?3
+             WHERE project_id = ?1
+               AND rtrim(root, '/') || '/' || rel_path = rtrim(?2, '/') || '/' || ?3
                AND state IN ('intent', 'reverting'))",
             params![scope.project_id, change.root, change.rel_path],
             |row| row.get(0),
@@ -312,7 +324,8 @@ impl Database {
             .ok_or(StorageError::FileChange("file_change_unknown"))?;
         let superseded: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_file_changes
-             WHERE project_id = ?1 AND root = ?2 AND rel_path = ?3
+             WHERE project_id = ?1
+               AND rtrim(root, '/') || '/' || rel_path = rtrim(?2, '/') || '/' || ?3
                AND change_seq > ?4 AND state <> 'reverted')",
             params![scope.project_id, change.root, change.rel_path, seq],
             |row| row.get(0),

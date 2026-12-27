@@ -88,6 +88,8 @@ On success the acquire allocates the next monotonic `lease_epoch` for the projec
 
 - `Orchestrator::apply_file_change(root, scope, change_id, path, FileEdit, …)` records intent and inverse, then creates, replaces or deletes one file of at most 1 MiB below `root`. It needs an active task, its version and its lease proof. Repeating an applied request returns the record without a write.
 - `Orchestrator::revert_file_change(root, scope, change_id, …)` restores the preimage only while the file has the recorded post digest, then drops the stored preimage. Repeating it writes nothing. An inactive task needs no lease proof.
+- `.git` components are denied. Overlapping roots share one path. An apply that knows it wrote nothing returns its error and records `reverted`.
+- Apply does not yet consult the impact budget or WP02 policy; both are required before a caller is wired.
 - States: `intent`, `applied`, `reverting`, `reverted`. `intent` and `reverting` are unresolved and are settled only by `revert_file_change`, by digest.
 - Refusals: `file_change_path_denied`, `file_change_secret`, `file_change_too_large`, `file_change_precondition` (create of an existing or change of a missing file), `file_change_exists`, `file_change_unknown`, `file_change_unresolved`, `file_change_superseded`, `file_change_root_mismatch`, `file_change_diverged`, `file_change_io`, `file_change_task_inactive`, `file_change_schema`, the emergency-stop labels and the project, version and lease errors. A foreign task sees `file_change_unknown`.
 

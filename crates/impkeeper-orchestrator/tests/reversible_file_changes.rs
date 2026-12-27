@@ -4,8 +4,9 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use impkeeper_core::clock::FixedClock;
+use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::{
@@ -358,6 +359,122 @@ fn refusals_write_nothing() {
     );
     assert_eq!(f.get("a"), Some(b"two".to_vec()));
     assert_eq!(f.get("new"), None);
+}
+
+/// Edits the file when the apply takes its second clock reading, between the
+/// recorded intent and the write: a second host applying the same edit.
+struct RacingClock {
+    reads: AtomicU32,
+    path: PathBuf,
+}
+
+impl Clock for RacingClock {
+    fn now_unix_seconds(&self) -> i64 {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            fs::write(&self.path, b"two").expect("race");
+        }
+        100
+    }
+}
+
+#[test]
+fn a_change_that_never_wrote_cannot_be_reverted_onto_later_content() {
+    let mut f = Fixture::new();
+
+    // Write failure, then the same delete by hand.
+    f.put("src/b", b"one");
+    let src = f.root.join("src");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o500)).expect("mode");
+    assert_eq!(
+        label(f.apply("failed", "src/b", FileEdit::Delete)),
+        "file_change_io"
+    );
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o700)).expect("mode");
+    fs::remove_file(f.root.join("src/b")).expect("by hand");
+
+    // The same edit lands first, so the apply diverges before writing.
+    f.put("a", b"one");
+    let clock = RacingClock {
+        reads: AtomicU32::new(0),
+        path: f.root.join("a"),
+    };
+    let scope = f.scope();
+    assert_eq!(
+        label(f.orch.apply_file_change(
+            &f.root,
+            &scope,
+            "raced",
+            "a",
+            FileEdit::Replace(b"two"),
+            &clock,
+            &Redactor::empty(),
+        )),
+        "file_change_diverged"
+    );
+
+    for id in ["failed", "raced"] {
+        assert_eq!(f.state(id), Some(FileChangeState::Reverted), "{id}");
+        assert_eq!(f.revert(id).expect("no-op").preimage, None);
+    }
+    assert_eq!(f.get("src/b"), None);
+    assert_eq!(f.get("a"), Some(b"two".to_vec()));
+}
+
+#[test]
+fn overlapping_roots_share_one_path() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"one");
+    let outer = f.root.clone();
+    let inner = f.root.join("src");
+    let scope = f.scope();
+    let redactor = Redactor::empty();
+    f.orch
+        .apply_file_change(
+            &outer,
+            &scope,
+            "outer",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor,
+        )
+        .expect("apply");
+    let conn = f.lose_state_update("applied");
+    assert!(
+        f.orch
+            .apply_file_change(
+                &inner,
+                &scope,
+                "inner",
+                "a",
+                FileEdit::Replace(b"one"),
+                &f.clock,
+                &redactor,
+            )
+            .is_err()
+    );
+    conn.execute_batch("DROP TRIGGER lost").expect("drop");
+    assert_eq!(
+        label(f.apply("next", "src/a", FileEdit::Delete)),
+        "file_change_unresolved"
+    );
+    assert_eq!(label(f.revert("outer")), "file_change_superseded");
+}
+
+#[test]
+fn debug_output_omits_file_contents() {
+    assert_eq!(format!("{:?}", FileEdit::Create(b"body")), "Create(..)");
+    let change = NewFileChange {
+        change_id: "c",
+        root: "/wt",
+        rel_path: "a",
+        kind: FileChangeKind::Replace,
+        preimage: Some(b"body"),
+        pre_digest: None,
+        pre_mode: None,
+        post_digest: None,
+    };
+    assert!(!format!("{change:?}").contains("preimage"));
 }
 
 #[test]

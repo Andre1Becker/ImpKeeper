@@ -21,5 +21,6 @@ CREATE TABLE task_file_changes (
     CHECK ((kind = 'delete') = (post_digest IS NULL))
 ) STRICT;
 
+-- Keyed on the joined path, so overlapping roots name the same file.
 CREATE INDEX task_file_changes_path_idx
-    ON task_file_changes (project_id, root, rel_path, change_seq);
+    ON task_file_changes (project_id, rtrim(root, '/') || '/' || rel_path, change_seq);
