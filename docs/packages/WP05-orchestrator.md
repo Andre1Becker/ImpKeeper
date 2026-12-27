@@ -128,7 +128,7 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Non-goals:** Goal ETA, attempt or slot history, ETA on desk cards or speech bubbles, live binding, schema or contract version change.
 - **Allowed files:** design-system ETA, Office view and shell, their tests, ETA contract, this brief and the roadmap row.
 - **Budget:** at most 1 agent-hour, €0.
-- **Evidence:** format, lint and typecheck passed; vitest 523 passed; Playwright 112 passed. The fixtures record no slot-scope value, so the slot line with a value is covered by a unit test only.
+- **Evidence:** format, lint and typecheck passed; vitest 523 passed; Playwright 112 passed. `d30874d` also picked up unfinished settings-dialog work of a parallel session (a directory-wide `git add`), so its [CI run 52153798834](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52153798834) failed; `714b815` completes that work and [CI run 52154611557](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52154611557), which contains both, passed all four jobs. The fixtures record no slot-scope value, so the slot line with a value is covered by a unit test only.
 
 ## Investigation slice — failover target quota wait
 
