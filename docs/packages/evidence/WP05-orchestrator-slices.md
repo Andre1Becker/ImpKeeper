@@ -1510,3 +1510,5 @@ Sentences moved verbatim from the [runner contract](../../contracts/runner-contr
 - **Not done:** no independent review, no remote CI, no live evidence, no timing measurement of the recomputation.
 
 Independent review (read-only, on `483989a`): no blocking finding. Fixed afterwards, not re-reviewed: a delayed retry (`next_eligible_at` in the future) showed a historical value. Accepted minor limits: `retry_later` on a lease-expired running task can count dead time as active work; a queued value is not refreshed while queued; the UI validator is looser than the contract for `historical` (scope and window); each unbounded recomputation scans the events of up to 50 tasks (not measured).
+
+Remote CI: [run 52150465233](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52150465233) on `962178d` passed checks, UI, commit policy and desktop. Accepted under the standing owner approval; fixture evidence only, WP05 and Gate C remain open.

@@ -113,7 +113,7 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 
 ## Implemented slice — historical ETA from completed work
 
-- **Status:** accepted under the standing owner approval; fixture evidence only. Independent review found no blocker; its important finding (value shown for a delayed retry) is fixed with a test and was not re-reviewed. [ADR 0184](../adr/0184-wp05-historical-eta.md), ETA contract 2, orchestrator contract 48, schema 41 unchanged.
+- **Status:** accepted under the standing owner approval; fixture evidence only. Independent review found no blocker; its important finding (value shown for a delayed retry) is fixed with a test and was not re-reviewed. [CI 52150465233](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52150465233) on `962178d` passed. [ADR 0184](../adr/0184-wp05-historical-eta.md), ETA contract 2, orchestrator contract 48, schema 41 unchanged.
 - **Objective:** Round 18 Q252 at task scope.
 - **Non-goals:** attempt or slot history, Goal ETA (Q253), activity-office inspector, UI behaviour, live calls.
 - **Allowed files:** storage ETA code, contract constants and literals, ETA tests and golden fixture, ETA and orchestrator contracts, ADR 0184, this brief, its evidence and the roadmap row.
