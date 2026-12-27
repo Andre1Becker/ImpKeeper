@@ -9,7 +9,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 ## After the MVP (not MVP-blocking)
 
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
-- Item 1 remainder: other WP04 dispatch paths do not consult steering invalidations, and the runner and service tool loop do not admit actions against the per-task impact budget automatically ([orchestrator contracts](contracts/orchestrator-contracts.md#limitations-carry-forward), [runner contract](contracts/runner-contracts.md#non-goals-and-carried-forward)).
+- Item 1 remainder: other WP04 dispatch paths do not consult steering invalidations, and only a library host can configure the per-task impact budget, which the runner and service tool loop admit for the report read alone ([orchestrator contracts](contracts/orchestrator-contracts.md#limitations-carry-forward), [runner contract](contracts/runner-contracts.md#non-goals-and-carried-forward)).
 - Item 2 remainder: certificate renewal/rotation and trust-store installation.
 - Item 6 remainder: live binding, controls, filters, comparison, drill-down and export for the management views, and diffs in the live stream (the service run has no producer of diffs; the MVP scenario does not ask for them).
 - Item 8 remainder (WP10): scheduled retention, automatic policy application, deletion of non-event telemetry tables and the remaining analytics.

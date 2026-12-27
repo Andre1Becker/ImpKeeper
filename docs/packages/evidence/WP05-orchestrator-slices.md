@@ -97,6 +97,22 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Remote CI:** proposal run 51843433162 on `fe0e222` passed; implementation run [51852250136](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51852250136) on `4a06b41` passed all four jobs (commit-policy, checks, ui and desktop); acceptance-commit run [51853987781](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51853987781) on `4404de2` passed all four jobs (commit-policy, checks, ui and desktop).
 - **Owner acceptance:** under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18 this slice is accepted 2026-12-25 based on the recorded local fixture/real-process evidence and passing implementation CI; WP05 closure, the owner live denial run and Gate C remain open.
 
+## Accepted slice — automatic impact-budget admission (fixture-backed)
+
+- **Status:** Accepted under the standing owner approval; fixture-backed only, no live provider call. Independent review verdict: approve. [Implementation CI 52086182641](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52086182641) on `06a805d` passed desktop, commit policy, UI and checks.
+- **Proposal:** When the host policy configures an impact budget, the runner and service tool path admits `read_test_report` before dispatch ([ADR 0178](../../adr/0178-wp05-automatic-impact-admission.md)). Non-goals: budget UI or product API, other dispatch paths, fork.
+- **Scope and budget:** `impkeeper-orchestrator`, one read method in `impkeeper-storage`, the runner and orchestrator contracts and this brief. Fixture and loopback only; at most 4 agent-hours, EUR 0.
+
+| Acceptance | Check (runner and service fixtures) |
+|---|---|
+| Within budget | admitted and completed, one ledger target |
+| Over budget | `waiting` / `budget`, zero dispatch and provider turns |
+| Approval and resume | exactly one dispatch, also after reopening the store |
+| No budget | unchanged outcome, empty ledger |
+
+- **Result:** Implemented in `62a60d4` as designed in [ADR 0178](../../adr/0178-wp05-automatic-impact-admission.md) (orchestrator contract 42, runner contract 37, schema 37 unchanged). [CI 52084490339](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52084490339) on it failed on stale contract-version literals in tests; `06a805d` corrected them and the local workspace tests then exited 0.
+- **Carried forward:** budget configuration and state in CLI, API or UI; changed-file and external-effect declarations by a dispatching tool; the same-second emergency-stop edge ([runner execution contract](../../contracts/runner-execution-contracts.md#impact-budget-admission)); WP05 closure and Gate C.
+
 ## Accepted slice — per-task impact budget (fixture-backed)
 
 **Status: accepted 2026-12-25 under the standing owner approval; fixture-backed only, no live provider call (independent review round 1 found 5 important and 8 minor findings, all fixed in `b61ef8d`; focused re-review returned VERDICT approve with 0 blocker, 0 important and 3 minors applied in the acceptance commit; implementation CI run [51750345470](https://github.com/Andre1Becker/SynapBench/actions/runs/51750345470) on `b61ef8d` passed all four jobs (desktop, checks, ui, commit-policy); acceptance-commit CI run [51754869776](https://github.com/Andre1Becker/SynapBench/actions/runs/51754869776) on `64f85dd` passed all four jobs (desktop, commit-policy, checks, ui)).** It addresses [Round 22](../../round-22-decisions.md) Q279: enforce a per-task impact budget (maximum changed files, external effects and distinct targets; initial values configurable) at runtime with approval when exceeded. The existing leases/heartbeats, Q276 stall detection, temporary rights and persistent emergency stop stay unchanged.
