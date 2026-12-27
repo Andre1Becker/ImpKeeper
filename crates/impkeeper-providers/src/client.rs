@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use impkeeper_core::redaction::{Redactor, StreamRedactor};
+
 use crate::adapters::{AdapterError, classify_transport_error};
 use crate::capability::{ModelCapabilities, ProviderRuntimeGate};
 use crate::contract::{
@@ -297,7 +299,22 @@ impl ProviderClient {
         request: &ProviderRequest,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<NormalizedEvent>, ProviderError> {
-        self.call_inner(context, request, cancel, &mut None)
+        self.call_inner(context, request, cancel, &mut None, None)
+    }
+
+    /// Like [`Self::call_with_cancel`], additionally handing over reply text
+    /// while the response arrives. The handed-over text is redacted against the
+    /// credential of this call, also across pieces; the returned events are
+    /// not, so persist the handed-over text. Lines are parsed batch by batch,
+    /// which fits wire formats whose text lines stand alone (OpenAI chat).
+    pub fn call_streaming(
+        &self,
+        context: &CallContext,
+        request: &ProviderRequest,
+        cancel: &dyn Fn() -> bool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<Vec<NormalizedEvent>, ProviderError> {
+        self.call_inner(context, request, cancel, &mut None, Some(on_text))
     }
 
     /// Like [`Self::call`], additionally reporting the HTTP status of the
@@ -308,7 +325,7 @@ impl ProviderClient {
         request: &ProviderRequest,
     ) -> (Result<Vec<NormalizedEvent>, ProviderError>, Option<u16>) {
         let mut status = None;
-        let events = self.call_inner(context, request, &|| false, &mut status);
+        let events = self.call_inner(context, request, &|| false, &mut status, None);
         (events, status)
     }
 
@@ -318,6 +335,7 @@ impl ProviderClient {
         request: &ProviderRequest,
         cancel: &dyn Fn() -> bool,
         http_status: &mut Option<u16>,
+        on_text: Option<&mut dyn FnMut(&str)>,
     ) -> Result<Vec<NormalizedEvent>, ProviderError> {
         // Latched: an exchange abandoned on the signal stays `cancelled` even
         // when the credential broker reports it as a worker failure.
@@ -386,11 +404,49 @@ impl ProviderClient {
         // aborted read stops reading without draining the connection.
         let aborted = std::cell::Cell::new(false);
         let transport = Arc::clone(&self.transport);
-        let send_request = |http_request: &HttpRequest| -> Result<HttpResponse, TransportError> {
+        let on_text = std::cell::RefCell::new(on_text);
+        let send_request = |http_request: &HttpRequest,
+                            secret: Option<&str>|
+         -> Result<HttpResponse, TransportError> {
             let mut first_chunk = true;
+            let scoped = match secret {
+                Some(secret) => Redactor::new([secret]).ok(),
+                None => Some(Redactor::empty()),
+            };
+            let mut filter = scoped.as_ref().map(StreamRedactor::new);
+            let mut partial_line = Vec::new();
+            let text_of = |bytes: Vec<u8>| {
+                let lines = HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: bytes,
+                    truncated: false,
+                };
+                self.adapter
+                    .parse_response_for_request_streamed(request, &lines, &|| false, true)
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        NormalizedEvent::TextDelta { text } => Some(text),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            };
             let streamed = transport.send_cancellable(
                 http_request,
-                &mut |_chunk| {
+                &mut |chunk| {
+                    let mut listener = on_text.borrow_mut();
+                    if let (Some(listener), Some(filter), true) =
+                        (listener.as_mut(), filter.as_mut(), request.stream)
+                    {
+                        partial_line.extend_from_slice(chunk);
+                        // Complete lines only; the rest waits for its end.
+                        if let Some(end) = partial_line.iter().rposition(|b| *b == b'\n') {
+                            let text = filter.push(&text_of(partial_line.drain(..=end).collect()));
+                            if !text.is_empty() {
+                                listener(&text);
+                            }
+                        }
+                    }
                     if first_chunk || !request.stream {
                         first_chunk = false;
                         return true;
@@ -398,7 +454,22 @@ impl ProviderClient {
                     !cancel()
                 },
                 cancel,
-            )?;
+            );
+            // Releases an unterminated last line and the tail held back for
+            // redaction, also after an error.
+            if let (Some(listener), Some(filter)) = (on_text.borrow_mut().as_mut(), filter.as_mut())
+            {
+                let mut tail = String::new();
+                if !partial_line.is_empty() {
+                    partial_line.push(b'\n');
+                    tail = filter.push(&text_of(std::mem::take(&mut partial_line)));
+                }
+                tail.push_str(&filter.finish());
+                if !tail.is_empty() {
+                    listener(&tail);
+                }
+            }
+            let streamed = streamed?;
             aborted.set(streamed.aborted);
             Ok(streamed.response)
         };
@@ -429,14 +500,14 @@ impl ProviderClient {
                 let http_request = adapter
                     .build_http_request(request, Some(secret))
                     .map_err(|_| TransportError::InvalidBaseUrl)?;
-                send_request(&http_request)
+                send_request(&http_request, Some(secret))
             })
         } else {
             let http_request = self
                 .adapter
                 .build_http_request(request, None)
                 .map_err(ProviderError::Adapter)?;
-            send_request(&http_request).map_err(CredentialError::Transport)
+            send_request(&http_request, None).map_err(CredentialError::Transport)
         };
 
         let response = match response {

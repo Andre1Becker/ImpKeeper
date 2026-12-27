@@ -10,7 +10,7 @@
 
 ## Scope
 
-Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority: preset, autonomy level, data class, instructions and preferred model are stored for later slices and nothing enforces or reads them yet. There is no edit, delete, override, template or setup record.
+Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority: preset, autonomy level, data class, instructions and preferred model are stored for later slices. Only [conversations](conversation-contracts.md) read the preset, instructions and preferred model; nothing else enforces or reads them yet. There is no edit, delete, override, template or setup record.
 
 ## Records
 

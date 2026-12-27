@@ -105,6 +105,8 @@ pub enum StorageError {
     Fork(&'static str),
     #[error("file change rule violation: {0}")]
     FileChange(&'static str),
+    #[error("conversation rule violation: {0}")]
+    Conversation(&'static str),
     #[error("emergency stop rule violation: {0}")]
     Emergency(&'static str),
     #[error("resource arbitration rule violation: {0}")]

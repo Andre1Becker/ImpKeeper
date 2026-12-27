@@ -10,6 +10,7 @@ pub mod context_engine;
 pub mod context_handover;
 pub mod context_inspector;
 pub mod context_profiles;
+pub mod conversations;
 pub mod db;
 pub mod delegation;
 pub mod drift;

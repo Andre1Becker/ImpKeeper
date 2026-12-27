@@ -55,9 +55,9 @@ use crate::product_api::{
     PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
     PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalPage,
-    ProductApprovalSource, ProductControlAction, ProductControlError, ProductControlSource,
-    ProductDataError, ProductDataSource, ProductEmergencyReport, ProductEvent,
-    ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
+    ProductApprovalSource, ProductChatSource, ProductControlAction, ProductControlError,
+    ProductControlSource, ProductDataError, ProductDataSource, ProductEmergencyReport,
+    ProductEvent, ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
     ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
     ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys,
     pin_change_approval_scope,
@@ -453,6 +453,7 @@ struct Shared {
     product_approvals: Option<Arc<dyn ProductApprovalSource>>,
     /// Optional web UI bundle (ADR 0156), attached once after start.
     web_ui: OnceLock<Arc<WebUiBundle>>,
+    chat: OnceLock<Arc<dyn ProductChatSource>>,
     /// Per-read and per-write timeout of accepted TCP sockets. Always
     /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
     socket_timeout_ms: AtomicU64,
@@ -572,6 +573,12 @@ impl RunningServer {
 
     /// Serve a web UI bundle from this TCP boundary (ADR 0156). Returns
     /// `false` without effect on a Unix socket or when one is already attached.
+    /// Serves the conversation routes; without it they answer
+    /// `source_unavailable`. `false` when a source is already attached.
+    pub fn attach_chat(&self, chat: Arc<dyn ProductChatSource>) -> bool {
+        self.shared.chat.set(chat).is_ok()
+    }
+
     pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
         matches!(self.plan, StartupPlan::Tcp { .. }) && self.shared.web_ui.set(bundle).is_ok()
     }
@@ -736,6 +743,7 @@ fn start_server_with_product(
         product_control,
         product_approvals,
         web_ui: OnceLock::new(),
+        chat: OnceLock::new(),
         socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
@@ -992,6 +1000,7 @@ fn read_request(stream: &mut Connection) -> Option<HttpRequest> {
 fn write_response(stream: &mut Connection, response: &HttpResponse) -> std::io::Result<()> {
     let reason = match response.status {
         200 => "OK",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -2041,6 +2050,9 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
             json!({"reason": "project_not_allowed"}),
         );
         return HttpResponse::json(403, json!({"error": "project not allowed"}));
+    }
+    if durable_product_mode(shared) && segments[4] == "conversations" {
+        return handle_product_chat(shared, request, auth, project_id, &segments[5..], path);
     }
     if shared.product.is_some()
         && request.method == "GET"
@@ -3371,6 +3383,177 @@ fn handle_product_registry(
         return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
     };
     HttpResponse::json(status, body)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatCreateBody {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatMessageBody {
+    text: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatCancelBody {}
+
+/// Contract-version-20 conversation routes below
+/// `/api/v1/projects/{project}/conversations`; the caller has checked that the
+/// session may see the project. Writes need the owner; the audit never holds
+/// message text.
+fn handle_product_chat(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    rest: &[&str],
+    path: &str,
+) -> HttpResponse {
+    let deny = |status, label: &str| {
+        product_write_denial(shared, auth, Some(project_id), path, status, label)
+    };
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    // Message text is the owner's: reads need the owner too.
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    let Some(chat) = shared.chat.get() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let invalid = || deny(400, PRODUCT_ERROR_INVALID_BODY);
+    let (status, action, result) = match (request.method.as_str(), rest) {
+        ("GET", []) => (200, None, chat.list(project_id)),
+        ("GET", [id]) => (200, None, chat.detail(project_id, id)),
+        ("POST", []) => match serde_json::from_slice::<ChatCreateBody>(&request.body) {
+            Ok(body) => (
+                201,
+                Some("conversation_create"),
+                chat.create(project_id, body.title.as_deref()),
+            ),
+            Err(_) => return invalid(),
+        },
+        ("POST", [id, "messages"]) => {
+            match serde_json::from_slice::<ChatMessageBody>(&request.body) {
+                Ok(body) => (
+                    202,
+                    Some("conversation_message"),
+                    chat.send(project_id, id, &body.text, body.model.as_deref()),
+                ),
+                Err(_) => return invalid(),
+            }
+        }
+        ("POST", [id, "cancel"]) => {
+            if serde_json::from_slice::<ChatCancelBody>(&request.body).is_err() {
+                return invalid();
+            }
+            (
+                200,
+                Some("conversation_cancel"),
+                chat.cancel(project_id, id),
+            )
+        }
+        _ => return HttpResponse::json(404, json!({"error": "not found"})),
+    };
+    let mut body = match result {
+        Ok(body) => body,
+        Err(error) => return deny(error.status, error.label),
+    };
+    if let Some(action) = action {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::RemoteSession,
+            path,
+            "allowed",
+            json!({"action": action}),
+        );
+    }
+    body["contract_version"] = json!(PRODUCT_API_CONTRACT_VERSION);
+    let Ok(body) = shared.redactor.redact_json(&body) else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    HttpResponse::json(status, body)
+}
+
+/// Live conversation events from the replay cursor on, one SSE frame each.
+fn handle_product_chat_stream(
+    shared: &Arc<Shared>,
+    stream: &mut Connection,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    conversation_id: &str,
+) {
+    let path = request.path.as_str();
+    let audit = |reason: &str| {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "stream_closed",
+            json!({"reason": reason}),
+        );
+    };
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        let _ = write_response(stream, &response);
+        return;
+    }
+    let refuse = |stream: &mut Connection, status: u16, label: &str| {
+        let response = product_write_denial(shared, auth, Some(project_id), path, status, label);
+        let _ = write_response(stream, &response);
+    };
+    let Some(chat) = shared.chat.get() else {
+        return refuse(stream, 503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let Ok(mut cursor) = product_cursor_from_query(&request.query) else {
+        return refuse(stream, 400, PRODUCT_ERROR_INVALID_QUERY);
+    };
+    let mut events = match chat.events(project_id, conversation_id, cursor.as_deref()) {
+        Ok(events) => events,
+        Err(error) => return refuse(stream, error.status, error.label),
+    };
+    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
+        return audit("write_failed");
+    }
+    loop {
+        for (seq, next, event) in events {
+            let frame = json!({
+                "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                "cursor": next,
+                "event": event,
+            });
+            let Ok(data) = shared.redactor.redact_json(&frame) else {
+                return audit("redaction_failed");
+            };
+            let frame = format!("id: {seq}\nevent: conversation_event\ndata: {data}\n\n");
+            if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                return audit("write_failed");
+            }
+            cursor = Some(next);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        if shared.shutdown.load(Ordering::SeqCst) {
+            return audit("shutdown");
+        }
+        if !shared.session_active(&auth.session.id, shared.clock.now_unix_seconds()) {
+            return audit("session_inactive");
+        }
+        events = match chat.events(project_id, conversation_id, cursor.as_deref()) {
+            Ok(events) => events,
+            Err(error) => return audit(error.label),
+        };
+    }
 }
 
 fn product_emergency_actor(auth: &AuthOutcome) -> String {
@@ -5114,11 +5297,12 @@ fn handle_stream(
     _peer: &str,
 ) {
     let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
+    let conversation = segments.get(4) == Some(&"conversations");
     if segments.len() != 7
         || segments[0] != "api"
         || segments[1] != "v1"
         || segments[2] != "projects"
-        || segments[4] != "tasks"
+        || !(conversation || segments[4] == "tasks")
         || segments[6] != "events"
     {
         let _ = write_response(stream, &HttpResponse::status(404));
@@ -5142,6 +5326,14 @@ fn handle_stream(
         );
         let response = HttpResponse::json(403, json!({"error": "project not allowed"}));
         let _ = write_response(stream, &response);
+        return;
+    }
+    if conversation && durable_product_mode(shared) {
+        handle_product_chat_stream(shared, stream, request, auth, project_id, task_id);
+        return;
+    }
+    if conversation {
+        let _ = write_response(stream, &HttpResponse::status(404));
         return;
     }
     if let Some(product) = shared.product.as_ref() {
@@ -6530,6 +6722,7 @@ mod tests {
             product_control: None,
             product_approvals: None,
             web_ui: OnceLock::new(),
+            chat: OnceLock::new(),
             socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
         });
         (shared, audit)
@@ -11107,7 +11300,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 19);
+            assert_eq!(value["contract_version"], 20);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11191,7 +11384,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 19);
+            assert_eq!(member["contract_version"], 20);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11413,7 +11606,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 19,
+                        "contract_version": 20,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

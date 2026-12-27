@@ -9,6 +9,7 @@ Public contracts between ImpKeeper packages. The format is decided in [ADR 0116]
 
 Contracts already in this format:
 
+- [Conversations](conversation-contracts.md).
 - [Project and agent profile registry](registry-contracts.md) ([changelog](changelog/registry-contracts.md)).
 - [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
 - [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)), with topic files [desktop wrapper, accessibility and scenarios](interface-platform-contracts.md), [task views, ETA and quota display](interface-task-view-contracts.md), [read-only management views](interface-management-view-contracts.md), [Activity office and achievements](interface-activity-contracts.md), [live connection, submission, task controls and steering](interface-live-contracts.md), [live approvals, route scope, emergency stop and extensions](interface-live-governance-contracts.md).

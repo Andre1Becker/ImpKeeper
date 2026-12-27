@@ -7,6 +7,7 @@ use clap::Args;
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_core::redaction::Redactor;
+use impkeeper_orchestrator::chat::{ChatConfig, ChatModel, ChatService};
 use impkeeper_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRoute};
 use impkeeper_orchestrator::service::{
     ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
@@ -96,6 +97,13 @@ pub struct ServeArgs {
     /// Ask the owner before the routine read-only report read; the task waits for the decision.
     #[arg(long)]
     pub ask_read: bool,
+    /// Further model the conversations may choose, as ID@VERSION on the same
+    /// route and account (repeatable); the consent gate still applies.
+    #[arg(long = "chat-model")]
+    pub chat_models: Vec<String>,
+    /// Maximum output tokens of one conversation reply.
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u32).range(1..=32768))]
+    pub chat_max_output_tokens: u32,
     /// Accepted for older scripts: approving the read automatically is the default.
     #[arg(long, conflicts_with = "ask_read")]
     pub approve_read: bool,
@@ -708,6 +716,29 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             format!("invalid service input: {}", err.label()).into()
         })?;
     }
+    let mut chat_models = vec![ChatModel {
+        id: route_fields.1.clone(),
+        version: route_fields.2.clone(),
+    }];
+    for spec in &args.chat_models {
+        let model = spec
+            .split_once('@')
+            .filter(|(id, version)| {
+                [id, version].into_iter().all(|part| {
+                    !part.is_empty()
+                        && part.len() <= 128
+                        && !part.chars().any(|c| c.is_control() || c.is_whitespace())
+                })
+            })
+            .filter(|(id, _)| chat_models.iter().all(|model| model.id != *id));
+        let Some((id, version)) = model else {
+            return Err("invalid service input: chat_model".into());
+        };
+        chat_models.push(ChatModel {
+            id: id.to_string(),
+            version: version.to_string(),
+        });
+    }
     let product_api = validate_product_api_args(args)?;
     if let Some(options) = &product_api
         && let ApiTransport::UnixSocket { path } = &options.transport
@@ -840,6 +871,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             },
         )?;
     }
+    let mut chat_service: Option<Arc<ChatService>> = None;
     let mut api_server = match (&product_api, api_audit) {
         (Some(options), Some(audit)) => {
             let product_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
@@ -942,6 +974,25 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             {
                 return Err("product API startup failed: web UI".into());
             }
+            // Conversations are writes: only the write-capable service has them.
+            if options.write_enabled {
+                let chat = Arc::new(ChatService::open(
+                    &args.db,
+                    clock.clone(),
+                    redactor.clone(),
+                    ChatConfig {
+                        project_id: args.project.clone(),
+                        provider_auth: request.provider_auth.clone(),
+                        base_url: route_fields.0.clone(),
+                        models: chat_models.clone(),
+                        max_output_tokens: args.chat_max_output_tokens,
+                    },
+                )?);
+                if !server.attach_chat(chat.clone()) {
+                    return Err("product API startup failed: chat".into());
+                }
+                chat_service = Some(chat);
+            }
             let address = server
                 .address()
                 .map(|addr| addr.to_string())
@@ -982,6 +1033,9 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     );
     if let Some(server) = api_server.take() {
         server.shutdown();
+    }
+    if let Some(chat) = chat_service.take() {
+        chat.shutdown();
     }
     let summary = loop_result.map_err(|err| -> Box<dyn std::error::Error> {
         format!("service loop failed: {}", err.label()).into()

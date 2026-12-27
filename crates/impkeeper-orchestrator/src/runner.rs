@@ -914,7 +914,7 @@ pub(crate) fn approval_scope(request: &RunnerRequest<'_>, project_root: &str) ->
     }
 }
 
-fn provider_failure(err: &ProviderError) -> (ErrorKind, &'static str) {
+pub(crate) fn provider_failure(err: &ProviderError) -> (ErrorKind, &'static str) {
     match err {
         ProviderError::WaitingForCredential => (ErrorKind::AuthExpired, "credential"),
         ProviderError::CredentialUnavailable => {
@@ -1016,16 +1016,30 @@ enum ResumeCheck {
 /// Resolved provider route of the current attempt: the invocation route for an
 /// initial or fresh attempt, or the handover target route entry for a
 /// `handover` attempt.
-struct ActiveRoute {
-    base_url: String,
-    model_id: String,
-    model_version: String,
-    account_id: String,
-    credential_ref: String,
+pub(crate) struct ActiveRoute {
+    pub(crate) base_url: String,
+    pub(crate) model_id: String,
+    pub(crate) model_version: String,
+    pub(crate) account_id: String,
+    pub(crate) credential_ref: String,
 }
 
-fn primary_active_route(request: &RunnerRequest<'_>) -> ActiveRoute {
-    let (account_id, credential_ref) = match &request.provider_auth {
+pub(crate) fn primary_active_route(request: &RunnerRequest<'_>) -> ActiveRoute {
+    active_route(
+        &request.provider_auth,
+        request.route.base_url,
+        request.route.model_id,
+        request.route.model_version,
+    )
+}
+
+pub(crate) fn active_route(
+    auth: &RunnerProviderAuth,
+    base_url: &str,
+    model_id: &str,
+    model_version: &str,
+) -> ActiveRoute {
+    let (account_id, credential_ref) = match auth {
         RunnerProviderAuth::LoopbackFixture => (
             RUNNER_LOOPBACK_ACCOUNT.to_string(),
             LOOPBACK_CREDENTIAL_REF.to_string(),
@@ -1047,9 +1061,9 @@ fn primary_active_route(request: &RunnerRequest<'_>) -> ActiveRoute {
         } => (account_id.clone(), credential_ref.clone()),
     };
     ActiveRoute {
-        base_url: request.route.base_url.to_string(),
-        model_id: request.route.model_id.to_string(),
-        model_version: request.route.model_version.to_string(),
+        base_url: base_url.to_string(),
+        model_id: model_id.to_string(),
+        model_version: model_version.to_string(),
         account_id,
         credential_ref,
     }
@@ -1175,10 +1189,26 @@ fn runner_client(
     request: &RunnerRequest<'_>,
     active: &ActiveRoute,
 ) -> (ProviderClient, CallContext) {
+    provider_client(
+        &request.provider_auth,
+        active,
+        request.project_id,
+        request.task_id,
+    )
+}
+
+/// Provider client and call identity of one invocation; chat replies use the
+/// same credential source, consent gate and runner identity.
+pub(crate) fn provider_client(
+    auth: &RunnerProviderAuth,
+    active: &ActiveRoute,
+    project_id: &str,
+    task_id: &str,
+) -> (ProviderClient, CallContext) {
     let adapter = ProviderAdapter::openai_compatible(&active.base_url);
     let context = CallContext {
-        project_id: request.project_id.to_string(),
-        task_id: request.task_id.to_string(),
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
         agent: RUNNER_AGENT.to_string(),
         tool: "provider".to_string(),
         operation: "generate".to_string(),
@@ -1187,23 +1217,23 @@ fn runner_client(
         credential_state: CredentialState::Valid,
         workflow: None,
     };
-    let (credentials, gate): (Arc<dyn CredentialSource>, Arc<dyn ProviderRuntimeGate>) =
-        match &request.provider_auth {
-            RunnerProviderAuth::LoopbackFixture => (
-                Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
-                Arc::new(LoopbackFixtureGate {
-                    model_id: active.model_id.clone(),
-                    model_version: active.model_version.clone(),
-                }),
-            ),
-            RunnerProviderAuth::Broker { broker, gate, .. }
-            | RunnerProviderAuth::BrokerLoopbackTls { broker, gate, .. }
-            | RunnerProviderAuth::BrokerHttps { broker, gate, .. } => (
-                Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
-                Arc::clone(gate),
-            ),
-        };
-    let transport: Arc<dyn Transport> = match &request.provider_auth {
+    let (credentials, gate): (Arc<dyn CredentialSource>, Arc<dyn ProviderRuntimeGate>) = match auth
+    {
+        RunnerProviderAuth::LoopbackFixture => (
+            Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
+            Arc::new(LoopbackFixtureGate {
+                model_id: active.model_id.clone(),
+                model_version: active.model_version.clone(),
+            }),
+        ),
+        RunnerProviderAuth::Broker { broker, gate, .. }
+        | RunnerProviderAuth::BrokerLoopbackTls { broker, gate, .. }
+        | RunnerProviderAuth::BrokerHttps { broker, gate, .. } => (
+            Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
+            Arc::clone(gate),
+        ),
+    };
+    let transport: Arc<dyn Transport> = match auth {
         RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
         | RunnerProviderAuth::BrokerHttps { transport, .. } => Arc::new(transport.clone()),
         _ => Arc::new(FixtureHttpTransport::default()),

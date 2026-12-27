@@ -185,5 +185,6 @@
 | [0181](0181-wp07-compression-compatibility.md) | Suppress compression per project, model and action after a typed incompatibility report; cleared only by the owner | accepted |
 | [0182](0182-wp05-reversible-file-changes.md) | Reversible worktree file changes: inverse recorded before the write, revert by digest, no generic undo | accepted |
 | [0183](0183-wp05-file-change-authority.md) | File changes need a policy allow and impact-budget admission | accepted |
+| [0186](0186-wp18-conversation-core.md) | Conversation replies use the runner's provider gates on their own thread, without a task; turns and an event log give replay | proposed |
 | [0185](0185-wp18-project-registry.md) | Projects and agent profiles are records keyed by the existing project id; creating one widens no session or service scope | accepted |
 | [0184](0184-wp05-historical-eta.md) | Historical task ETA from the active work time of verified completed tasks: median with interquartile window over the 50 most recent comparable tasks (workflow template, else project-wide), at least five samples, configured bounds keep priority, exhausted or unreliable yields `unknown`; ETA contract 2, orchestrator contract 48, schema 41 unchanged (accepted under the standing owner approval) |

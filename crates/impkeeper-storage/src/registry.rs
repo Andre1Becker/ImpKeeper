@@ -511,6 +511,45 @@ impl Database {
         Ok(planned)
     }
 
+    /// One project with its agent profile.
+    pub fn project_with_profile(
+        &self,
+        slug: &str,
+    ) -> Result<Option<(Project, AgentProfile)>, RegistryError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT p.slug, p.name, p.root_path, p.policy_preset, p.data_class,
+                     p.agent_profile, p.created_at, a.slug, a.name, a.instructions,
+                     a.preferred_model, a.autonomy_level, a.created_at
+                 FROM projects p JOIN agent_profiles a ON a.slug = p.agent_profile
+                 WHERE p.slug = ?1",
+                [slug],
+                |row| {
+                    Ok((
+                        Project {
+                            slug: row.get(0)?,
+                            name: row.get(1)?,
+                            root: row.get(2)?,
+                            policy_preset: row.get(3)?,
+                            data_class: row.get(4)?,
+                            agent_profile: row.get(5)?,
+                            created_at: row.get(6)?,
+                        },
+                        AgentProfile {
+                            slug: row.get(7)?,
+                            name: row.get(8)?,
+                            instructions: row.get(9)?,
+                            preferred_model: row.get(10)?,
+                            autonomy_level: row.get(11)?,
+                            created_at: row.get(12)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
     /// At most `limit` agent profiles in ascending slug order.
     pub fn list_agent_profiles(&self, limit: usize) -> Result<Vec<AgentProfile>, RegistryError> {
         let mut statement = self.conn.prepare(

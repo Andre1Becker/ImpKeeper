@@ -116,6 +116,52 @@ impl Redactor {
     }
 }
 
+/// Redaction of text that arrives in pieces: holds back the longest tail that
+/// could still be the start of a secret, so none is released in two halves.
+pub struct StreamRedactor<'a> {
+    redactor: &'a Redactor,
+    pending: Zeroizing<String>,
+}
+
+impl<'a> StreamRedactor<'a> {
+    pub fn new(redactor: &'a Redactor) -> Self {
+        Self {
+            redactor,
+            pending: Zeroizing::new(String::new()),
+        }
+    }
+
+    /// The text that is safe to release after `piece`.
+    pub fn push(&mut self, piece: &str) -> String {
+        self.pending.push_str(piece);
+        let clean = self.redactor.redact_str(&self.pending);
+        let hold = self
+            .redactor
+            .secrets
+            .iter()
+            .filter_map(|secret| {
+                (1..secret.len().min(clean.len() + 1))
+                    .rev()
+                    .find(|&n| clean.as_bytes().ends_with(&secret.as_bytes()[..n]))
+            })
+            .max()
+            .unwrap_or(0);
+        let mut cut = clean.len() - hold;
+        while !clean.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.pending = Zeroizing::new(clean[cut..].to_string());
+        clean[..cut].to_string()
+    }
+
+    /// Releases the held tail once no more text can follow.
+    pub fn finish(&mut self) -> String {
+        let rest = self.redactor.redact_str(&self.pending);
+        self.pending = Zeroizing::new(String::new());
+        rest
+    }
+}
+
 /// Boundary used by persistence and export code. A failing implementation
 /// must abort the surrounding transaction/export instead of writing raw data.
 pub trait PayloadRedactor {
@@ -157,6 +203,17 @@ pub fn encoded_variants(secret: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_redaction_never_releases_a_split_secret() {
+        let redactor = Redactor::new(["canary-secret"]).expect("redactor");
+        let mut stream = StreamRedactor::new(&redactor);
+        let first = stream.push("key: cana");
+        let mut out = first.clone() + &stream.push("ry-secret done can");
+        out += &stream.finish();
+        assert_eq!(first, "key: ");
+        assert_eq!(out, format!("key: {REDACTED} done can"));
+    }
     use serde_json::json;
 
     #[test]

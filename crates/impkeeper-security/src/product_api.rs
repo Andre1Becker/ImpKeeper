@@ -62,7 +62,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 19;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 20;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -848,6 +848,33 @@ fn registry_draft<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Prod
         status: 400,
         label: PRODUCT_ERROR_INVALID_BODY,
     })
+}
+
+/// A refused conversation request: HTTP status and fixed label.
+pub type ProductChatError = ProductRegistryError;
+
+/// Contract-version-20 conversations of the served project. Bodies are the
+/// response objects without `contract_version`.
+pub trait ProductChatSource: Send + Sync {
+    fn list(&self, project_id: &str) -> Result<Value, ProductChatError>;
+    fn create(&self, project_id: &str, title: Option<&str>) -> Result<Value, ProductChatError>;
+    fn detail(&self, project_id: &str, conversation_id: &str) -> Result<Value, ProductChatError>;
+    /// Stores the message and starts the reply.
+    fn send(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        text: &str,
+        model: Option<&str>,
+    ) -> Result<Value, ProductChatError>;
+    fn cancel(&self, project_id: &str, conversation_id: &str) -> Result<Value, ProductChatError>;
+    /// One page of events after `cursor` as `(seq, cursor, event)`.
+    fn events(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Vec<(i64, String, Value)>, ProductChatError>;
 }
 
 pub trait ProductDataSource: Send + Sync {

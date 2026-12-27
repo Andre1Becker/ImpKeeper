@@ -201,7 +201,7 @@ fn breaker_key_is_token(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
 }
 
-fn overlay_candidates(
+pub(crate) fn overlay_candidates(
     db: &Database,
     project_id: &str,
     candidates: &[RouteCandidate],

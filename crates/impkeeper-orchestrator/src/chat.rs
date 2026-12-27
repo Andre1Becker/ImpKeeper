@@ -1,0 +1,658 @@
+//! Conversation replies (WP18 slice 2, conversation contracts).
+//!
+//! A reply uses the service's provider route, credential source, consent gate
+//! and stored route policy, exactly as the runner does. It offers no tools,
+//! creates no task and grants nothing.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use impkeeper_core::clock::Clock;
+use impkeeper_core::cursor::{decode_cursor, encode_cursor};
+use impkeeper_core::ids::{RandomSource, SystemRandom};
+use impkeeper_core::quota::{ProjectPolicy, ThresholdStage};
+use impkeeper_core::redaction::{Redactor, StreamRedactor};
+use impkeeper_providers::contract::{
+    ErrorKind, Message, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role,
+    RouteClass,
+};
+use impkeeper_providers::quota_failover::{
+    QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
+};
+use impkeeper_security::product_api::{ProductChatError, ProductChatSource};
+use impkeeper_storage::conversations::{Conversation, Turn, TurnEnd};
+use impkeeper_storage::registry::{AgentProfile, Project};
+use impkeeper_storage::{Database, StorageError};
+use serde_json::{Value, json};
+
+use crate::failover::{effective_route_requirements, gate_now, overlay_candidates};
+use crate::runner::{ActiveRoute, RunnerProviderAuth, active_route, provider_client};
+
+pub const MAX_CHAT_MESSAGE_CHARS: usize = 32_000;
+pub const MAX_CHAT_TITLE_CHARS: usize = 120;
+/// Replies one service streams at the same time.
+pub const MAX_RUNNING_REPLIES: usize = 4;
+/// Upper bound of the history sent with one reply; older turns are left out.
+pub const MAX_CHAT_HISTORY_BYTES: usize = 200_000;
+const DEFAULT_TITLE: &str = "New conversation";
+const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// Cursor scope prefix; a task id cannot hold a colon.
+const CURSOR_SCOPE: &str = "conversation:";
+
+/// A model the configured route may be asked for. The consent gate still
+/// decides whether it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatModel {
+    pub id: String,
+    pub version: String,
+}
+
+/// Trusted host inputs of the chat service of one project.
+pub struct ChatConfig {
+    pub project_id: String,
+    pub provider_auth: RunnerProviderAuth,
+    pub base_url: String,
+    /// The route's own model first; it answers when nothing else is chosen.
+    pub models: Vec<ChatModel>,
+    pub max_output_tokens: u32,
+}
+
+struct Shared {
+    db: Mutex<Database>,
+    clock: Arc<dyn Clock>,
+    redactor: Redactor,
+    config: ChatConfig,
+}
+
+impl Shared {
+    fn db(&self) -> MutexGuard<'_, Database> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) -> i64 {
+        self.clock.now_unix_seconds()
+    }
+}
+
+type Running = HashMap<String, (Arc<AtomicBool>, JoinHandle<()>)>;
+
+pub struct ChatService {
+    shared: Arc<Shared>,
+    cursor_secret: Vec<u8>,
+    running: Mutex<Running>,
+}
+
+fn fail(status: u16, label: &'static str) -> ProductChatError {
+    ProductChatError { status, label }
+}
+
+const UNAVAILABLE: ProductChatError = ProductChatError {
+    status: 503,
+    label: "source_unavailable",
+};
+
+fn storage(error: StorageError) -> ProductChatError {
+    match error {
+        StorageError::Conversation(label) => fail(409, label),
+        StorageError::Emergency(label) => fail(409, label),
+        _ => UNAVAILABLE,
+    }
+}
+
+impl ChatService {
+    /// Opens the service's own connection to the migrated database and ends
+    /// replies a previous process left running.
+    pub fn open(
+        path: &Path,
+        clock: Arc<dyn Clock>,
+        redactor: Redactor,
+        config: ChatConfig,
+    ) -> Result<Self, StorageError> {
+        let mut random = SystemRandom;
+        let mut db = Database::open_migrated(path, clock.as_ref(), &mut random)?;
+        let cursor_secret = db.cursor_secret()?;
+        db.interrupt_streaming_turns(&config.project_id, clock.now_unix_seconds())?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                db: Mutex::new(db),
+                clock,
+                redactor,
+                config,
+            }),
+            cursor_secret,
+            running: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Stops and awaits every running reply.
+    pub fn shutdown(&self) {
+        let running: Vec<_> = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .collect();
+        for (_, (stop, _)) in &running {
+            stop.store(true, Ordering::SeqCst);
+        }
+        for (_, (_, handle)) in running {
+            let _ = handle.join();
+        }
+    }
+
+    fn project(&self, project_id: &str) -> Result<(Project, AgentProfile), ProductChatError> {
+        if project_id != self.shared.config.project_id {
+            return Err(fail(404, "unknown_project"));
+        }
+        self.shared
+            .db()
+            .project_with_profile(project_id)
+            .map_err(|_| UNAVAILABLE)?
+            .filter(|(project, _)| project.slug == project_id)
+            .ok_or(fail(404, "unknown_project"))
+    }
+
+    fn conversation(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+    ) -> Result<Conversation, ProductChatError> {
+        self.shared
+            .db()
+            .conversation(project_id, conversation_id)
+            .map_err(storage)?
+            .ok_or(fail(404, "not_found"))
+    }
+
+    fn cursor(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        seq: i64,
+    ) -> Result<String, ProductChatError> {
+        encode_cursor(
+            &self.cursor_secret,
+            project_id,
+            &format!("{CURSOR_SCOPE}{conversation_id}"),
+            seq,
+        )
+        .map_err(|_| UNAVAILABLE)
+    }
+
+    /// Refuses a route the project preset, the stored route policy, a breaker,
+    /// a fault or the quota state excludes. Nothing is written.
+    fn admit_route(
+        &self,
+        project: &Project,
+        conversation_id: &str,
+        account_id: &str,
+        model: &ChatModel,
+        chosen: bool,
+    ) -> Result<(), ProductChatError> {
+        const DENIED: ProductChatError = ProductChatError {
+            status: 403,
+            label: "provider_policy_denied",
+        };
+        // `restricted` has no rules of its own yet, so it is at least as
+        // narrow as `approved_providers`.
+        let approved_only = matches!(
+            project.policy_preset.as_str(),
+            "approved_providers" | "restricted"
+        );
+        let request = RouteRequirements {
+            // Approved providers come from the stored route-scope lists.
+            policy: match project.policy_preset.as_str() {
+                "standard" | "approved_providers" | "restricted" => ProjectPolicy::Standard,
+                "local_only" => ProjectPolicy::LocalOnly,
+                _ => return Err(DENIED),
+            },
+            local_only: project.policy_preset == "local_only",
+            ..RouteRequirements::default()
+        };
+        let db = self.shared.db();
+        let requirements =
+            effective_route_requirements(&db, &project.slug, conversation_id, &request, false)
+                .map_err(|_| DENIED)?;
+        if approved_only && requirements.allowed_providers.is_empty() {
+            return Err(DENIED);
+        }
+        let provider = ProviderKind::OpenAiCompatible;
+        let candidate = RouteCandidate {
+            provider,
+            account_id: account_id.to_string(),
+            model: model.id.clone(),
+            model_version: model.version.clone(),
+            effort: None,
+            route_class: RouteClass::Official,
+            experimental_opted_in: false,
+            external: !provider.is_local(),
+            // The provider client asks the consent gate itself.
+            consented: true,
+            manual_selected: chosen,
+            supports_tools: false,
+            supports_structured: false,
+            context_tokens: u64::MAX,
+            quality_tier: 1,
+            subscription: false,
+            available: true,
+            breaker_open: false,
+            persistent_fault: false,
+            quota: QuotaState::unknown(),
+            cost_micros: 0,
+            fallback_billed: false,
+        };
+        let now = gate_now(&db, self.shared.clock.as_ref()).map_err(storage)?;
+        let prepared =
+            overlay_candidates(&db, &project.slug, &[candidate], now).map_err(storage)?;
+        match evaluate_routes(&prepared, &requirements).selected {
+            Some(selected)
+                if !matches!(
+                    selected.quota_stage,
+                    ThresholdStage::MoveNewWork | ThresholdStage::Exhausted
+                ) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(fail(409, "new_work_moved")),
+            None => Err(fail(409, "no_eligible_route")),
+        }
+    }
+
+    fn history(&self, profile: &AgentProfile, turns: &[Turn], text: &str) -> Vec<Message> {
+        let redactor = &self.shared.redactor;
+        let persona = if profile.instructions.trim().is_empty() {
+            format!("You are {}.", profile.name)
+        } else {
+            profile.instructions.clone()
+        };
+        let mut messages = vec![Message::new(Role::User, redactor.redact_str(text))];
+        let mut bytes = text.len();
+        for turn in turns.iter().rev() {
+            // A failed reply is not part of the dialogue.
+            if turn.content.is_empty() || turn.status == "failed" {
+                continue;
+            }
+            bytes += turn.content.len();
+            if bytes > MAX_CHAT_HISTORY_BYTES {
+                break;
+            }
+            let role = if turn.role == "user" {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            messages.push(Message::new(role, redactor.redact_str(&turn.content)));
+        }
+        messages.push(Message::new(Role::System, redactor.redact_str(&persona)));
+        messages.reverse();
+        messages
+    }
+
+    fn models_json(&self) -> Value {
+        json!(
+            self.shared
+                .config
+                .models
+                .iter()
+                .map(|model| &model.id)
+                .collect::<Vec<_>>()
+        )
+    }
+}
+
+impl ProductChatSource for ChatService {
+    fn list(&self, project_id: &str) -> Result<Value, ProductChatError> {
+        let (_, profile) = self.project(project_id)?;
+        let conversations = self
+            .shared
+            .db()
+            .list_conversations(project_id)
+            .map_err(storage)?;
+        Ok(json!({
+            "conversations": conversations,
+            "models": self.models_json(),
+            "profile_model": profile.preferred_model,
+        }))
+    }
+
+    fn create(&self, project_id: &str, title: Option<&str>) -> Result<Value, ProductChatError> {
+        self.project(project_id)?;
+        let title = title.map_or(DEFAULT_TITLE, str::trim);
+        if title.is_empty()
+            || title.chars().count() > MAX_CHAT_TITLE_CHARS
+            || title.chars().any(char::is_control)
+        {
+            return Err(fail(400, "invalid_body"));
+        }
+        if self.shared.redactor.contains_secret(title) {
+            return Err(fail(400, "secret_in_message"));
+        }
+        let mut id = [0u8; 16];
+        SystemRandom.fill(&mut id).map_err(|_| UNAVAILABLE)?;
+        let record = Conversation {
+            conversation_id: format!(
+                "c-{}",
+                id.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            ),
+            project_id: project_id.to_string(),
+            title: title.to_string(),
+            model: None,
+            created_at: self.shared.now(),
+        };
+        if !self
+            .shared
+            .db()
+            .create_conversation(&record)
+            .map_err(storage)?
+        {
+            return Err(fail(409, "conversation_limit"));
+        }
+        Ok(json!({ "conversation": record }))
+    }
+
+    fn detail(&self, project_id: &str, conversation_id: &str) -> Result<Value, ProductChatError> {
+        self.project(project_id)?;
+        let conversation = self.conversation(project_id, conversation_id)?;
+        let (turns, seq) = self
+            .shared
+            .db()
+            .conversation_snapshot(project_id, conversation_id)
+            .map_err(storage)?;
+        Ok(json!({
+            "conversation": conversation,
+            "turns": turns,
+            "cursor": self.cursor(project_id, conversation_id, seq)?,
+        }))
+    }
+
+    fn send(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        text: &str,
+        model: Option<&str>,
+    ) -> Result<Value, ProductChatError> {
+        let (project, profile) = self.project(project_id)?;
+        let conversation = self.conversation(project_id, conversation_id)?;
+        if text.trim().is_empty()
+            || text.chars().count() > MAX_CHAT_MESSAGE_CHARS
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(fail(400, "invalid_body"));
+        }
+        if self.shared.redactor.contains_secret(text) {
+            return Err(fail(400, "secret_in_message"));
+        }
+        let config = &self.shared.config;
+        let chosen = model.or(conversation.model.as_deref());
+        // No silent substitute for a model that was asked for.
+        let selected = match chosen.or(profile.preferred_model.as_deref()) {
+            Some(id) => config.models.iter().find(|model| model.id == id),
+            None => config.models.first(),
+        }
+        .ok_or(fail(400, "model_not_available"))?
+        .clone();
+        let active = active_route(
+            &config.provider_auth,
+            &config.base_url,
+            &selected.id,
+            &selected.version,
+        );
+        self.admit_route(
+            &project,
+            conversation_id,
+            &active.account_id,
+            &selected,
+            chosen.is_some(),
+        )?;
+
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.retain(|_, (_, handle)| !handle.is_finished());
+        if running
+            .values()
+            .filter(|(stop, _)| !stop.load(Ordering::SeqCst))
+            .count()
+            >= MAX_RUNNING_REPLIES
+        {
+            return Err(fail(409, "reply_limit"));
+        }
+        let (messages, user, assistant) = {
+            let mut db = self.shared.db();
+            let (turns, _) = db
+                .conversation_snapshot(project_id, conversation_id)
+                .map_err(storage)?;
+            let messages = self.history(&profile, &turns, text);
+            let (user, assistant) = db
+                .begin_exchange(
+                    project_id,
+                    conversation_id,
+                    text,
+                    &selected.id,
+                    &selected.version,
+                    model.is_some(),
+                    self.shared.now(),
+                )
+                .map_err(storage)?;
+            (messages, user, assistant)
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let reply = Reply {
+            shared: Arc::clone(&self.shared),
+            conversation_id: conversation_id.to_string(),
+            turn_no: assistant.turn_no,
+            active,
+            messages,
+            stop: Arc::clone(&stop),
+        };
+        running.insert(
+            conversation_id.to_string(),
+            (stop, std::thread::spawn(move || reply.run())),
+        );
+        Ok(json!({ "user_turn": user, "turn": assistant }))
+    }
+
+    fn cancel(&self, project_id: &str, conversation_id: &str) -> Result<Value, ProductChatError> {
+        self.project(project_id)?;
+        self.conversation(project_id, conversation_id)?;
+        let end = TurnEnd {
+            status: "cancelled",
+            reason: Some("cancelled"),
+            ..TurnEnd::default()
+        };
+        // Held until the reply is flagged, so a new one cannot take its place.
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = {
+            let mut db = self.shared.db();
+            let turn_no = db
+                .streaming_turn(project_id, conversation_id)
+                .map_err(storage)?
+                .ok_or(fail(409, "no_reply_running"))?;
+            db.finish_turn(project_id, conversation_id, turn_no, end, self.shared.now())
+                .map_err(storage)?
+                .ok_or(fail(409, "no_reply_running"))?
+        };
+        if let Some((stop, _)) = running.get(conversation_id) {
+            stop.store(true, Ordering::SeqCst);
+        }
+        Ok(json!({ "turn": turn }))
+    }
+
+    fn events(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Vec<(i64, String, Value)>, ProductChatError> {
+        const INVALID: ProductChatError = ProductChatError {
+            status: 400,
+            label: "invalid_cursor",
+        };
+        self.conversation(project_id, conversation_id)?;
+        let after = match cursor {
+            Some(cursor) => {
+                let claims = decode_cursor(&self.cursor_secret, cursor).map_err(|_| INVALID)?;
+                if claims.project_id != project_id
+                    || claims.task_id != format!("{CURSOR_SCOPE}{conversation_id}")
+                {
+                    return Err(INVALID);
+                }
+                claims.seq
+            }
+            None => 0,
+        };
+        let events = self
+            .shared
+            .db()
+            .conversation_events(project_id, conversation_id, after)
+            .map_err(storage)?
+            .ok_or(INVALID)?;
+        events
+            .into_iter()
+            .map(|event| {
+                let cursor = self.cursor(project_id, conversation_id, event.seq)?;
+                let value = json!({
+                    "seq": event.seq,
+                    "conversation_id": conversation_id,
+                    "turn_no": event.turn_no,
+                    "kind": event.kind,
+                    "data": event.data,
+                });
+                Ok((event.seq, cursor, value))
+            })
+            .collect()
+    }
+}
+
+/// One running reply, on its own thread.
+struct Reply {
+    shared: Arc<Shared>,
+    conversation_id: String,
+    turn_no: i64,
+    active: ActiveRoute,
+    messages: Vec<Message>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Reply {
+    fn append(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let stored = self.shared.db().append_reply_delta(
+            &self.shared.config.project_id,
+            &self.conversation_id,
+            self.turn_no,
+            text,
+            self.shared.now(),
+        );
+        // Ended elsewhere, or nothing can be recorded: stop the call.
+        if !matches!(stored, Ok(true)) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn run(mut self) {
+        let project_id = self.shared.config.project_id.clone();
+        let (client, context) = provider_client(
+            &self.shared.config.provider_auth,
+            &self.active,
+            &project_id,
+            &self.conversation_id,
+        );
+        let request = ProviderRequest {
+            project_id: project_id.clone(),
+            task_id: self.conversation_id.clone(),
+            model_id: self.active.model_id.clone(),
+            model_version: self.active.model_version.clone(),
+            messages: std::mem::take(&mut self.messages),
+            tools: Vec::new(),
+            response_format: ResponseFormat::Text,
+            modalities: Vec::new(),
+            max_output_tokens: Some(self.shared.config.max_output_tokens),
+            stream: true,
+            effort: None,
+            metadata: Default::default(),
+        };
+        let emergency = std::cell::Cell::new(false);
+        let checked = std::cell::Cell::new(None::<Instant>);
+        let cancel = || {
+            if self.stop.load(Ordering::SeqCst) {
+                return true;
+            }
+            if checked
+                .get()
+                .is_none_or(|at| at.elapsed() >= CANCEL_CHECK_INTERVAL)
+            {
+                checked.set(Some(Instant::now()));
+                if self
+                    .shared
+                    .db()
+                    .emergency_stop_state()
+                    .is_ok_and(|state| state.active)
+                {
+                    emergency.set(true);
+                    self.stop.store(true, Ordering::SeqCst);
+                }
+            }
+            self.stop.load(Ordering::SeqCst)
+        };
+        let shared = Arc::clone(&self.shared);
+        let mut filter = StreamRedactor::new(&shared.redactor);
+        let result = client.call_streaming(&context, &request, &cancel, &mut |text| {
+            if !cancel() {
+                self.append(&filter.push(text));
+            }
+        });
+
+        let mut replied = false;
+        let (mut input_tokens, mut output_tokens) = (None, None);
+        let mut error = None;
+        if let Ok(events) = &result {
+            for event in events {
+                match event {
+                    NormalizedEvent::TextDelta { .. } => replied = true,
+                    NormalizedEvent::Usage {
+                        input_tokens: input,
+                        output_tokens: output,
+                        ..
+                    } => {
+                        input_tokens = input.and_then(|n| i64::try_from(n).ok());
+                        output_tokens = output.and_then(|n| i64::try_from(n).ok());
+                    }
+                    NormalizedEvent::Error { kind, .. } => error = Some(*kind),
+                    _ => {}
+                }
+            }
+        }
+        let (status, reason) = match (&result, error) {
+            _ if emergency.get() => ("cancelled", Some("emergency_stop_active")),
+            _ if self.stop.load(Ordering::SeqCst) => ("failed", Some("interrupted")),
+            (Err(err), _) => ("failed", Some(crate::runner::provider_failure(err).1)),
+            (Ok(_), Some(ErrorKind::Cancelled)) => ("failed", Some("interrupted")),
+            (Ok(_), Some(kind)) => ("failed", Some(kind.as_str())),
+            (Ok(_), None) if !replied => ("failed", Some("empty_reply")),
+            (Ok(_), None) => ("complete", None),
+        };
+        // The stored text is what was streamed: only that passed the
+        // credential's own redaction. A cancelled turn takes nothing more.
+        self.append(&filter.finish());
+        let _ = shared.db().finish_turn(
+            &project_id,
+            &self.conversation_id,
+            self.turn_no,
+            TurnEnd {
+                status,
+                reason,
+                input_tokens,
+                output_tokens,
+            },
+            shared.now(),
+        );
+    }
+}

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 pub mod arbitration;
+pub mod chat;
 pub mod conflicts;
 pub mod context;
 pub mod delegation;

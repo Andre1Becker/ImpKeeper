@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slices 2–4 not proposed
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) implemented, awaiting independent review; slices 3–4 not proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -37,6 +37,20 @@ Recorded before implementation under the standing owner approval.
 
 **Stated, open deviation from Q303.** Q303 refuses `project new`/`profile new` before setup activation. No setup record exists yet and Q355 orders this slice before the wizard, so the commands run without that check. It stays open until WP01 delivers the setup record.
 
+## Slice 2 proposal — conversation core
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** Persistent conversations per registry project with stored turns, streamed assistant replies, model choice and cancel over the product API. The project's agent profile supplies persona and preferred model.
+
+**Non-goals.** Tools, tasks or approvals in chat (slice 4), chat UI (slice 3), attachments, branching, voice, a CLI surface, renaming or deleting conversations, failover between routes, quota reservations and cost evidence for chat, serving more than one project per service.
+
+**Contracts.** New [conversation contracts](../contracts/conversation-contracts.md): conversation and turn records, stream events, replay cursor, gates and limits. SQLite schema 43 (additive). Product API contract 20. [ADR 0186](../adr/0186-wp18-conversation-core.md).
+
+**Allowed files.** `migrations/0043_*`; `crates/impkeeper-storage`, `crates/impkeeper-core` (schema version, streaming redaction), `crates/impkeeper-providers` (incremental text callback), `crates/impkeeper-orchestrator` (chat service), `crates/impkeeper-security` (`product_api.rs`, `remote.rs`), `crates/impkeeper-cli` (`serve`, tests, version expectations); version expectations in existing tests, `scripts/mvp/` and `ui/`; contract docs, ADR, this brief and indexes.
+
+**Budget.** One implementation session; fixture providers only, no live provider calls, no paid services.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
@@ -54,6 +68,8 @@ Agreed per slice before execution.
 - Slice 1, 2026-12-27: implemented as proposed on `wp18/projects-profiles` ([registry contracts](../contracts/registry-contracts.md), [ADR 0185](../adr/0185-wp18-project-registry.md)). Local fixture tests only; no live evidence. Open: the Q303 activation refusal; the interactive TTY wizard; copying a profile (Q307); a project created at run time is not served until a service is started for it, and the service does not read the registry.
 - Slice 1 review, 2026-12-27: independent review found a broken `--help` doc comment, unrestricted project roots, case-sensitive ids with silent adoption of stored state, audit entries from the request with a dropped `allowed` failure, one redacted row failing a whole list, no credential screen and missing truncation and refusal tests. All fixed; rules in the [registry contracts](../contracts/registry-contracts.md). Local fixture tests only. Open: root limits are checked at creation only and the CLI does not know the vault location; the credential screen covers listed shapes only.
 
+- Slice 2, 2026-12-27: implemented on `wp18/conversation-core` ([conversation contracts](../contracts/conversation-contracts.md), [ADR 0186](../adr/0186-wp18-conversation-core.md)); awaiting independent review. Local fixture tests only (`cargo test -p impkeeper-cli --test conversations`: real `serve`, loopback provider; restart, replay cursor, follow-up history, cancel, `local_only` and emergency-stop refusal); no live evidence. Not exercised by a test: broker-credential route, consent refusal, emergency stop during a reply. Open: no failover, quota reservation or cost evidence for replies; `spending_limit_eur` unenforced; `serve` serves one flagged project and applies the registry preset to conversations only.
+
 ## Result
 
-Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Next: slice 2 (conversation core), not proposed.
+Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Slice 2 (conversation core): implemented, awaiting independent review.
