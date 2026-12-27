@@ -127,6 +127,7 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Proposal:** a read-only view of one task's recorded run (Q275) as `impkeeper replay-view` ([contract](../../contracts/orchestrator-contracts.md#recorded-execution-replay-view)). Non-goals: product API, UI, undo, re-execution. No schema or contract-version change.
 - **Scope and budget:** `impkeeper-storage`, `impkeeper-cli`, contract and this brief; at most 2 agent-hours, EUR 0.
 - **Acceptance:** `replay_view` storage tests (read-only connection, a dispatched effect stays unresolved, identical repeated reads, foreign project refused, event paging and retention floor) and the CLI test (no database is created for a missing path) passed 2 and 1; clippy with `-D warnings` and format clean.
+- **Remote CI:** [run 52125096445](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52125096445) on `ac29f52` passed all four jobs.
 - **Open:** Q275 reversible operations; WP05 closure and Gate C.
 
 ## Accepted slice — checkpoint fork (fixture-backed)
