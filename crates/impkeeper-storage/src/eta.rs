@@ -688,6 +688,16 @@ fn apply_history(
     candidate: &mut Candidate,
     now: i64,
 ) -> Result<(), StorageError> {
+    // A task delayed past `now` (scheduled retry) is waiting: no estimate.
+    let delayed: bool = conn.query_row(
+        "SELECT COALESCE(next_eligible_at > ?3, 0) FROM tasks
+         WHERE project_id = ?1 AND task_id = ?2",
+        params![project_id, task_id, now],
+        |row| row.get(0),
+    )?;
+    if delayed {
+        return Ok(());
+    }
     let Some(work) = active_work(conn, project_id, task_id, now)? else {
         return Ok(());
     };

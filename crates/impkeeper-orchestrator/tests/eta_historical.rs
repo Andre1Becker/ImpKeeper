@@ -407,3 +407,24 @@ fn unreliable_timelines_are_dropped() {
     fx.finish(&claim, FinishOutcome::Completed);
     assert_unknown(&fx.probe("probe-stale"));
 }
+
+#[test]
+fn a_delayed_retry_has_no_historical_value_until_it_is_eligible() {
+    let mut fx = fx();
+    fx.history("p", "done", &[600, 600, 600, 600, 600]);
+    fx.create("p", "probe");
+    fx.claim("p", "probe");
+    let version = fx.version("p", "probe");
+    let later = fx.clock.now_unix_seconds() + 86_400;
+    fx.orch
+        .retry_later(
+            "p",
+            "probe",
+            version,
+            Some(later),
+            &fx.clock,
+            &Redactor::default(),
+        )
+        .unwrap();
+    assert_unknown(&fx.orch.task_eta("p", "probe").unwrap());
+}
