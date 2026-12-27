@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) implemented, review findings fixed and not re-reviewed; slices 3–4 not proposed
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slices 3–4 not proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -73,4 +73,4 @@ Agreed per slice before execution.
 
 ## Result
 
-Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Slice 2 (conversation core): implemented; review findings fixed, not re-reviewed.
+Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Slice 2 (conversation core) accepted under the standing owner approval: `1b35ead`, CI 52177616022, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed; open points are in the slice history. Next: slice 3 (chat window), not proposed; its client must ignore the stream's SSE ping comments.
