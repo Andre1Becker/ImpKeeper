@@ -1,6 +1,6 @@
 # WP10 — Telemetry and analytics
 
-- Status: In progress. Open remainder: remaining event/trace instrumentation; Model Performance Registry; analytics aggregation; scheduled and automatic retention, deletion of non-event telemetry tables. Status history and per-slice evidence are in the [slice evidence](evidence/WP10-telemetry-analytics-slices.md#status-history).
+- Status: In progress. Open remainder: remaining event/trace instrumentation; Model Performance Registry; analytics beyond the first project-window read model (other dimensions and metrics, export and canary guard, UI and product API binding); scheduled and automatic retention, deletion of non-event telemetry tables. Status history and per-slice evidence are in the [slice evidence](evidence/WP10-telemetry-analytics-slices.md#status-history).
 - Dependencies: WP01 event envelope, event types, signed replay cursor, storage migrations and fixture layout; boundary telemetry already delivered by WP05, WP06 ([ADR 0048](../adr/0048-wp06-telemetry-boundary.md)), WP07 ([ADR 0052](../adr/0052-wp07-cache-inspector.md)), WP08 ([ADR 0058](../adr/0058-wp08-telemetry-boundary.md)) and WP09 ([ADR 0069](../adr/0069-wp09-provenance-registry-telemetry.md)); integration points in WP03, WP04, WP05, WP06, WP07, WP08 and WP09. Consumed by WP11 (Model Performance Registry, Round 22 Q271), WP12/WP13 (analytics view, historical ETA), WP14 (optimization evidence), Round 18 ETA (Q250, Q256), Round 24 recommendation history (Q292) and Round 26 compression-compatibility signal (read-only). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent data-integrity and privacy review before trace, export and retention slices are accepted.
 
@@ -49,6 +49,25 @@ Every row is exercised on recorded fixtures with an injected clock unless labell
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
 - No slice is authorized by this brief alone before its scope and budget are recorded in the brief.
 
+## Slice proposal — project analytics read model
+
+- Status: proposed 2026-12-27, approved under the standing owner approval. [ADR 0187](../adr/0187-wp10-project-analytics-read-model.md), telemetry contract 4.
+- Objective: the Q156 data side of scope item 4 as a read-only project read model with window, comparison, `task_status` filter, per-label totals and bounded drill-down, through storage, an orchestrator wrapper, `impkeeper analytics-report` and the `analytics-report` fixture scenario.
+- Non-goals (carried forward): product API and UI binding with WP12 payload mapping; elapsed and waiting time; `worker_runs`, `optimization_proposals`, `resource_seconds` and model, provider, agent and skill attribution; other filter dimensions; export and `--canary`; scheduled retention and deletion of non-event tables; Model Performance Registry; live evidence; any schema, migration, event type, UI or product API change.
+- Contract: [project analytics read model](../contracts/telemetry-contracts.md#project-analytics-read-model-v4).
+- Allowed files: the telemetry modules of `impkeeper-core`, `-storage`, `-orchestrator` and `-cli` with their tests, the telemetry contract version constant, the fixture scenario and its CI line, the telemetry contract and changelog, ADR 0187 and its index, this brief, its evidence and the WP10 roadmap row. No new crate or dependency.
+- Budget: 4 agent-hours, EUR 0; local Rust, SQLite and Git with synthetic fixtures only.
+
+| Acceptance check | Evidence |
+|---|---|
+| 11 categories in fixed order, fixed metric ids and units, explicit empty rows | core tests, fixture scenario |
+| Labels never merge; `unknown` is `null`; no comparison list without a window | core, storage and fixture tests |
+| Half-open windows, earlier comparison, hand-computed totals | storage test |
+| Only `task_status`; other filters refused | core, storage and CLI tests |
+| Drill-down at most 16 rows, deterministic truncation | core and storage tests |
+| Isolation, tampering, overflow, read-only, canary absence | storage, CLI and fixture tests |
+| CLI output, refusals and exit codes | real-process CLI test |
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP10 slice evidence](evidence/WP10-telemetry-analytics-slices.md). New accepted slices add one line here and their detail there.
@@ -59,6 +78,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP10 sl
 - [Accepted slice — Explicit usage-report stdout canary (fixture-backed)](#accepted-slice--explicit-usage-report-stdout-canary)
 - [Accepted slice — provider-reported token usage evidence](#accepted-slice--provider-reported-token-usage-evidence)
 - [Accepted slice — out-of-order effective-clock telemetry](#accepted-slice--out-of-order-effective-clock-telemetry)
+- [Accepted slice — project analytics read model (fixture-backed)](evidence/WP10-telemetry-analytics-slices.md#accepted-slice--project-analytics-read-model-fixture-backed)
 
 ## Result
 

@@ -2,22 +2,22 @@
 
 | Field | Value |
 |---|---|
-| Telemetry contract | `TELEMETRY_CONTRACT_VERSION = 3` |
+| Telemetry contract | `TELEMETRY_CONTRACT_VERSION = 4` |
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| SQLite schema | `DB_SCHEMA_VERSION = 38` (migration `0038_task_forks.sql`, ADR 0179; schema 37 via `0037_task_impact_budget.sql`; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137) |
+| SQLite schema | `DB_SCHEMA_VERSION = 42` (migrations `0039`–`0042` from later packages; schema 38 via `0038_task_forks.sql`, ADR 0179; schema 37 via `0037_task_impact_budget.sql`; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137) |
 | Owner | [WP10 Telemetry and analytics](../packages/WP10-telemetry-analytics.md) |
-| Latest change | Version 3, 2026-12-24, [ADR 0137](../adr/0137-wp10-telemetry-retention-policy.md): configurable per-project telemetry retention policy record and storage (schema 35), the `retention-policy` CLI, the `telemetry-prune --policy` bound and the metadata-only deletion and policy audit rows; wording amended 2026-12-26 under [ADR 0164](../adr/0164-wp10-out-of-order-clock-telemetry.md) so readers tolerate out-of-order effective-clock timestamps (no version or shape change) |
+| Latest change | Version 4, 2026-12-27, [ADR 0187](../adr/0187-wp10-project-analytics-read-model.md): read-only [project analytics read model](#project-analytics-read-model-v4) and the `analytics-report` CLI; no schema, event type or product API change |
 | History and evidence | [Version changelog](changelog/telemetry-contracts.md), [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
 ## Scope
 
-This contract defines the derived, fixture-backed read models over the existing event ledger and boundary telemetry of WP10 scope item 1: one linked task trace, one usage report, one redacted export, their CLI read/export/retention surface, configurable per-project telemetry retention policies and append-only deletion and policy audit rows. Version 3 adds exactly one SQLite table (`telemetry_retention_policies`, migration `0035_telemetry_retention.sql`, schema 35), no event type, no backend write path beyond the policy row and the audit rows, no UI or live read-model server; all data is derived from rows recorded by the existing WP05, WP06, WP07 and WP09 slices and every scenario is fixture-only.
+This contract defines the derived, fixture-backed read models over the existing event ledger and boundary telemetry of WP10 scope item 1: one linked task trace, one usage report, one redacted export, one project analytics read model, their CLI read/export/retention surface, configurable per-project telemetry retention policies and append-only deletion and policy audit rows. Version 3 adds exactly one SQLite table (`telemetry_retention_policies`, migration `0035_telemetry_retention.sql`, schema 35), no event type, no backend write path beyond the policy row and the audit rows, no UI or live read-model server; all data is derived from rows recorded by the existing WP05, WP06, WP07 and WP09 slices and every scenario is fixture-only.
 
 - The contract covers the record shapes, correlation IDs, the five-label vocabulary and its per-value rules, pricing snapshot and cost rules, aggregation and comparison definitions, export format, retention and deletion semantics, the per-project retention policy record, the deletion and policy audit rows, redaction rules, the fixture scenario and the CLI `usage-report`/`telemetry-prune`/`retention-policy` surface (WP10 scope item 1 and scope item 4 first part, [Round 10](../round-10-decisions.md) Q190, [work plan](../work-plan/telemetry.md)).
 - The read path is a pure projection: `impkeeper-storage::task_telemetry` reads the retained rows of one project and task and writes nothing — no event, row, audit entry, schema change, lease, approval, grant, budget or authority change. `impkeeper-orchestrator::telemetry` exposes read-only wrappers with the same guarantees. The CLI opens an existing database read-only for report, trace, export, dry-run prune and `retention-policy --show` (never creating or migrating it); `retention-policy --set`/`--clear` writes only the project's policy row and its metadata-only `policy_change` audit row, and only a confirmed `telemetry-prune --confirm` appends its `telemetry_prune` audit row and deletes bounded task events. No call invokes a provider, model, worker, network, credential or paid route.
-- Version constants: `TELEMETRY_CONTRACT_VERSION = 3`; `DB_SCHEMA_VERSION = 38` (migration `0038_task_forks.sql`, ADR 0179; schema 37 via `0037_task_impact_budget.sql` from WP05 ADR 0151; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137); unchanged: `EVENT_SCHEMA_VERSION = 1`, `AUDIT_SCHEMA_VERSION = 1`, `PRODUCT_API_CONTRACT_VERSION = 15`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 6`, `QUOTA_FAILOVER_CONTRACT_VERSION = 8`, `ORCHESTRATOR_CONTRACT_VERSION = 42`, `RUNNER_CONTRACT_VERSION = 32`, `UI_CONTRACT_VERSION = 39`.
-- Out of scope in v3: schedules or background retention, automatic or scheduled deletion and automatic policy application, deletion of non-event telemetry tables; instrumentation across WP03–09, Model Performance Registry, analytics aggregation/filters/comparison, analytics UI (WP13), price tables and live provider evidence.
+- Version constants: `TELEMETRY_CONTRACT_VERSION = 4`; `DB_SCHEMA_VERSION = 42` (version 4 adds no migration); unchanged by version 4: `EVENT_SCHEMA_VERSION = 1`, `AUDIT_SCHEMA_VERSION = 1`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 7`, `QUOTA_FAILOVER_CONTRACT_VERSION = 8`, `ORCHESTRATOR_CONTRACT_VERSION = 48`, `CONTEXT_ENGINE_CONTRACT_VERSION = 7` and the product API, runner and UI contract versions.
+- Out of scope in v4: schedules or background retention, automatic or scheduled deletion and automatic policy application, deletion of non-event telemetry tables; instrumentation across WP03–09, Model Performance Registry, analytics beyond the [project read model](#project-analytics-read-model-v4), analytics UI (WP13), price tables and live provider evidence.
 
 ## Labels and value rules
 
@@ -40,7 +40,7 @@ Every value carries one of the five `TelemetryLabel` values from `impkeeper-core
 
 ### Task trace
 
-`TaskTrace` exact keys: `contract_version` (`3`), `project_id`, `task_id`, `limit` (`1..=256`), `truncated` (boolean) and `entries`.
+`TaskTrace` exact keys: `contract_version` (`4`), `project_id`, `task_id`, `limit` (`1..=256`), `truncated` (boolean) and `entries`.
 
 `TaskTraceEntry` exact keys:
 
@@ -76,7 +76,7 @@ Trace sources and ordering:
 
 ### Usage report
 
-`UsageReport` exact keys: `contract_version` (`3`), `project_id`, `task_id`, `elapsed_seconds`, `waiting_seconds`, `waiting_by_reason`, `token_totals`, `cache_observations`, `cache_hit_rate_percent`, `requested_effort`, `effective_effort`, `cost`, `task_outcome`, `attempts`, `retries`, `restarts`, `tool_calls`, `errors`, `timeouts`, `compressions`, `checkpoints`, `rotations`, `failovers`, `confirmed_effects`, `rejected_effects`, `uncertain_effects`, `subagent_spans`, `subagent_open`, `subagent_aggregate_seconds`, `subagent_parallel_seconds`.
+`UsageReport` exact keys: `contract_version` (`4`), `project_id`, `task_id`, `elapsed_seconds`, `waiting_seconds`, `waiting_by_reason`, `token_totals`, `cache_observations`, `cache_hit_rate_percent`, `requested_effort`, `effective_effort`, `cost`, `task_outcome`, `attempts`, `retries`, `restarts`, `tool_calls`, `errors`, `timeouts`, `compressions`, `checkpoints`, `rotations`, `failovers`, `confirmed_effects`, `rejected_effects`, `uncertain_effects`, `subagent_spans`, `subagent_open`, `subagent_aggregate_seconds`, `subagent_parallel_seconds`.
 
 | Field | Shape and derivation |
 |---|---|
@@ -109,14 +109,14 @@ Trace sources and ordering:
 
 ### Export
 
-`TelemetryExport` exact keys: `contract_version` (`3`), `export_format` (`json`), `project_id`, `task_id`, `trace`, `usage_report`.
+`TelemetryExport` exact keys: `contract_version` (`4`), `export_format` (`json`), `project_id`, `task_id`, `trace`, `usage_report`.
 
 - Format: one compact single-line UTF-8 JSON object in declaration key order (`serde_json::to_string`, no trailing newline), containing only the keys above. `trace`, `usage_report` and every nested record carry exactly their documented keys; the ids and the trace's `project_id`/`task_id` must equal the export ids and every trace correlation id must match. Any extra, missing or inconsistent key fails `telemetry_export` (storage: `telemetry_payload`).
 - No prompt, raw output, event payload body, message text, reasoning content, reasoning summary, tool argument or raw tool output exists anywhere in the export; the export carries metadata, counts, labels, bounded tokens, currency and pricing snapshot version only.
 
 ### Retention policy
 
-`TelemetryRetentionPolicy` exact keys: `contract_version` (`3`), `project_id`, `max_event_age_seconds` (`1..=MAX_TELEMETRY_RETENTION_AGE_SECONDS = 315_360_000`), `policy_version` (`>= 1`) and `updated_at` (non-negative Unix seconds).
+`TelemetryRetentionPolicy` exact keys: `contract_version` (`4`), `project_id`, `max_event_age_seconds` (`1..=MAX_TELEMETRY_RETENTION_AGE_SECONDS = 315_360_000`), `policy_version` (`>= 1`) and `updated_at` (non-negative Unix seconds).
 
 - One strict record per project in the STRICT `telemetry_retention_policies` table (`project_id` primary key, `max_event_age_seconds` between 1 and 315_360_000, `policy_version >= 1`, `updated_at >= 0`, `schema_version = 1`). A project has at most one policy; no row means no policy is stored and nothing is applied on a schedule, automatically or in the background.
 - `validate_telemetry_retention_policy` (and `TelemetryRetentionPolicy::validate`) fails closed with the fixed label `telemetry_policy` for a wrong `contract_version`, an identity token outside 1–128 characters of `[A-Za-z0-9_.:-]`, `max_event_age_seconds` outside `1..=315_360_000`, a `policy_version` of `0` or a negative `updated_at`.
@@ -125,10 +125,80 @@ Trace sources and ordering:
 
 ### Prune report
 
-`TelemetryPruneReport` exact keys: `contract_version` (`3`), `project_id`, `task_id`, `before_unix_seconds` (positive Unix seconds), `max_rows` (`MAX_TELEMETRY_PRUNE_ROWS = 256`), `dry_run` (boolean), `eligible_events`, `pruned_events`, `eligible_cost_evidence` (all `u64`), `cutoff_seq` (`u64` or `null`) and `retention_floor_min_seq` (`u64` or `null`).
+`TelemetryPruneReport` exact keys: `contract_version` (`4`), `project_id`, `task_id`, `before_unix_seconds` (positive Unix seconds), `max_rows` (`MAX_TELEMETRY_PRUNE_ROWS = 256`), `dry_run` (boolean), `eligible_events`, `pruned_events`, `eligible_cost_evidence` (all `u64`), `cutoff_seq` (`u64` or `null`) and `retention_floor_min_seq` (`u64` or `null`).
 
 - `eligible_events` counts the named task's retained events with `created_at < before_unix_seconds`; `eligible_cost_evidence` counts the eligible events of type `cost_evidence_recorded`; `pruned_events` is `0` when `dry_run` is true and equals `eligible_events` after a confirmed call (both `0` when none is eligible).
 - `cutoff_seq` is one above the highest eligible event sequence (`null` when no event is eligible); `retention_floor_min_seq` is the persisted retention floor after the call (`null` when no floor is recorded). Core validation enforces `before_unix_seconds > 0`, `max_rows = 256`, `eligible_events ≤ max_rows`, the `pruned_events` rules, `cutoff_seq` presence exactly when `eligible_events > 0` and, once rows are pruned, a floor at least `cutoff_seq`; a dry-run after an earlier confirmed prune reports the persisted floor even when it is below a newer `cutoff_seq` because it prunes nothing. Failure returns `telemetry_prune` (storage: `telemetry_payload`). With the CLI `--policy` mode `before_unix_seconds` carries the bound resolved from the stored policy (`now_unix_seconds - max_event_age_seconds`); the report keys and every rule above are otherwise unchanged.
+
+## Project analytics read model (v4)
+
+The data side of [Round 9 Q156](../round-9-decisions.md): a derived, read-only projection over the retained rows of one project ([ADR 0187](../adr/0187-wp10-project-analytics-read-model.md)). It persists nothing and contains identifiers, fixed tokens, labels, counts and timestamps only; prompts, goals, outputs, notes, reasoning content and event payload bodies are never copied.
+
+### Request
+
+| Input | Rule |
+|---|---|
+| `project_id` | Bounded token of 1–128 characters of `[A-Za-z0-9_.:-]`; `global` is refused. |
+| `captured_at` | Non-negative unix second; the CLI uses the system clock. |
+| `window` | Exact keys `start_at`, `end_at`; `0 ≤ start_at < end_at ≤ captured_at`. The interval is `[start_at, end_at)`. |
+| `comparison` | `null` or a window of the same shape with `end_at ≤ window.start_at` (an earlier period). |
+| `filters` | At most 8 rows with exact keys `dimension`, `value`, strictly ascending by dimension order (`provider`, `model`, `agent`, `tool`, `extension`, `task_status`), then value, and unique. `value` is 1–128 characters of `[A-Za-z0-9_.:/@-]`. |
+
+Version 4 supports only `task_status` with a `TaskStatus` value, because retained rows do not attribute the other dimensions; any other dimension or status value is refused `telemetry_analytics_filter`. A task matches when the status of its latest transition by event `seq` with `created_at ≤ window.end_at` equals one of the values (several rows are alternatives); `task_created` counts as `queued`. The same task set, selected at the primary window end, is used for the comparison window. A task whose transitions were all pruned matches no filter.
+
+### Record shapes
+
+- `AnalyticsReadModel` exact keys: `contract_version` (`4`), `project_id`, `captured_at`, `window`, `comparison`, `filters`, `categories`.
+- `categories` holds exactly 11 rows in this order: `overview`, `tasks`, `models`, `providers`, `agents`, `context`, `skills`, `tools`, `financial`, `optimization`, `system_resources`. Row exact keys: `category`, `metrics`, `breakdown`, `truncated`.
+- Metric exact keys: `id`, `unit`, `totals`, `comparison`. At most 8 per category, unique, in metric vocabulary order. `totals` and `comparison` are lists of `LabelledCount` in the label order `measured`, `provider_reported`, `calculated`, `estimated`, `unknown`, at most one entry per label. `comparison` is empty without a comparison window. A metric with neither is omitted.
+- Breakdown row exact keys: `key` (1–128 characters of `[A-Za-z0-9_.:-]`), `label`, `value`. At most 16 rows, strictly ascending by key; the first 16 keys in ascending order are kept. `truncated` is `true` exactly when 16 rows are present, so exactly 16 available rows also report `true`.
+- `value` is `null` exactly when `label = unknown`. Labels are never summed into one entry.
+
+### Metric vocabulary and aggregation sources
+
+Identifiers and units match the [analytics view contract](analytics-view-contracts.md). Only window rows contribute.
+
+| Metric | Unit | Source in version 4 | Categories |
+|---|---|---|---|
+| `records` | `count` | Retained events, `calculated`. | `overview` |
+| `tasks_completed`, `tasks_failed` | `count` | `task_status_changed` transitions to `completed` or `failed`, `calculated`. | `overview`, `tasks` |
+| `attempts`, `retries` | `count` | `task_attempts` rows by `created_at`; retries are mode `retry`; `calculated`. | `tasks` |
+| `elapsed_seconds`, `waiting_seconds` | `seconds` | Not emitted. | — |
+| `input_tokens`, `output_tokens`, `cache_read_tokens` | `tokens` | `cost_evidence_recorded` events, summed per recorded token label. | `financial` |
+| `tool_calls`, `errors` | `count` | `step_outcomes` rows of kind `tool_call` or `failure` by `recorded_at`, `calculated`. | `tools` |
+| `cost_micros` | `micros` | `cost_evidence_recorded` events, summed per recorded cost label. | `financial` |
+| `cache_hit_rate_percent` | `percent` | `floor(cache_read * 100 / input)`, `calculated`. | `context` |
+| `context_rotations` | `count` | `context_rotated` events, `calculated`. | `context` |
+| `worker_runs`, `optimization_proposals`, `resource_seconds` | `count`, `count`, `seconds` | Not emitted. | — |
+
+- A count of `0` means no matching retained row. It says nothing about pruned or unrecorded activity.
+- Token and cost totals: a recorded `0` stays `0`. Records without the value add one `unknown`/`null` entry next to the valued labels. No records give no metric.
+- Cache hit rate: uses the records of one label that carry both cache-read and input tokens, `measured` if it has a positive input sum, otherwise `provider_reported`. The two are never combined and `estimated` evidence is never used. When evidence rows exist but no rate can be derived, the entry is `unknown`.
+- Currency: when the two windows together hold more than one pricing currency, `cost_micros` has no valued total in either list (only the `unknown` entry where unvalued records exist), so the metric can be absent.
+
+### Breakdown sources
+
+| Category | Key | Value |
+|---|---|---|
+| `tasks` | task id | Retained events of the task in the window, `calculated`. |
+| `context` | rotation reason | Rotations in the window, `calculated`. |
+| `financial` | `<currency>:<cost label>` | Cost sum of the window in that currency and label, with that label. |
+
+Breakdown rows cover the primary window only. Other categories are empty.
+
+### Validation order, labels and read-only guarantee
+
+1. Request shape (`telemetry_analytics`), then filter support (`telemetry_analytics_filter`).
+2. `telemetry_schema`: the shared schema guard.
+3. Rows of the project's tasks are read in one consistent snapshot. A malformed row of any task in the project, filtered or not, fails `telemetry_payload`; all of them are parsed before any sum.
+4. Checked sums fail `telemetry_overflow`.
+5. The produced model is validated; core returns `telemetry_analytics` or `telemetry_analytics_filter`, storage maps a failure to `telemetry_payload`.
+
+No partial model is returned. The projection writes no row, event or audit entry and changes no task or authority. Every query is restricted to the requested project; rows of another project never contribute or appear. Cost per call grows with the retained rows of the project; there is no paging or row cap.
+
+### Carried forward
+
+Product API and UI binding with a mapping to the WP12 parser payload; window-aware `elapsed_seconds` and `waiting_seconds`; `worker_runs`, `optimization_proposals`, `resource_seconds` and attribution for `models`, `providers`, `agents` and `skills`; filter dimensions other than `task_status`; export and a `--canary` output guard; a row or time bound for large projects; live evidence.
 
 ## CLI surface
 
@@ -157,9 +227,19 @@ Flags: `--db <PATH>` (required, existing SQLite database), `--project <ID>` (req
 
 Flags: `--db <PATH>` (required, existing SQLite database), `--project <ID>` (required), exactly one of `--set <SECONDS>`, `--clear` or `--show` (none or more than one is a clap usage error) and `--json`. The command never creates or migrates a database: `--show` opens it read-only, and `--set`/`--clear` run the file, schema and stored-policy checks on a read-only connection and open the existing database read-write only after those checks pass, so a refused call (schema mismatch, invalid stored policy) or a clear-when-absent never opens the file writable, never changes its journal mode and leaves it byte-for-byte unchanged. Setting or clearing a policy never deletes events and never runs a schedule or background job.
 
-- Output: `--json` prints one compact single-line JSON object with exact top-level keys `contract_version` (`3`), `project_id` and `policy` (`null` or an object with exact keys `max_event_age_seconds`, `policy_version`, `updated_at`). Human output prints deterministic lines: the contract-version line `impkeeper retention policy (telemetry contract 3)`, `project: <id>` and either `policy: none` or the three lines `max_event_age_seconds:`, `policy_version:` and `updated_at:`. Success exits `0`.
+- Output: `--json` prints one compact single-line JSON object with exact top-level keys `contract_version` (`4`), `project_id` and `policy` (`null` or an object with exact keys `max_event_age_seconds`, `policy_version`, `updated_at`). Human output prints deterministic lines: the contract-version line `impkeeper retention policy (telemetry contract 4)`, `project: <id>` and either `policy: none` or the three lines `max_event_age_seconds:`, `policy_version:` and `updated_at:`. Success exits `0`.
 - Read/validation order: identity (`telemetry_identity`), `--set` bounds `1..=315_360_000` (`telemetry_limit`), database (`telemetry_database`), schema (`telemetry_schema`), stored policy validation (`telemetry_policy`), policy audit append and chain verification (`telemetry_audit`, set/clear only), mutation, output. The checks up to and including stored-policy validation run on a read-only connection; the database is opened read-write only after they pass.
 - `--set` appends a metadata-only audit row before the mutation: `project_id = Some(project)`, `actor = "operator"`, `action = "policy_change"`, `target = "telemetry_retention_policy"`, `outcome = "set"`, detail `{"max_event_age_seconds": N, "policy_version": V}` where `V` is the next policy version. `--clear` appends one row with `outcome = "cleared"` and detail `{"policy_version": V}` (the cleared row's version) before deleting the row; clearing when no policy exists writes no audit row and makes no change. An audit append or verification failure returns `telemetry_audit` with no policy change. `--show` writes no audit row.
+
+### `impkeeper analytics-report`
+
+`impkeeper analytics-report --db <PATH> --project <ID> --window-start <SECONDS> --window-end <SECONDS> [--comparison-start <SECONDS> --comparison-end <SECONDS>] [--filter task_status=<VALUE>]... [--json]`
+
+- Opens an existing database read-only; never creates or migrates one.
+- Order: filter syntax (`telemetry_analytics` without `=`, `telemetry_analytics_filter` for an unknown dimension), request validation, `telemetry_database`, then the read order of the [read model](#project-analytics-read-model-v4).
+- `--json` prints the model as one compact line; otherwise a human summary starting `impkeeper analytics report (telemetry contract 4)`.
+- Success exits `0`; a refusal prints `error: <label>` to stderr, nothing to stdout, and exits `1`; usage errors, including one comparison bound without the other, exit `2`.
+- No `--export` and no `--canary` in version 4.
 
 ### Exit codes and failure labels
 
@@ -226,6 +306,8 @@ Required tables: `tasks`, `events`, `task_attempts`, `task_delegations`, `task_h
 - `trace-usage` orchestrator fixture scenario (`impkeeper orchestrator-fixture --scenario trace-usage`, registered in CI): one synthetic project and task across `queue`, `execution`, `waiting` (approval), `paused` and `provider_change` handover phases with two subagent slots (one nested, overlapping), step outcomes (`tool_call`, `failure`, `compression`), a checkpoint, a failover decision, provider-reported and estimated cache observations, and `measured`, `provider_reported`, `calculated`, `estimated` and `unknown` cost evidence. The scenario asserts the complete ordered 30-entry trace (every `source_ref`, kind, timestamp, phase, attempt, session, tool, subagent, state version and label against the hand-computed sequence), the hand-computed report totals per label and reason, cost buckets separated by currency, pricing snapshot version and label, the `unknown` requested effort and token sums, the bounded trace limit and truncation, a refusal matrix for identity, bounds, missing and foreign-project tasks, the read-only guarantee (task row, replayed events, cost evidence summary and event and audit-log row counts unchanged), retention pruning removing pruned evidence from the report, and canary absence in the export and database/WAL bytes. It also covers the retention policy record (set, version increment on re-set, show, clear and clear-when-absent with no audit row) and the confirmed bounded prune resolving its bound from the stored policy and writing exactly one `telemetry_prune` audit row through the same helper as the CLI under audit-first ordering with a valid hash chain; the schema-35 policy table, `audit_log` and schema-drift guard refusals are covered by the storage and real-process CLI tests rather than the fixture scenario. It prints one JSON object with the contract and schema versions, boolean check results (`trace_ok`, `report_ok`, `bounded_ok`, `canary_absent`, `no_bodies_ok`, `redaction_ok`, `refusals_ok`, `read_only_ok`, `retention_ok`, `retention_policy_ok`, `deletion_audit_ok`).
 - Integration tests in `impkeeper-storage` and `impkeeper-orchestrator` cover the validation matrix, label separation, cost currency and snapshot separation, cost bucket sums above the per-record bound, long delegation slot source refs and export, project isolation, retention pruning, no-state-change reads, stored-row tampering (cost payload, attempt mode, step kind, cache observation, timestamps, event seq, effort) and partial schema fail-closed parsing; unit tests in `impkeeper-core` cover labelled-value invariants, phase mapping and the trace/report/export validation shapes including the source_ref grammar, correlation presence, within-source ordering, cache hit rate, uncached sum and subagent label rules. Real-process CLI integration tests in `crates/impkeeper-cli/tests/telemetry_cli.rs` run `impkeeper usage-report` and `impkeeper telemetry-prune` in a subprocess over a migrated synthetic SQLite fixture: report human and JSON output with exact keys, label separation, cost currency and pricing snapshot version and `unknown` values, trace output and bounded truncation, export contract single-line format and an actual redacted stored canary absent from the export, database and WAL bytes, fail-closed redaction and existing-target refusal with no file, export write failure without a partial file, prune dry-run versus confirmed counts and a dry-run after a confirmed prune with remaining eligible events, row-bound and prefix-boundary refusals, project/task isolation, invalid arguments, missing database, missing `schema_migrations` table and schema mismatch exit codes for both commands, and a tampered stored row failing `telemetry_payload`. Real-process CLI tests in `crates/impkeeper-cli/tests/telemetry_cli.rs` additionally run `impkeeper retention-policy` (set/show/clear JSON and human output, version increment on re-set, `policy_change` audit rows with chain verification, out-of-range and negative `--set` `telemetry_limit`, invalid identity, missing database, schema mismatch and missing tables, usage errors, canary refusal, schema-mismatch and tampered-policy refusals and clear-when-absent leaving journal mode and database bytes unchanged, and a broken-chain `--clear` leaving the stored policy row unchanged) and `impkeeper telemetry-prune --policy` (dry-run writing no audit row or deletion, confirmed writing exactly one `telemetry_prune` audit row with chain verification and the pruned events/floor, missing policy `telemetry_policy_missing`, `--before`/`--policy` conflict, negative `--before` reaching `telemetry_prune_refused`, confirmed refusal paths leaving the audit count and retention floor unchanged, audit-first `telemetry_audit` refusal leaving events untouched, and canary absence from policy, audit and database/WAL bytes), and storage tests cover the schema-34 to schema-35 upgrade preserving rows, policy round-trip and version increment, bounds/identity refusals, schema guard refusals, atomic upsert rollback on a forced update/insert failure and the read path writing nothing. No test makes a live provider, network, credential or paid call.
 
+- `analytics-report` orchestrator fixture scenario (registered in CI): a task in each of two windows, another project's task, labelled, zero and unvalued evidence, the `task_status` filter and refusals; prints `categories_ok`, `labels_ok`, `comparison_ok`, `filter_ok`, `refusals_ok`, `isolation_ok`, `read_only_ok` and `canary_absent` with the contract and schema versions. Storage and real-process CLI tests cover the aggregation totals, truncation, tampering, overflow and CLI behaviour.
+
 ## Cross-package integration
 
 This contract integrates the recorded boundary telemetry of WP05–WP09. The package contracts own the records; this table and the bullets below record only the integrating side of the task trace and usage report.
@@ -245,4 +327,4 @@ This contract integrates the recorded boundary telemetry of WP05–WP09. The pac
 
 ## Carried forward
 
-Requested-effort recording; request-, tool-name- and workflow-level correlation ids; per-request latency, time-to-first-token, stream and total latency, throughput, finish reason and HTTP status; tool latency, CPU time, peak memory and non-extension timeouts; provider price tables and price refresh; scheduled retention, automatic policy application and deletion of non-event telemetry tables; WP10 instrumentation across WP03–09; Model Performance Registry and calibration; analytics aggregation, filters, comparison and UI (WP13); independent data-integrity and privacy review; WP15 review; Gates D and E.
+Requested-effort recording; request-, tool-name- and workflow-level correlation ids; per-request latency, time-to-first-token, stream and total latency, throughput, finish reason and HTTP status; tool latency, CPU time, peak memory and non-extension timeouts; provider price tables and price refresh; scheduled retention, automatic policy application and deletion of non-event telemetry tables; WP10 instrumentation across WP03–09; Model Performance Registry and calibration; analytics dimensions, metrics, export and UI binding beyond the version 4 read model (see its carried-forward list); independent data-integrity and privacy review; WP15 review; Gates D and E.

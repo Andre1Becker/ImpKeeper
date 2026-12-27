@@ -108,3 +108,7 @@ Archived 2026-12-26 (brief status before the cleanup):
 - [Minimal task trace and usage report result (fixture-backed, independently reviewed, accepted under the standing owner approval)](#minimal-task-trace-and-usage-report-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
 - [Telemetry report, export and retention CLI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](#telemetry-report-export-and-retention-cli-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
 - [Configurable telemetry retention policy and deletion audit rows result (fixture-backed, independently reviewed, accepted under the standing owner approval)](#configurable-telemetry-retention-policy-and-deletion-audit-rows-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+
+## Accepted slice — project analytics read model (fixture-backed)
+
+- Status: in progress; proposal accepted under the standing owner approval, no CI run or independent review recorded. Scope, budget and acceptance checks are in the [brief](../WP10-telemetry-analytics.md#slice-proposal--project-analytics-read-model); [ADR 0187](../../adr/0187-wp10-project-analytics-read-model.md).
