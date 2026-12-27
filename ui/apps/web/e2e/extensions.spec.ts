@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -245,8 +246,8 @@ test('extension view passes automated accessibility in every palette and appeara
   test.setTimeout(300_000);
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', family);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', appearance);
       await page.getByTestId('view-extensions').click();

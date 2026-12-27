@@ -298,8 +298,8 @@ function TransientToast({
   const paused = hovered || focused;
 
   useEffect(() => {
+    // Once the exit slide has started it is not reversed under the pointer.
     if (paused) {
-      setPhase('shown');
       return;
     }
     const startedAt = Date.now();

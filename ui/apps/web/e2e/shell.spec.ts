@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting, closeSettings, openSettings } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -149,13 +150,14 @@ test('palette, appearance and custom accent follow the Round 11 rules', async ({
   await expect(root).toHaveAttribute('data-resolved', 'dark');
   expect(await accent()).toBe('#78B5FF');
 
+  await openSettings(page);
   for (const [family, darkAccent, liveDark] of [
     ['ion', '#78B5FF', '#46F5EB'],
     ['pulsar', '#C6A1FF', '#FF76BE'],
     ['phosphor', '#85FBA1', '#43FF78'],
     ['relay', '#78B5FF', '#43FF78'],
   ] as const) {
-    await page.getByTestId(`family-${family}`).click();
+    await clickSetting(page, `family-${family}`);
     await expect(root).toHaveAttribute('data-family', family);
     expect(await accent()).toBe(darkAccent);
     expect(await live()).toBe(liveDark);
@@ -166,7 +168,7 @@ test('palette, appearance and custom accent follow the Round 11 rules', async ({
   await expect(page.getByTestId('accent-apply')).toBeDisabled();
   expect(await accent()).toBe('#78B5FF');
 
-  await page.getByTestId('appearance-light').click();
+  await clickSetting(page, 'appearance-light');
   await expect(root).toHaveAttribute('data-resolved', 'light');
   expect(await accent()).toBe('#1B54BA');
   expect(await live()).toBe('#0B6E41');
@@ -197,10 +199,11 @@ test('palette, appearance and custom accent follow the Round 11 rules', async ({
         .trim();
       return raw.endsWith('ms') ? Number.parseFloat(raw) : Number.parseFloat(raw) * 1000;
     });
-  await page.getByTestId('motion-calm').click();
+  await openSettings(page, 'motion');
+  await clickSetting(page, 'motion-calm');
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'calm');
   expect(await panelDurationMs()).toBeCloseTo(180);
-  await page.getByTestId('motion-expressive').click();
+  await clickSetting(page, 'motion-expressive');
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'expressive');
   expect(await panelDurationMs()).toBeCloseTo(220);
   expect(
@@ -209,7 +212,8 @@ test('palette, appearance and custom accent follow the Round 11 rules', async ({
     ),
   ).toContain('linear(');
 
-  await page.getByTestId('appearance-system').click();
+  await openSettings(page);
+  await clickSetting(page, 'appearance-system');
   await expect(root).toHaveAttribute('data-resolved', 'light');
 });
 
@@ -356,10 +360,12 @@ test('command palette, search shortcut and shortcut remapping work with Esc conf
   await expect(root).toHaveAttribute('data-layout', 'control-center');
   expect(await page.getByTestId('pending-approval').textContent()).toBe(pendingBefore);
 
+  await openSettings(page, 'shortcuts');
   const shortcut = page.getByTestId('shortcut-input-palette');
   await shortcut.fill('Ctrl+P');
   await shortcut.press('Enter');
   await expect(page.getByTestId('shortcut-message')).toHaveCount(0);
+  await closeSettings(page);
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
   await page.keyboard.press('Control+p');
@@ -367,12 +373,14 @@ test('command palette, search shortcut and shortcut remapping work with Esc conf
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
 
+  await openSettings(page, 'shortcuts');
   const inspectorShortcut = page.getByTestId('shortcut-input-toggleInspector');
   await inspectorShortcut.fill('Ctrl+B');
   await inspectorShortcut.press('Enter');
   await expect(page.getByTestId('shortcut-message')).toContainText('interface_shortcut_conflict');
 
   await page.getByRole('button', { name: 'Restore default shortcuts' }).click();
+  await closeSettings(page);
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -441,8 +449,8 @@ test('automated accessibility checks pass across every palette and appearance', 
   test.setTimeout(120_000);
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await page.getByTestId('scenario-coding').click();
       const results = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -494,6 +502,7 @@ test('small viewports avoid horizontal overflow and reduced motion disables tran
   // Below 1100px the responsive CSS hides the palette button labels; each
   // family button must keep an accessible name through aria-label (found by
   // the WebKitGTK desktop smoke test at its narrow default viewport).
+  await openSettings(page);
   for (const [family, label] of [
     ['relay', 'Use Relay palette'],
     ['ion', 'Use Ion palette'],
@@ -503,6 +512,7 @@ test('small viewports avoid horizontal overflow and reduced motion disables tran
     await expect(page.getByTestId(`family-${family}`)).toHaveAttribute('aria-label', label);
     await expect(page.getByRole('button', { name: label })).toBeVisible();
   }
+  await closeSettings(page);
   await page.getByTestId('scenario-coding').click();
   const narrowAxe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -517,6 +527,7 @@ test('small viewports avoid horizontal overflow and reduced motion disables tran
     .evaluate((element) => getComputedStyle(element).transitionDuration);
   expect(duration).toBe('0s');
 
+  await openSettings(page, 'motion');
   await page.getByTestId('reduce-motion-sim').check();
   await expect(page.getByTestId('motion-state')).toContainText('Reduced motion active');
 });

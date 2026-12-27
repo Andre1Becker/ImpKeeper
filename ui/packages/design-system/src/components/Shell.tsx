@@ -63,13 +63,7 @@ import {
 } from '../office';
 import { matchShortcut } from '../shortcuts';
 import { resolveAppearance, resolveTheme, THEME_ATTRIBUTES, themeStyle } from '../theme';
-import {
-  APPEARANCES,
-  MOTION_CATALOGUES,
-  PALETTE_FAMILIES,
-  type Appearance,
-  type PaletteFamily,
-} from '../tokens';
+import { APPEARANCES, MOTION_CATALOGUES, PALETTE_FAMILIES } from '../tokens';
 import {
   chunkIntervalMs,
   CODING_APPROVED_STATUS_LABEL,
@@ -1750,7 +1744,6 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 )}
               </div>
             </section>
-
           </div>
           {layout.preset !== 'focus' ? (
             <Resizer

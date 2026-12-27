@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Shell, validateShellFixture } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
+import { clickSetting } from './settings';
 
 afterEach(() => {
   cleanup();
@@ -297,7 +298,7 @@ describe('activity office view in jsdom', () => {
     );
     expect(screen.getByTestId('task-detail').textContent).toBe(detailBefore);
 
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
+    clickSetting('reduce-motion-sim');
     expect(screen.getByTestId('shell-root').getAttribute('data-reduce-motion')).toBe('true');
     expect(screen.getByTestId('task-view-office').getAttribute('data-office-motion')).toBe(
       'paused',
@@ -312,7 +313,7 @@ describe('activity office view in jsdom', () => {
     expect(screen.getByTestId('task-view-office').getAttribute('data-office-motion')).toBe(
       'paused',
     );
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
+    clickSetting('reduce-motion-sim');
     expect(screen.getByTestId('task-view-office').getAttribute('data-office-motion')).toBe(
       'running',
     );
@@ -488,8 +489,8 @@ describe('activity office view in jsdom', () => {
     );
     expect((screen.getByTestId('office-replay-point') as HTMLSelectElement).value).toBe('3');
 
-    fireEvent.click(screen.getByTestId('family-ion'));
-    fireEvent.click(screen.getByTestId('appearance-light'));
+    clickSetting('family-ion');
+    clickSetting('appearance-light');
     fireEvent.click(screen.getByTestId('layout-preset-focus'));
     expect(screen.getByTestId('task-view-office').getAttribute('data-office-motion')).toBe(
       'paused',

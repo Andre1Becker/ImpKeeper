@@ -65,6 +65,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP12 sl
 - [Accepted slice — Graph, Agents and Goals views](evidence/WP12-interface-slices.md#accepted-slice--graph-agents-and-goals-views)
 - [Accepted slice — Shared-element morphing between views (fixture-backed)](evidence/WP12-interface-slices.md#accepted-slice--shared-element-morphing-between-views-fixture-backed)
 - [Accepted slice — Full scenario end states (fixture-backed)](evidence/WP12-interface-slices.md#accepted-slice--full-scenario-end-states-fixture-backed)
+- [Accepted slice — Achievement notice motion, Settings window and compact Vault view](evidence/WP12-interface-slices.md#accepted-slice--achievement-notice-motion-settings-window-and-compact-vault-view)
 
 ## Result
 

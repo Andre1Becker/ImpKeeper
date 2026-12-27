@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const NOTE = 'Plan quota usage is approximate and may be imprecise.';
@@ -113,8 +114,8 @@ test('subscription quota usage display passes reduced motion, zoom and per-theme
 
   for (const family of FAMILIES) {
     for (const appearance of APPEARANCES) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await page.waitForTimeout(260);
       expect(await axeViolations(page), `${family}/${appearance}`).toEqual([]);
       await expect(page.getByTestId('session-quota-chip')).toBeVisible();
@@ -122,8 +123,8 @@ test('subscription quota usage display passes reduced motion, zoom and per-theme
     }
   }
 
-  await page.getByTestId('family-relay').click();
-  await page.getByTestId('appearance-light').click();
+  await clickSetting(page, 'family-relay');
+  await clickSetting(page, 'appearance-light');
   await page.getByTestId('composer-model-select').selectOption('anthropic-key');
   expect(await axeViolations(page)).toEqual([]);
   await expect(page.getByTestId('session-model-price')).toBeVisible();

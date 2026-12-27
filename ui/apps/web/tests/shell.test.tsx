@@ -12,6 +12,7 @@ import {
   type OptimizationReadModel,
 } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
+import { clickSetting, closeSettings, openSettings } from './settings';
 
 afterEach(() => {
   cleanup();
@@ -106,6 +107,7 @@ describe('shell structure in jsdom', () => {
 
   it('keeps accessible names on the palette family buttons when the responsive CSS hides their labels', () => {
     render(<Shell fixture={fixture} />);
+    openSettings();
     for (const [family, label] of [
       ['relay', 'Use Relay palette'],
       ['ion', 'Use Ion palette'],
@@ -122,14 +124,15 @@ describe('shell structure in jsdom', () => {
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');
     const liveBefore = root.style.getPropertyValue('--live');
-    fireEvent.click(screen.getByTestId('family-pulsar'));
+    clickSetting('family-pulsar');
     expect(root.getAttribute('data-family')).toBe('pulsar');
     expect(root.style.getPropertyValue('--accent')).toBe('#C6A1FF');
-    fireEvent.click(screen.getByTestId('appearance-light'));
+    clickSetting('appearance-light');
     expect(root.getAttribute('data-resolved')).toBe('light');
     expect(root.style.getPropertyValue('--accent')).toBe('#6622C9');
     const livePulsarLight = root.style.getPropertyValue('--live');
 
+    openSettings();
     const input = screen.getByTestId('accent-input');
     fireEvent.change(input, { target: { value: '#EEEEEE' } });
     expect(screen.getByTestId('accent-message').textContent).toContain('interface_accent_contrast');
@@ -188,6 +191,7 @@ describe('shell structure in jsdom', () => {
     fireEvent.click(screen.getByTestId('toggle-left'));
     expect(nav.hidden).toBe(true);
 
+    openSettings('shortcuts');
     const shortcut = screen.getByTestId('shortcut-input-toggleInspector');
     fireEvent.change(shortcut, { target: { value: 'Ctrl+B' } });
     fireEvent.blur(shortcut);
@@ -200,6 +204,8 @@ describe('shell structure in jsdom', () => {
     expect(screen.queryByTestId('shortcut-message')).toBeNull();
     const updated = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
     expect(updated.shortcuts.toggleInspector).toBe('Alt+J');
+
+    closeSettings();
 
     const inspector = screen.getByTestId('inspector');
     expect(inspector.hidden).toBe(false);
@@ -1052,6 +1058,38 @@ describe('knowledge management view in jsdom', () => {
       'No knowledge read model in this fixture.',
     );
     expect(screen.queryByTestId('knowledge-layers')).toBeNull();
+  });
+});
+
+describe('settings window in jsdom', () => {
+  it('groups preferences in a modal that traps shortcuts and returns focus on Escape', () => {
+    render(<Shell fixture={fixture} />);
+    expect(screen.queryByTestId('family-ion')).toBeNull();
+    expect(screen.queryByTestId('accent-input')).toBeNull();
+    const trigger = screen.getByTestId('open-settings');
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+    expect(document.activeElement).toBe(dialog);
+
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByTestId('project-nav').hidden).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
+
+    openSettings('layout');
+    expect(screen.getByTestId('panel-sizes').textContent).toContain('Inspector');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('settings-dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('opens from the command palette', () => {
+    render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('open-palette'));
+    const input = screen.getByLabelText('Filter commands');
+    fireEvent.change(input, { target: { value: 'open settings' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Settings' }));
   });
 });
 

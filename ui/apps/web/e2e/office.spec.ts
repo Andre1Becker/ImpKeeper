@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -267,7 +268,7 @@ test('activity office view supports keyboard switching, zoom and status not colo
   expect(ambientMotion?.name).toBe('sb-office-sway');
   expect(ambientMotion?.duration).not.toBe('0s');
 
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'true');
   const reducedMotion = await page.evaluate(() => {
     const node = document.querySelector('.sb-office-plant .ph');
@@ -279,7 +280,7 @@ test('activity office view supports keyboard switching, zoom and status not colo
   });
   expect(reducedMotion?.duration).toBe('0s');
   expect(reducedMotion?.iterations).toBe('1');
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'false');
 
   await page.setViewportSize({ width: 640, height: 450 });
@@ -308,8 +309,8 @@ test('activity office view passes automated accessibility in every palette and a
   await page.getByTestId('scenario-eta').click();
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', family);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', appearance);
       await page.getByTestId('view-office').click();
@@ -385,12 +386,12 @@ test('activity office view pauses motion and replays earlier recorded points rea
   await expect(office).toHaveAttribute('data-office-motion', 'running');
   expect(await plant.evaluate((node) => getComputedStyle(node).animationPlayState)).toBe('running');
 
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'true');
   await expect(office).toHaveAttribute('data-office-motion', 'paused');
   await expect(page.getByTestId('office-motion-toggle')).toBeDisabled();
   await expect(page.getByTestId('office-motion-state')).toContainText('reduced motion active');
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(office).toHaveAttribute('data-office-motion', 'running');
 
   const select = page.getByTestId('office-replay-point');

@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const ANSWER =
@@ -88,7 +89,7 @@ test('scenario end states stream the recorded answer and show grouped activity',
   );
 
   // Keyboard activation and reduced motion reveal the answer instantly.
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(root).toHaveAttribute('data-reduce-motion', 'true');
   expect(await tabToTestId(page, 'ask-sample-question')).toBe(true);
   const outline = await page.evaluate(() => {
@@ -101,7 +102,7 @@ test('scenario end states stream the recorded answer and show grouped activity',
   await expect(root).toHaveAttribute('data-scenario-sim', 'question-answered');
   await expect(page.getByTestId('answer-chunk-2')).toBeVisible();
   await expect(page.getByTestId('simulation-status')).toHaveText('Answer complete (simulation)');
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(root).toHaveAttribute('data-reduce-motion', 'false');
 });
 
@@ -205,8 +206,8 @@ test('scenario end states keep the request pending and advance only on simulated
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
       await page.getByTestId('review-dismiss').click();
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(root).toHaveAttribute('data-family', family);
       await expect(root).toHaveAttribute('data-resolved', appearance);
       await page.waitForTimeout(300);
@@ -263,8 +264,8 @@ test('scenario end states keep the goal blocked until the prerequisite and pass 
   // Per-theme automated accessibility of the goal end state.
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(root).toHaveAttribute('data-family', family);
       await expect(root).toHaveAttribute('data-resolved', appearance);
       await page.waitForTimeout(300);

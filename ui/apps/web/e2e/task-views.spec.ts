@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -172,8 +173,8 @@ test('shared task views pass automated accessibility in every palette and appear
   await page.getByTestId('scenario-goal').click();
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', family);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', appearance);
       for (const view of ['list', 'board', 'timeline'] as const) {

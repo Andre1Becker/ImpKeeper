@@ -988,3 +988,14 @@ Coverage and golden-capture records moved from the interface contract, grouped b
 - Measurement: main file 212,552 to 43,250 bytes; main and six topic files together 188,675 bytes. Test coverage and golden-capture records moved to the verification inventory above.
 - Independent review: every old sentence without a verbatim match and every new sentence was judged; no rule was lost. The findings were applied: three cross-references broken by the split, older contradictions with the code (pause action, live request list, `impkeeper serve` write routes, flake-policy title count) and weakened refusal and accessibility rules.
 - Local evidence: `scripts/check-contract-restructure.py` and the `docs_links` test passed, and a fragment check over tracked Markdown found no broken anchor into the interface files. The checker does not verify prose equivalence.
+
+## Accepted slice — Achievement notice motion, Settings window and compact Vault view
+
+Owner layout request of 2026-12-27, accepted under the standing owner approval. Fixture shell only.
+
+- The achievement notice slides in from the right, stays about 6 s (paused on hover or focus) and slides out; reduced motion removes the movement; hiding it does not mark notices seen.
+- One Settings dialog groups Appearance, Motion, Layout and Shortcuts; these controls left the top bar and inspector.
+- The Vault view uses a one-line state summary and a grid of narrow credential cards.
+
+Checks on the final tree (`ui/`): `format:check`, `lint`, `typecheck` passed; `npm test` 527/527; `policy:check` ok; `test:e2e` 112/112 including desktop parity. 760 px showed no horizontal overflow. Part of the source changes entered `master` early with `d30874d`; this commit completes them.
+

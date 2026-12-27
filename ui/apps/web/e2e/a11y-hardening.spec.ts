@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting, closeSettings, openSettings } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -150,13 +151,6 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-optimization',
     'layout-preset-focus',
     'layout-preset-control-center',
-    'family-relay',
-    'family-ion',
-    'family-pulsar',
-    'family-phosphor',
-    'appearance-dark',
-    'appearance-light',
-    'appearance-system',
     'open-palette',
     'toggle-left',
     'toggle-right',
@@ -173,17 +167,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'replay-probe-malformed',
     'replay-probe-future',
     'replay-probe-resync',
-    'motion-expressive',
-    'motion-calm',
-    'reduce-motion-sim',
-    'accent-input',
-    'accent-apply',
-    'accent-clear',
-    'shortcut-input-palette',
-    'shortcut-input-toggleSidebar',
-    'shortcut-input-toggleInspector',
-    'shortcut-input-search',
-    'shortcut-input-resetLayout',
+    'open-settings',
   ];
   for (const testId of requiredTestIds) {
     expect(
@@ -194,7 +178,40 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   expect(stops.filter((stop) => stop.role === 'separator')).toHaveLength(2);
   expect(byKey.size).toBeGreaterThanOrEqual(requiredTestIds.length);
   expect(stops.some((stop) => stop.label === 'Reset scenario')).toBe(true);
-  expect(stops.some((stop) => stop.label === 'Restore default shortcuts')).toBe(true);
+
+  // Every moved preference is reachable by keyboard inside the Settings window.
+  for (const [tab, ids] of [
+    [
+      'appearance',
+      [
+        ...['relay', 'ion', 'pulsar', 'phosphor'].map((family) => `family-${family}`),
+        'appearance-dark',
+        'appearance-light',
+        'appearance-system',
+        'accent-input',
+        'accent-apply',
+        'accent-clear',
+      ],
+    ],
+    ['motion', ['motion-expressive', 'motion-calm', 'reduce-motion-sim']],
+    ['layout', ['settings-reset-layout']],
+    [
+      'shortcuts',
+      ['palette', 'toggleSidebar', 'toggleInspector', 'search', 'resetLayout'].map(
+        (action) => `shortcut-input-${action}`,
+      ),
+    ],
+  ] as const) {
+    await openSettings(page, tab);
+    for (const testId of ids) {
+      expect(await tabToTestId(page, testId), `keyboard reachable: ${testId}`).toBe(true);
+      const stop = await activeStop(page);
+      expect(stop?.outlineStyle, `${testId} outline style`).toBe('solid');
+    }
+  }
+  await expect(page.getByRole('button', { name: 'Restore default shortcuts' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('open-settings')).toBeFocused();
 
   await page.reload();
   await expect(page.getByTestId('shell-root')).toBeVisible();
@@ -215,11 +232,15 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
 
   await page.reload();
   await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'open-settings')).toBe(true);
+  await page.keyboard.press('Enter');
   expect(await tabToTestId(page, 'family-ion')).toBe(true);
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', 'ion');
   await page.reload();
   await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'open-settings')).toBe(true);
+  await page.keyboard.press('Enter');
   expect(await tabToTestId(page, 'appearance-light')).toBe(true);
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', 'light');
@@ -725,12 +746,9 @@ const OFFICE_CONTRAST_SELECTORS = [
   '.sb-worker-facts dd',
 ] as const;
 
-const ACHIEVEMENTS_SHARED_CONTRAST_SELECTORS = [
-  '.sb-profile-btn',
-  '.sb-profile-unseen',
-  '.sb-toast',
-  '.sb-toast-list',
-] as const;
+const ACHIEVEMENTS_SHARED_CONTRAST_SELECTORS = ['.sb-profile-btn', '.sb-profile-unseen'] as const;
+
+const ACHIEVEMENTS_TOAST_CONTRAST_SELECTORS = ['.sb-toast', '.sb-toast-list'] as const;
 
 const ACHIEVEMENTS_MENU_CONTRAST_SELECTORS = ['.sb-profile-id', '.sb-profile-summary'] as const;
 
@@ -750,13 +768,11 @@ const ACHIEVEMENTS_MENU_BOUNDARY_SELECTORS = [
   '.sb-profile-btn',
   '.sb-profile-menu .sb-primary-btn',
   '.sb-profile-menu .sb-ghost-btn',
-  '.sb-toast .sb-ghost-btn',
 ] as const;
 
 const ACHIEVEMENTS_PAGE_BOUNDARY_SELECTORS = [
   '.sb-profile-btn',
   '.sb-achievements .sb-ghost-btn',
-  '.sb-toast .sb-ghost-btn',
 ] as const;
 
 async function auditRenderedContrast(
@@ -966,14 +982,12 @@ test('computed text and control-boundary contrast passes in both appearances acr
 }) => {
   test.setTimeout(240_000);
   await page.getByTestId('scenario-coding').click();
+  await openSettings(page);
   await page.getByTestId('accent-input').fill('#223355');
   await expect(page.getByTestId('accent-message')).toContainText('Refused');
   await page.getByTestId('accent-input').fill('#78B5FF');
   await expect(page.getByTestId('accent-message')).toContainText('AA check passed');
-  const duplicate = page.getByTestId('shortcut-input-toggleInspector');
-  await duplicate.fill('Ctrl+B');
-  await duplicate.press('Enter');
-  await expect(page.getByTestId('shortcut-message')).toBeVisible();
+  await closeSettings(page);
 
   const failures: ContrastFailure[] = [];
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
@@ -981,8 +995,8 @@ test('computed text and control-boundary contrast passes in both appearances acr
       const theme = `${family}/${appearance}`;
       await page.getByTestId('view-conversation').click();
       await page.getByTestId('scenario-coding').click();
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await page.getByTestId('composer-model-select').selectOption('openai-work');
       await settle(page);
       const subscriptionModel = await auditRenderedContrast(
@@ -1015,8 +1029,7 @@ test('computed text and control-boundary contrast passes in both appearances acr
       await page.getByTestId('composer-model-select').selectOption('openai-work');
       await page.getByTestId('replay-probe-tampered').click();
       await expect(page.getByTestId('resync-banner')).toBeVisible();
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await openSettings(page);
       const themeAccent = await page.evaluate(() =>
         getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
       );
@@ -1024,10 +1037,24 @@ test('computed text and control-boundary contrast passes in both appearances acr
       await page.getByTestId('accent-input').fill(themeAccent);
       await expect(page.getByTestId('accent-apply')).toBeEnabled();
       await settle(page);
+      const appearanceSettings = await auditRenderedContrast(page, `${theme} appearance settings`);
+      await openSettings(page, 'shortcuts');
+      const duplicate = page.getByTestId('shortcut-input-toggleInspector');
+      await duplicate.fill('Ctrl+B');
+      await duplicate.press('Enter');
+      await expect(page.getByTestId('shortcut-message')).toBeVisible();
+      await settle(page);
+      const shortcutSettings = await auditRenderedContrast(page, `${theme} shortcut settings`);
+      await closeSettings(page);
+      await settle(page);
       const main = await auditRenderedContrast(page, theme);
-      failures.push(...main.failures);
+      const audits = [main, appearanceSettings, shortcutSettings];
+      failures.push(...audits.flatMap((audit) => audit.failures));
       for (const selector of [...TEXT_CONTRAST_SELECTORS, ...BOUNDARY_CONTRAST_SELECTORS]) {
-        expect(main.sampled[selector] ?? 0, `${theme} sampled ${selector}`).toBeGreaterThan(0);
+        expect(
+          audits.reduce((total, audit) => total + (audit.sampled[selector] ?? 0), 0),
+          `${theme} sampled ${selector}`,
+        ).toBeGreaterThan(0);
       }
       await page.getByTestId('scenario-goal').click();
       await settle(page);
@@ -1271,6 +1298,23 @@ test('computed text and control-boundary contrast passes in both appearances acr
       }
       await page.getByTestId('close-achievements').click();
       await page.getByTestId('view-conversation').click();
+
+      // The unlock notice hides on its own: reload for a fresh one and pause it.
+      await page.reload();
+      await page.getByTestId('achievement-toast').hover();
+      await settle(page);
+      const toastText = [...ACHIEVEMENTS_TOAST_CONTRAST_SELECTORS];
+      const toastBoundary = ['.sb-toast .sb-ghost-btn'];
+      const toastAudit = await auditRenderedContrast(page, `${theme} unlock notice`, {
+        text: toastText,
+        boundary: toastBoundary,
+      });
+      failures.push(...toastAudit.failures);
+      for (const selector of [...toastText, ...toastBoundary]) {
+        expect(toastAudit.sampled[selector] ?? 0, `${theme} sampled ${selector}`).toBeGreaterThan(
+          0,
+        );
+      }
     }
   }
   expect(failures).toEqual([]);

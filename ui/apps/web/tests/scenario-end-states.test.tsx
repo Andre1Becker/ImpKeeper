@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Shell } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
+import { clickSetting, closeSettings, openSettings } from './settings';
 
 afterEach(() => {
   cleanup();
@@ -13,7 +14,13 @@ const ANSWER =
   'The fixture configuration sets a 60-second cache lifetime in src/config.js. This answer is recorded fixture text, not a live model response.';
 
 function renderShell() {
-  return render(<Shell fixture={fixture} />);
+  const view = render(<Shell fixture={fixture} />);
+  // Dismiss the unlock notice so only the answer stream owns timers.
+  const markSeen = screen.queryByTestId('achievement-toast-mark-seen');
+  if (markSeen) {
+    fireEvent.click(markSeen);
+  }
+  return view;
 }
 
 function advance(ms: number): void {
@@ -91,9 +98,11 @@ describe('question scenario end state', () => {
   it('reveals the whole answer instantly without timers under reduced motion', () => {
     vi.useFakeTimers();
     renderShell();
+    openSettings('motion');
     const reduce = screen.getByTestId('reduce-motion-sim') as HTMLInputElement;
     fireEvent.click(reduce);
     expect(reduce.checked).toBe(true);
+    closeSettings();
     const button = screen.getByTestId('ask-sample-question');
     fireEvent.click(button);
     expect(screen.getByTestId('shell-root').getAttribute('data-scenario-sim')).toBe(
@@ -103,6 +112,8 @@ describe('question scenario end state', () => {
     expect(screen.getByTestId('simulation-status').textContent).toBe(
       'Answer complete (simulation)',
     );
+    // jsdom queues zero-delay focus events for the Settings window.
+    advance(0);
     expect(vi.getTimerCount()).toBe(0);
     expect(screen.getByTestId('simulated-answer').getAttribute('data-stream-state')).toBe(
       'answered',
@@ -119,7 +130,7 @@ describe('question scenario end state', () => {
     expect(screen.getByTestId('shell-root').getAttribute('data-scenario-sim')).toBe(
       'question-streaming',
     );
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
+    clickSetting('reduce-motion-sim');
     expect(screen.getByTestId('shell-root').getAttribute('data-scenario-sim')).toBe(
       'question-answered',
     );
@@ -127,6 +138,7 @@ describe('question scenario end state', () => {
     expect(screen.getByTestId('simulation-status').textContent).toBe(
       'Answer complete (simulation)',
     );
+    advance(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -295,9 +307,9 @@ describe('coding scenario end state', () => {
     fireEvent.click(screen.getByTestId('view-conversation'));
     expect(root.getAttribute('data-scenario-sim')).toBe('coding-approved');
     fireEvent.click(screen.getByTestId('layout-preset-focus'));
-    fireEvent.click(screen.getByTestId('family-ion'));
-    fireEvent.click(screen.getByTestId('appearance-light'));
-    fireEvent.click(screen.getByTestId('motion-calm'));
+    clickSetting('family-ion');
+    clickSetting('appearance-light');
+    clickSetting('motion-calm');
     expect(root.getAttribute('data-scenario-sim')).toBe('coding-approved');
     expect(screen.getByTestId('coding-simulation-state').textContent).toBe(
       'Approved once. Both changes applied in the simulation.',

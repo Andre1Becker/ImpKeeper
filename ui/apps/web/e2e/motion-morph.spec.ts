@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 
@@ -226,7 +227,7 @@ test('shared-element morphing stays off under the calm catalogue and reduced mot
   test.setTimeout(90_000);
   await hookMorphAnimations(page);
 
-  await page.getByTestId('motion-calm').click();
+  await clickSetting(page, 'motion-calm');
   await page.getByTestId('view-list').click();
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-view-morph', 'plain');
   await expect(page.getByTestId('shell-root')).toHaveAttribute(
@@ -242,8 +243,8 @@ test('shared-element morphing stays off under the calm catalogue and reduced mot
   expect((await recordedMorphs(page)).length).toBe(0);
   await expect(page.locator('[data-morph-active="true"]')).toHaveCount(0);
 
-  await page.getByTestId('motion-expressive').click();
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'motion-expressive');
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'true');
   await page.getByTestId('view-timeline').click();
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-view-morph', 'plain');
@@ -254,7 +255,7 @@ test('shared-element morphing stays off under the calm catalogue and reduced mot
   expect((await recordedMorphs(page)).length).toBe(0);
   await expect(page.locator('[data-morph-active="true"]')).toHaveCount(0);
 
-  await page.getByTestId('reduce-motion-sim').click();
+  await clickSetting(page, 'reduce-motion-sim');
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'false');
   await page.getByTestId('view-goals').click();
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-view-morph', 'morph');
@@ -320,8 +321,8 @@ test('shared-element morphing skips unanchored views, resets to idle and passes 
   await settle(page);
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(root).toHaveAttribute('data-family', family);
       await expect(root).toHaveAttribute('data-resolved', appearance);
       await expect(page.getByTestId('view-board')).toHaveAttribute('aria-pressed', 'true');

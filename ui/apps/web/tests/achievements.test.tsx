@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   ACHIEVEMENTS_PAYLOAD_INVALID,
   ACHIEVEMENT_GOALS,
+  AchievementToast,
   LAYOUT_STORAGE_KEY,
   Shell,
+  achievementUnseenGoals,
+  parseAchievementPage,
   type ShellFixture,
 } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
+import { clickSetting } from './settings';
 
 afterEach(() => {
   cleanup();
@@ -231,8 +235,6 @@ describe('app-wide achievements in jsdom', () => {
     expect(toast.textContent).toContain('Time Traveller');
     expect(toast.textContent).not.toContain('First Light');
     expect(toast.contains(document.activeElement)).toBe(false);
-    vi.advanceTimersByTime(120_000);
-    expect(screen.getByTestId('achievement-toast')).toBeTruthy();
     const storedBefore = localStorage.getItem(LAYOUT_STORAGE_KEY) ?? '';
     expect(storedBefore).not.toContain('achievement');
     expect(storedBefore).not.toContain('unseen');
@@ -255,6 +257,49 @@ describe('app-wide achievements in jsdom', () => {
     expect(screen.getByTestId('profile-unseen-marker').textContent).toContain('2 unseen');
     expect(screen.getByTestId('achievement-toast').textContent).toContain('Team Lead');
     expect(localStorage.getItem(LAYOUT_STORAGE_KEY) ?? '').not.toContain('achievement');
+  });
+
+  it('hides the toast on its own, pauses on hover and focus, and keeps notices unseen', () => {
+    vi.useFakeTimers();
+    render(<Shell fixture={fixture} />);
+    const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+    const toast = screen.getByTestId('achievement-toast');
+    advance(3000);
+    fireEvent.mouseEnter(toast);
+    advance(60_000);
+    fireEvent.focus(screen.getByTestId('achievement-toast-mark-seen'));
+    fireEvent.mouseLeave(toast);
+    advance(60_000);
+    expect(toast.getAttribute('data-state')).toBe('shown');
+    fireEvent.blur(screen.getByTestId('achievement-toast-mark-seen'));
+    advance(3000);
+    expect(toast.getAttribute('data-state')).toBe('leaving');
+    advance(300);
+    expect(screen.queryByTestId('achievement-toast')).toBeNull();
+    expect(screen.getByTestId('profile-unseen-marker').textContent).toContain('2 unseen');
+  });
+
+  it('shows a hidden toast again when another goal unlocks', () => {
+    vi.useFakeTimers();
+    const page = parseAchievementPage(fixture.achievements);
+    if (!page.ok) {
+      throw new Error(page.label);
+    }
+    const toast = (value: typeof page.value) => (
+      <AchievementToast page={value} unseenCount={value.unseen_count} onMarkSeen={() => {}} />
+    );
+    const { rerender } = render(toast(page.value));
+    act(() => void vi.advanceTimersByTime(6000));
+    act(() => void vi.advanceTimersByTime(300));
+    expect(screen.queryByTestId('achievement-toast')).toBeNull();
+    const [first] = achievementUnseenGoals(page.value);
+    rerender(
+      toast({
+        ...page.value,
+        goals: page.value.goals.filter((goal) => goal.slot !== first?.slot),
+      }),
+    );
+    expect(screen.getByTestId('achievement-toast').getAttribute('data-state')).toBe('shown');
   });
 
   it('records shell owner interactions without changing task or approval state', () => {
@@ -312,8 +357,8 @@ describe('app-wide achievements in jsdom', () => {
     openAchievementsPage();
     const summary = screen.getByTestId('achievements-summary').textContent;
     fireEvent.click(screen.getByTestId('layout-preset-focus'));
-    fireEvent.click(screen.getByTestId('family-ion'));
-    fireEvent.click(screen.getByTestId('appearance-light'));
+    clickSetting('family-ion');
+    clickSetting('appearance-light');
     fireEvent.click(screen.getByTestId('scenario-coding'));
     expect(screen.getByTestId('achievements-summary').textContent).toBe(summary);
     expect(screen.getByTestId('achievements-unseen').textContent).toContain(

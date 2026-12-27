@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { checkCustomAccent } from '../contrast';
 import { PANEL_BOUNDS, type AppearanceSetting, type ShellLayoutState } from '../layout';
-import { MOTION_CATALOGUES, type ResolvedMotion } from '../motion';
+import type { MotionResolution } from '../motion';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_ACTION_LABELS,
@@ -10,8 +10,13 @@ import {
   type ShortcutAction,
   type ShortcutMap,
 } from '../shortcuts';
-import { APPEARANCES, PALETTE_FAMILIES, type Appearance, type PaletteFamily } from '../tokens';
-import type { ThemeTokens } from '../tokens';
+import {
+  APPEARANCES,
+  MOTION_CATALOGUES,
+  PALETTE_FAMILIES,
+  type Appearance,
+  type PaletteFamily,
+} from '../tokens';
 import { trapTabKey } from './dialogFocus';
 
 export const FAMILY_LABELS: Record<PaletteFamily, string> = {
@@ -37,9 +42,9 @@ type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id'];
 
 export interface SettingsDialogProps {
   layout: ShellLayoutState;
-  motion: ResolvedMotion;
+  motion: MotionResolution;
   /** Theme tokens without the custom accent; the accent check runs against them. */
-  baseTokens: ThemeTokens;
+  baseTokens: Parameters<typeof checkCustomAccent>[0];
   onChange: (next: ShellLayoutState) => void;
   onResetLayout: () => void;
   onClose: () => void;

@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { clickSetting } from './settings';
 
 const BASE_URL = 'http://127.0.0.1:4173';
 const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
@@ -248,8 +249,8 @@ test('achievements page passes automated accessibility in every palette and appe
   test.setTimeout(300_000);
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
-      await page.getByTestId(`family-${family}`).click();
-      await page.getByTestId(`appearance-${appearance}`).click();
+      await clickSetting(page, `family-${family}`);
+      await clickSetting(page, `appearance-${appearance}`);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', family);
       await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', appearance);
       await page.getByTestId('profile-entry').click();
@@ -308,6 +309,8 @@ test('achievements unlock toast and notices stay read-only and session-only', as
   await expect(page.getByTestId('shell-root')).toBeVisible();
   await expect(page.getByTestId('profile-unseen-marker')).toContainText('2 unseen');
   await expect(page.getByTestId('achievement-toast')).toContainText('Team Lead');
+  await expect(page.getByTestId('achievement-toast')).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId('profile-unseen-marker')).toContainText('2 unseen');
 });
 
 test('achievements stay profile-wide across layout presets, scenarios and palette choices', async ({
@@ -322,8 +325,8 @@ test('achievements stay profile-wide across layout presets, scenarios and palett
   await page.getByTestId('scenario-coding').click();
   await expect(page.getByTestId('achievements-page')).toBeVisible();
   await expect(page.getByTestId('achievements-unseen')).toContainText('Unseen achievements: 2');
-  await page.getByTestId('family-ion').click();
-  await page.getByTestId('appearance-light').click();
+  await clickSetting(page, 'family-ion');
+  await clickSetting(page, 'appearance-light');
   await expect(page.getByTestId('achievements-summary')).toContainText('3 of 17 unlocked');
   await expect(page.getByTestId('profile-unseen-marker')).toContainText('2 unseen');
   const stored = await page.evaluate(() => localStorage.getItem('impkeeper.shell.layout.v1') ?? '');

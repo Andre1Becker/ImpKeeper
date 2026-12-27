@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { EASINGS, MOTION_DURATIONS, Shell } from '@impkeeper/design-system';
 import { fixture } from '../src/fixtures';
+import { clickSetting } from './settings';
 
 interface MorphRectValues {
   left: number;
@@ -131,8 +132,8 @@ describe('shared-element view morphing in jsdom', () => {
     expect(listAnchors.item(0)?.getAttribute('data-view-morph-anchor')).toBe('task-cache-question');
 
     // Presentation state prepared before the switch must survive it.
-    fireEvent.click(screen.getByTestId('family-ion'));
-    fireEvent.click(screen.getByTestId('appearance-light'));
+    clickSetting('family-ion');
+    clickSetting('appearance-light');
     fireEvent.click(screen.getByTestId('layout-preset-focus'));
     fireEvent.click(screen.getByTestId('replay-probe-saved'));
     expect(screen.getByTestId('replay-success').textContent).toContain('3 events');
@@ -208,7 +209,7 @@ describe('shared-element view morphing in jsdom', () => {
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');
 
-    fireEvent.click(screen.getByTestId('motion-calm'));
+    clickSetting('motion-calm');
     fireEvent.click(screen.getByTestId('view-list'));
     expect(root.getAttribute('data-view-morph')).toBe('plain');
     expect(root.getAttribute('data-view-morph-reason')).toBe('calm-catalogue');
@@ -218,16 +219,16 @@ describe('shared-element view morphing in jsdom', () => {
     expect(animations.length).toBe(0);
 
     // Reduced motion wins over the calm catalogue.
-    fireEvent.click(screen.getByTestId('motion-expressive'));
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
+    clickSetting('motion-expressive');
+    clickSetting('reduce-motion-sim');
     fireEvent.click(screen.getByTestId('view-timeline'));
     expect(root.getAttribute('data-view-morph')).toBe('plain');
     expect(root.getAttribute('data-view-morph-reason')).toBe('reduced-motion');
     expect(animations.length).toBe(0);
 
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
-    fireEvent.click(screen.getByTestId('motion-calm'));
-    fireEvent.click(screen.getByTestId('reduce-motion-sim'));
+    clickSetting('reduce-motion-sim');
+    clickSetting('motion-calm');
+    clickSetting('reduce-motion-sim');
     fireEvent.click(screen.getByTestId('view-goals'));
     expect(root.getAttribute('data-view-morph')).toBe('plain');
     expect(root.getAttribute('data-view-morph-reason')).toBe('reduced-motion');

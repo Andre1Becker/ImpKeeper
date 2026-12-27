@@ -157,6 +157,29 @@
     return rects.length > 0 && rects[0].width > 0 && rects[0].height > 0;
   }
 
+  // Preferences live in the modal Settings window; it is opened per use.
+  async function openSettings(tab) {
+    if (!byTestId('settings-dialog')) {
+      byTestId('open-settings').click();
+      await nextFrame();
+    }
+    byTestId('settings-tab-' + tab).click();
+    await nextFrame();
+  }
+
+  async function closeSettings() {
+    byTestId('settings-close').click();
+    await nextFrame();
+  }
+
+  async function clickSetting(testId) {
+    var motion = testId.indexOf('motion-') === 0 || testId === 'reduce-motion-sim';
+    await openSettings(motion ? 'motion' : 'appearance');
+    byTestId(testId).click();
+    await nextFrame();
+    await closeSettings();
+  }
+
   async function waitFor(predicate, timeoutMs, label) {
     var deadline = Date.now() + (timeoutMs || 5000);
     while (Date.now() < deadline) {
@@ -436,12 +459,27 @@
         textOf(byTestId('project-nav')).indexOf('Tidepool') >= 0 &&
           textOf(byTestId('status-bar')).indexOf('Tidepool') >= 0,
       );
+      // The unlock notice hides on its own, so it is checked right after boot.
+      var toast = byTestId('achievement-toast');
+      check(
+        'achievements.toastNonBlocking',
+        !!toast &&
+          toast.getAttribute('role') === 'status' &&
+          toast.getAttribute('aria-live') === 'polite' &&
+          toast.getAttribute('aria-modal') !== 'true' &&
+          textOf(toast).indexOf('Achievement unlocked') >= 0 &&
+          textOf(toast).indexOf('Team Lead') >= 0 &&
+          textOf(toast).indexOf('Time Traveller') >= 0 &&
+          textOf(toast).indexOf('First Light') < 0 &&
+          (!document.activeElement || !toast.contains(document.activeElement)),
+      );
       var expectedPaletteLabels = {
         relay: 'Use Relay palette',
         ion: 'Use Ion palette',
         pulsar: 'Use Pulsar palette',
         phosphor: 'Use Phosphor palette',
       };
+      await openSettings('appearance');
       var paletteLabelMismatches = FAMILIES.filter(function (family) {
         var button = byTestId('family-' + family);
         return !button || button.getAttribute('aria-label') !== expectedPaletteLabels[family];
@@ -451,6 +489,7 @@
         paletteLabelMismatches.length === 0,
         JSON.stringify(paletteLabelMismatches),
       );
+      await closeSettings();
 
       // --- Coding scenario ---
       report.timings.scenarioSwitchMs = await measure(function () {
@@ -632,8 +671,7 @@
           morphRecord.frames[1].transform === 'none' &&
           morphRecord.frames[1].transformOrigin === 'left top',
       );
-      byTestId('motion-calm').click();
-      await nextFrame();
+      await clickSetting('motion-calm');
       byTestId('view-timeline').click();
       await nextFrame();
       check(
@@ -642,10 +680,8 @@
           root.getAttribute('data-view-morph-reason') === 'calm-catalogue' &&
           morphAnimations.length === 1,
       );
-      byTestId('motion-expressive').click();
-      await nextFrame();
-      byTestId('reduce-motion-sim').click();
-      await nextFrame();
+      await clickSetting('motion-expressive');
+      await clickSetting('reduce-motion-sim');
       byTestId('view-goals').click();
       await nextFrame();
       check(
@@ -654,8 +690,7 @@
           root.getAttribute('data-view-morph-reason') === 'reduced-motion' &&
           morphAnimations.length === 1,
       );
-      byTestId('reduce-motion-sim').click();
-      await nextFrame();
+      await clickSetting('reduce-motion-sim');
       byTestId('view-graph').click();
       await nextFrame();
       byTestId('scenario-question').click();
@@ -1666,19 +1701,6 @@
       check('office.noAuthorityButtons', countNoAuthorityButtons() === 0);
 
       // --- App-wide achievements page and unlock notices (WP17) ---
-      var toast = byTestId('achievement-toast');
-      check(
-        'achievements.toastNonBlocking',
-        !!toast &&
-          toast.getAttribute('role') === 'status' &&
-          toast.getAttribute('aria-live') === 'polite' &&
-          toast.getAttribute('aria-modal') !== 'true' &&
-          textOf(toast).indexOf('Achievement unlocked') >= 0 &&
-          textOf(toast).indexOf('Team Lead') >= 0 &&
-          textOf(toast).indexOf('Time Traveller') >= 0 &&
-          textOf(toast).indexOf('First Light') < 0 &&
-          (!document.activeElement || !toast.contains(document.activeElement)),
-      );
       var profileEntry = byTestId('profile-entry');
       check(
         'achievements.profileEntry',
@@ -2035,6 +2057,7 @@
       );
 
       // --- Reduced motion simulation ---
+      await openSettings('motion');
       byTestId('reduce-motion-sim').click();
       await nextFrame();
       check(
@@ -2042,8 +2065,8 @@
         root.getAttribute('data-reduce-motion') === 'true' &&
           textOf(byTestId('motion-state')).indexOf('Reduced motion active') >= 0,
       );
-      byTestId('reduce-motion-sim').click();
-      await nextFrame();
+      await closeSettings();
+      await clickSetting('reduce-motion-sim');
       check('motion.restored', root.getAttribute('data-reduce-motion') === 'false');
 
       // --- Scenario end states (fixture simulation) ---
@@ -2090,8 +2113,7 @@
         JSON.stringify({ chunks: answerChunks.length, text: answerText.slice(0, 80) }),
       );
       check('endstates.questionNoAuthorityButtons', countNoAuthorityButtons() === 0);
-      byTestId('reduce-motion-sim').click();
-      await nextFrame();
+      await clickSetting('reduce-motion-sim');
       byTestId('ask-sample-question').click();
       await nextFrame();
       check(
@@ -2100,8 +2122,7 @@
           allBySelector('[data-testid^="answer-chunk-"]').length === 3 &&
           textOf(byTestId('simulation-status')) === 'Answer complete (simulation)',
       );
-      byTestId('reduce-motion-sim').click();
-      await nextFrame();
+      await clickSetting('reduce-motion-sim');
 
       byTestId('scenario-coding').click();
       await nextFrame();
@@ -2299,10 +2320,8 @@
         for (var appearanceIndex = 0; appearanceIndex < APPEARANCES.length; appearanceIndex += 1) {
           var family = FAMILIES[familyIndex];
           var appearance = APPEARANCES[appearanceIndex];
-          byTestId('family-' + family).click();
-          await nextFrame();
-          byTestId('appearance-' + appearance).click();
-          await nextFrame();
+          await clickSetting('family-' + family);
+          await clickSetting('appearance-' + appearance);
           byTestId('scenario-coding').click();
           await nextFrame();
           // Theme buttons animate colour over the 140 ms feedback motion;
@@ -2323,10 +2342,8 @@
           );
         }
       }
-      byTestId('family-relay').click();
-      await nextFrame();
-      byTestId('appearance-dark').click();
-      await nextFrame();
+      await clickSetting('family-relay');
+      await clickSetting('appearance-dark');
       byTestId('replay-probe-tampered').click();
       await nextFrame();
       await sleep(260);

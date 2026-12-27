@@ -2881,11 +2881,13 @@ pre {
     transform: translateX(calc(100% + 14px));
   }
 }
-[data-reduce-motion='true'] .sb-toast {
+[data-reduce-motion='true'] .sb-toast,
+[data-reduce-motion='true'] .sb-toast[data-state] {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sb-toast {
+  .sb-toast,
+  .sb-toast[data-state] {
     animation: none;
   }
 }
