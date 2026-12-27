@@ -13,15 +13,15 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 **Open findings** from the [live-evidence preparation](packages/evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25) review:
 
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
-- Scoped provider-key redaction still needs evidence for the actual key values: the owner runs [`impkeeper vault scan`](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), which the single-task script includes ([slice](packages/WP02-security-vault.md#accepted-slice--exact-key-scan-of-retained-run-files)). The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
+- Scoped provider-key redaction: the [vault scan of the single-task run](packages/evidence/WP15-integration-release-slices.md#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) was clean. The usage-report stdout canary guard has [offline replay evidence from a retained live run](packages/evidence/WP15-integration-release-slices.md#offline-usage-report-guard-replay).
 
 ## Open live evidence (owner-executed)
 
 No agent session makes a live provider call without explicit owner authorization ([live smoke runbook](runbooks/live-smoke.md)); only the owner enters credentials. Record results in [runbook section 11](runbooks/mvp-demo.md#11-fixture-versus-live-evidence-and-the-owner-live-evidence-checklist).
 
 4. **Project isolation and canary proof**: recorded on the live route and database ([live evidence 2026-12-25](packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25)). Open: canary absence in model input, which a live route cannot show (no request payload is recorded); only the loopback fixture test observes it. No owner run can close this; state it as a fixture-only result at acceptance (item 11).
-9. **MVP demonstration run.** The [fresh smokes, live handover, uninterrupted reference comparison, redacted trace and usage report](packages/evidence/WP15-integration-release-slices.md#owner-live-run--both-providers-and-uninterrupted-comparison-2026-12-26) passed as a separate segment. The full single-task restart/handover/LAN sequence and a browser disconnect verified during `running` remain open until the owner runs the [single-task script](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), which is verified with fixture providers only.
-11. **Acceptance.** The [independent pre-demo review](packages/evidence/WP15-integration-release-slices.md#independent-pre-demo-review) is recorded. Retain the owner-reported desktop checks, run the [single-task owner sequence](runbooks/mvp-demo.md#13-owner-sequence--one-task-through-the-whole-scenario), and record what the live demonstration actually covered.
+9. **MVP demonstration run.** The [single-task sequence with real providers and a second LAN device](packages/evidence/WP15-integration-release-slices.md#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27) passed (injected quota errors). Open: a browser disconnect during `running`, task progress shown in the live UI, and the uninterrupted comparison for this task ID.
+11. **Acceptance.** The [independent pre-demo review](packages/evidence/WP15-integration-release-slices.md#independent-pre-demo-review) is recorded. Retain the owner-reported desktop checks, close the item 9 remainder, and record what the live demonstration actually covered.
 
 ## After the MVP (not MVP-blocking)
 

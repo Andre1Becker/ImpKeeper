@@ -86,6 +86,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP15 sl
 
 Per-slice results are in the [slice evidence](evidence/WP15-integration-release-slices.md#result):
 
+- [Owner live run — single-task sequence over LAN TLS, 2026-12-27](evidence/WP15-integration-release-slices.md#owner-live-run--single-task-sequence-over-lan-tls-2026-12-27)
 - [Single-task MVP sequence result (fixture-backed; accepted under the standing owner approval)](evidence/WP15-integration-release-slices.md#single-task-mvp-sequence-result-fixture-backed-2026-12-26)
 - [Independent pre-demo review](evidence/WP15-integration-release-slices.md#independent-pre-demo-review)
 - [MVP live-evidence preparation result (fixture-backed; open live-path findings listed)](evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25)

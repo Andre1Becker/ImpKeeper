@@ -208,3 +208,12 @@ Local fixture checks: `cargo test --locked -p impkeeper-cli --test single_task_s
 Gates on the final tree (2026-12-27, local): `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --workspace --all-targets --locked --no-fail-fast` (1629 passed, 0 failed, 0 ignored; includes `docs_links`; the browser test returns early without `IMPKEEPER_BROWSER_DISCONNECT`) and `scripts/check-commits.sh origin/master..HEAD`. The local browser variant was run separately and passed.
 
 Not established: any live result, a real second device or SSH connection, the `BROWSER_SSH` variant, and canary absence in live model input (only the fixture provider observes request bodies). MVP items 9 and 11 stay open until the owner runs the script.
+
+## Owner live run — single-task sequence over LAN TLS, 2026-12-27
+
+The owner ran `scripts/mvp/single-task.sh --authorize-paid-fallback` with the API client on `agentrunner` (`172.18.0.120`, service `172.18.70.1:8443`) and reported 25 `ok` lines and no `FAIL`. Run directory `live-run/single-task` outside the repository; SHA-256 prefixes: `export.json` `d0d9c2dd9797`, `trace.json` `01f143a7c2df`.
+
+- **Re-read from the run directory:** the one task is `completed`, the API audit holds only the client address `172.18.0.120`, and the usage report shows two attempts, two failovers, one confirmed effect and two provider-reported usage rows (532 input, 65 output tokens). Cost is `unknown`, not zero.
+- **Key scan:** `impkeeper vault scan` reported `clean`, 2 credentials, 42 files, no finding. This is the live evidence for WP15 finding 5 within the [documented encodings](../../contracts/runner-operator-contracts.md#vault-and-provider-consent-seeding-commands), for this run directory only.
+- **Quota errors were injected**, not real provider quota failures.
+- **Not covered:** browser disconnect during `running` (an API client disconnected), task progress in the live UI, canary absence in model input, and the comparison with an uninterrupted run. A comparison attempt against the 2026-12-26 reference failed five checks because that reference has another task ID; the nine checks on this run alone passed (`live-run/20261227T073747Z-report-AORQ`).
