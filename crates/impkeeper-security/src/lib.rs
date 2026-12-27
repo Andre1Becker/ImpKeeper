@@ -19,3 +19,5 @@ pub mod secret_input;
 pub mod session_store;
 pub mod vault;
 pub mod web_ui;
+pub mod worker_client;
+pub mod worker_store;

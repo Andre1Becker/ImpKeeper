@@ -18,6 +18,7 @@ ADR 0173 gives a worker node its own identity type without owner rights and lets
 - Owner routes cannot accept a worker by mistake: they never read the worker tables.
 - One file holds the device list, so revocation and containment reach both kinds.
 - Whoever reads the worker's state file can report status as that worker until it is revoked.
+- Residual risk: the pairing code is stored as an unsalted SHA-256 of 40 bits, so whoever can read the session store can recover it offline within its 600 seconds and pair in the worker's place. The owner's confirmation of the printed worker id is the remaining barrier; write access to the store defeats it, as it does for device sessions.
 
 ## Alternatives rejected
 

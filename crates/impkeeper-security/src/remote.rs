@@ -65,6 +65,10 @@ use crate::product_api::{
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
 use crate::web_ui::{WEB_UI_CSP, WebUiAsset, WebUiBundle};
+use crate::worker_store::{
+    NewWorker, PairOutcome, StatusOutcome, generate_worker_identity, valid_worker_kind,
+    valid_worker_name,
+};
 
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -347,6 +351,10 @@ impl Session {
         !self.revoked && now < self.expires_at
     }
 }
+
+/// Worker-node routes (ADR 0175), the only ones a worker may call.
+pub(crate) const WORKER_PAIR_PATH: &str = "/api/v1/worker/pair";
+pub(crate) const WORKER_STATUS_PATH: &str = "/api/v1/worker/status";
 
 /// CSRF token of a session: derived from the `HttpOnly` cookie value, so it is
 /// recoverable after a reload or restart without being stored.
@@ -1321,6 +1329,24 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
         return;
     }
 
+    // Worker-node routes (ADR 0175) never consult the session cookie, and no
+    // other route reads the worker tables.
+    if request.method == "POST"
+        && matches!(request.path.as_str(), WORKER_PAIR_PATH | WORKER_STATUS_PATH)
+    {
+        let response = if !proxy_host_allowed(&shared, &request, peer) {
+            refuse_proxy_host(&shared, &peer_str, &request.path)
+        } else if !request.query.is_empty() {
+            HttpResponse::json(400, json!({"error": "invalid_query"}))
+        } else if request.path == WORKER_PAIR_PATH {
+            handle_worker_pair(&shared, &request, &peer_str)
+        } else {
+            handle_worker_status(&shared, &request, &peer_str)
+        };
+        let _ = write_response(&mut stream, &response);
+        return;
+    }
+
     // Static web UI files load before enrollment, so they need no session.
     if let Some(asset) = web_ui_asset(&shared, &request) {
         if proxy_host_allowed(&shared, &request, peer) {
@@ -1384,6 +1410,168 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
 
     let response = route(&shared, &request, &auth);
     let _ = write_response(&mut stream, &response);
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerPairBody {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerStatusBody {
+    status: String,
+}
+
+fn worker_denied(shared: &Shared, peer: &str, path: &str, detail: Value) {
+    shared.audit(None, peer, AuditAction::AuthFailure, path, "denied", detail);
+}
+
+/// A wrong code or credential counts in the same per-peer lockout as the
+/// other secrets (ADR 0161). The caller has checked that the peer is not
+/// locked out yet.
+fn worker_refusal(shared: &Shared, peer: &str, now: i64, label: &str) -> HttpResponse {
+    if shared.record_auth_failure(peer, now) {
+        too_many_failures()
+    } else {
+        HttpResponse::json(401, json!({"error": label}))
+    }
+}
+
+fn handle_worker_pair(shared: &Shared, request: &HttpRequest, peer: &str) -> HttpResponse {
+    let now = shared.clock.now_unix_seconds();
+    let _attempt = shared.secret_attempts.lock().expect("secret attempt lock");
+    if shared.auth_locked_out(peer, now) {
+        return shared.lockout_response(peer, WORKER_PAIR_PATH);
+    }
+    // Checked before the code is looked at, so it costs no attempt. A request
+    // without the header counts for nothing: another site's page can send one
+    // without a preflight, but cannot add the header.
+    let code = request.header("x-pairing-code");
+    let body = serde_json::from_slice::<WorkerPairBody>(&request.body)
+        .ok()
+        .filter(|body| valid_worker_name(&body.name) && valid_worker_kind(&body.kind));
+    let (Some(code), Some(body)) = (code, body) else {
+        worker_denied(
+            shared,
+            peer,
+            WORKER_PAIR_PATH,
+            json!({"reason": "invalid_body"}),
+        );
+        return HttpResponse::json(400, json!({"error": "invalid_body"}));
+    };
+    let Some((worker_id, credential)) = generate_worker_identity() else {
+        return source_unavailable();
+    };
+    let outcome = shared.sessions.pair_worker(
+        code,
+        &NewWorker {
+            worker_id: &worker_id,
+            credential: &credential,
+            name: &body.name,
+            kind: &body.kind,
+            source_address: peer,
+        },
+        now,
+    );
+    match outcome {
+        Err(_) => source_unavailable(),
+        Ok(PairOutcome::Refused { invalidated }) => {
+            worker_denied(
+                shared,
+                peer,
+                WORKER_PAIR_PATH,
+                json!({"reason": "invalid_pairing_code", "code_invalidated": invalidated}),
+            );
+            worker_refusal(shared, peer, now, "invalid or expired pairing code")
+        }
+        Ok(PairOutcome::Paired) => {
+            shared.audit(
+                None,
+                peer,
+                AuditAction::Enrollment,
+                WORKER_PAIR_PATH,
+                "allowed",
+                json!({"worker_id": worker_id}),
+            );
+            let mut response = HttpResponse::json(
+                200,
+                json!({
+                    "worker_id": worker_id,
+                    "credential": credential,
+                    "status": "waiting_for_confirmation",
+                }),
+            );
+            response
+                .extra_headers
+                .push(("Cache-Control".into(), "no-store".into()));
+            response
+        }
+    }
+}
+
+fn handle_worker_status(shared: &Shared, request: &HttpRequest, peer: &str) -> HttpResponse {
+    let now = shared.clock.now_unix_seconds();
+    let _attempt = shared.secret_attempts.lock().expect("secret attempt lock");
+    let body = serde_json::from_slice::<WorkerStatusBody>(&request.body)
+        .ok()
+        .filter(|body| matches!(body.status.as_str(), "idle" | "busy" | "error"));
+    let Some(body) = body else {
+        worker_denied(
+            shared,
+            peer,
+            WORKER_STATUS_PATH,
+            json!({"reason": "invalid_body"}),
+        );
+        return HttpResponse::json(400, json!({"error": "invalid_body"}));
+    };
+    // Without a credential nothing is counted, as for a missing code header.
+    let Some(credential) = request
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        worker_denied(
+            shared,
+            peer,
+            WORKER_STATUS_PATH,
+            json!({"reason": "missing_worker_credential"}),
+        );
+        return HttpResponse::json(401, json!({"error": "unknown worker credential"}));
+    };
+    // The 256-bit credential is looked up before the lockout, so another
+    // process on the same address cannot silence a paired worker. The lockout
+    // applies to unknown credentials only.
+    match shared
+        .sessions
+        .report_worker_status(credential, &body.status, now)
+    {
+        Err(_) => source_unavailable(),
+        Ok(StatusOutcome::Recorded(_)) => HttpResponse::json(200, json!({"recorded": true})),
+        Ok(StatusOutcome::Pending(worker_id)) => {
+            worker_denied(
+                shared,
+                peer,
+                WORKER_STATUS_PATH,
+                json!({"reason": "worker_not_confirmed", "worker_id": worker_id}),
+            );
+            HttpResponse::json(403, json!({"error": "not_confirmed"}))
+        }
+        Ok(StatusOutcome::Unknown) => {
+            if shared.auth_locked_out(peer, now) {
+                return shared.lockout_response(peer, WORKER_STATUS_PATH);
+            }
+            worker_denied(
+                shared,
+                peer,
+                WORKER_STATUS_PATH,
+                json!({"reason": "unknown_worker_credential"}),
+            );
+            worker_refusal(shared, peer, now, "unknown worker credential")
+        }
+    }
 }
 
 struct EnrollResult {
@@ -17803,6 +17991,415 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(blocked, 1);
+        }
+
+        mod worker_routes {
+            use super::*;
+            use crate::worker_store::{WorkerState, normalize_pairing_code};
+
+            const CODE: &str = "ABCD-EFGH";
+
+            fn pair_request(
+                client: &mut TlsClient,
+                code: &str,
+                body: &str,
+            ) -> (u16, Value, HashMap<String, String>) {
+                let (status, headers, body) = client.send_raw(
+                    "POST",
+                    "/api/v1/worker/pair",
+                    &[("X-Pairing-Code", code)],
+                    body.as_bytes(),
+                );
+                (
+                    status,
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    headers,
+                )
+            }
+
+            fn report(client: &mut TlsClient, credential: &str, body: &str) -> u16 {
+                let bearer = format!("Bearer {credential}");
+                client
+                    .send_raw(
+                        "POST",
+                        "/api/v1/worker/status",
+                        &[("Authorization", &bearer)],
+                        body.as_bytes(),
+                    )
+                    .0
+            }
+
+            /// Pairs one worker over the wire and returns (worker id, credential).
+            fn pair_worker(server: &RunningServer, client: &mut TlsClient) -> (String, String) {
+                server
+                    .shared
+                    .sessions
+                    .issue_pairing_code(CODE, NOW)
+                    .unwrap();
+                let (status, value, headers) =
+                    pair_request(client, "abcdefgh", r#"{"name":"build box","type":"agent"}"#);
+                assert_eq!(status, 200, "{value}");
+                assert!(no_store(&headers));
+                assert!(!headers.contains_key("set-cookie"));
+                assert_eq!(value["status"], "waiting_for_confirmation");
+                (
+                    value["worker_id"].as_str().unwrap().to_string(),
+                    value["credential"].as_str().unwrap().to_string(),
+                )
+            }
+
+            fn audit_text(dir: &Path) -> String {
+                let conn = rusqlite::Connection::open(dir.join("audit.db")).unwrap();
+                let mut statement = conn
+                    .prepare(
+                        "SELECT actor || ' ' || action || ' ' || target || ' ' || outcome || ' ' \
+                     || detail_json FROM audit_log ORDER BY seq",
+                    )
+                    .unwrap();
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+
+            #[test]
+            fn a_worker_waits_for_confirmation_and_then_only_reports_status() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let (server, cert_dir, audit_dir) = start_tls(clock);
+                let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+                let (worker_id, credential) = pair_worker(&server, &mut client);
+                assert!(credential.starts_with("worker-") && credential.len() == 71);
+                let worker = server.shared.sessions.workers(NOW).unwrap().remove(0);
+                assert_eq!(worker.worker_id, worker_id);
+                assert_eq!(worker.name, "build box");
+                assert_eq!(worker.kind, "agent");
+                assert_eq!(worker.source_address, "127.0.0.1");
+                assert_eq!(worker.state, WorkerState::Pending);
+
+                let idle = r#"{"status":"idle"}"#;
+                assert_eq!(report(&mut client, &credential, idle), 403);
+                assert!(
+                    server
+                        .shared
+                        .sessions
+                        .confirm_worker(&worker_id, NOW)
+                        .unwrap()
+                );
+                assert_eq!(report(&mut client, &credential, idle), 200);
+                for bad in [r#"{"status":"done"}"#, r#"{"status":"idle","x":1}"#, "no"] {
+                    assert_eq!(report(&mut client, &credential, bad), 400, "{bad}");
+                }
+                assert_eq!(report(&mut client, "worker-unknown", idle), 401);
+                assert!(server.shared.sessions.revoke_worker(&worker_id).unwrap());
+                assert_eq!(report(&mut client, &credential, idle), 401);
+
+                let audit = audit_text(audit_dir.path());
+                assert!(audit.contains("/api/v1/worker/pair allowed"), "{audit}");
+                assert!(audit.contains(&worker_id), "{audit}");
+                assert!(audit.contains("/api/v1/worker/status denied"), "{audit}");
+                let code = normalize_pairing_code(CODE).unwrap();
+                for secret in [credential.as_str(), CODE, &code, "abcdefgh"] {
+                    assert!(!audit.contains(secret), "{audit}");
+                }
+                server.shutdown();
+            }
+
+            #[test]
+            fn wrong_codes_and_malformed_requests_are_refused_and_audited() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let (server, cert_dir, audit_dir) = start_tls(clock);
+                let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+                server
+                    .shared
+                    .sessions
+                    .issue_pairing_code(CODE, NOW)
+                    .unwrap();
+                let body = r#"{"name":"build box","type":"agent"}"#;
+                for bad in [
+                    "{}",
+                    r#"{"name":"","type":"agent"}"#,
+                    r#"{"name":"a\u001b[2J","type":"agent"}"#,
+                    r#"{"name":"box","type":"two words"}"#,
+                    r#"{"name":"box","type":"agent","role":"owner"}"#,
+                ] {
+                    assert_eq!(pair_request(&mut client, CODE, bad).0, 400, "{bad}");
+                }
+                // Without the code header nothing is counted.
+                for _ in 0..12 {
+                    let (status, _, _) =
+                        client.send_raw("POST", "/api/v1/worker/pair", &[], body.as_bytes());
+                    assert_eq!(status, 400);
+                }
+                for _ in 0..5 {
+                    assert_eq!(pair_request(&mut client, "ZZZZ-ZZZZ", body).0, 401);
+                }
+                // Invalidated by the fifth wrong code.
+                assert_eq!(pair_request(&mut client, CODE, body).0, 401);
+                assert!(server.shared.sessions.workers(NOW).unwrap().is_empty());
+                // The peer lockout covers this route as well.
+                for _ in 0..4 {
+                    assert_eq!(pair_request(&mut client, "ZZZZ-ZZZZ", body).0, 401);
+                }
+                assert_eq!(pair_request(&mut client, "ZZZZ-ZZZZ", body).0, 429);
+                server
+                    .shared
+                    .sessions
+                    .issue_pairing_code(CODE, NOW)
+                    .unwrap();
+                assert_eq!(pair_request(&mut client, CODE, body).0, 429);
+                let audit = audit_text(audit_dir.path());
+                assert!(audit.contains("\"code_invalidated\":true"), "{audit}");
+                assert!(audit.contains("auth_lockout"), "{audit}");
+                assert!(audit.contains("invalid_body"), "{audit}");
+                assert!(!audit.contains("ZZZZ"), "{audit}");
+                server.shutdown();
+            }
+
+            /// Every owner route. The credential reads none of the device sessions,
+            /// so it must fail on each of them however it is presented.
+            const OWNER_ROUTES: &[(&str, &str)] = &[
+                ("GET", "/api/v1/auth/session"),
+                ("POST", "/api/v1/auth/revoke-session"),
+                ("GET", "/api/v1/admin/device-enrollments"),
+                ("POST", "/api/v1/admin/device-enrollments"),
+                ("POST", "/api/v1/admin/device-enrollments/reissue"),
+                ("POST", "/api/v1/admin/interactive-grants"),
+                ("POST", "/api/v1/admin/interactive-grants/revoke"),
+                ("GET", "/api/v1/emergency-stop"),
+                ("POST", "/api/v1/emergency-stop"),
+                ("POST", "/api/v1/emergency-stop/release"),
+                ("GET", "/api/v1/projects/project-a/tasks"),
+                ("POST", "/api/v1/projects/project-a/tasks"),
+                ("GET", "/api/v1/projects/project-a/tasks/task-1"),
+                ("GET", "/api/v1/projects/project-a/tasks/task-1/events"),
+                ("GET", "/api/v1/projects/project-a/tasks/task-1/results/1"),
+                ("POST", "/api/v1/projects/project-a/tasks/task-1/control"),
+                ("POST", "/api/v1/projects/project-a/tasks/task-1/steer"),
+                ("GET", "/api/v1/projects/project-a/approvals"),
+                ("POST", "/api/v1/projects/project-a/approvals/a1/decision"),
+                ("GET", "/api/v1/projects/project-a/route-scope"),
+                ("POST", "/api/v1/projects/project-a/route-scope"),
+                (
+                    "POST",
+                    "/api/v1/projects/project-a/route-scope/pin-approval",
+                ),
+                ("GET", "/api/v1/projects/project-a/quota-usage"),
+                ("GET", "/api/v1/projects/project-a/extensions"),
+                ("POST", "/api/v1/projects/project-a/interactive/start"),
+                ("POST", "/api/v1/auth/enroll"),
+                ("GET", "/api/v1/worker/status"),
+                ("GET", "/api/v1/worker/pair"),
+                ("POST", "/api/v1/worker/other"),
+            ];
+
+            fn assert_no_owner_rights(server: &RunningServer, cert_dir: &Path, credential: &str) {
+                let bearer = format!("Bearer {credential}");
+                let csrf = csrf_for(credential);
+                for (method, path) in OWNER_ROUTES {
+                    for as_cookie in [true, false] {
+                        let mut client = connect_tls(server, cert_dir, "localhost");
+                        if as_cookie {
+                            client.cookie = credential.to_string();
+                            client.csrf = csrf.clone();
+                        }
+                        server.shared.auth_failures.lock().unwrap().clear();
+                        let (status, headers, body) = client.send_raw(
+                            method,
+                            path,
+                            &[
+                                ("Authorization", &bearer),
+                                ("X-Enrollment-Token", credential),
+                                ("Sec-Fetch-Site", "same-origin"),
+                            ],
+                            b"{}",
+                        );
+                        // Without a cookie the session probe answers "not paired".
+                        let expected = if !as_cookie && *path == SESSION_PATH && *method == "GET" {
+                            204
+                        } else {
+                            401
+                        };
+                        assert_eq!(
+                            status,
+                            expected,
+                            "{method} {path} cookie={as_cookie}: {}",
+                            String::from_utf8_lossy(&body)
+                        );
+                        assert!(!headers.contains_key("set-cookie"), "{method} {path}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_confirmed_worker_credential_is_refused_on_every_owner_route() {
+                for read_only in [false, true] {
+                    let clock = Arc::new(FixedClock::new(NOW));
+                    let dir = tempfile::tempdir().unwrap();
+                    let db_path = dir.path().join("worker.sqlite");
+                    let (server, cert_dir, audit_dir) = if read_only {
+                        let db = {
+                            let mut random = impkeeper_core::ids::DeterministicRandom::new(17);
+                            impkeeper_storage::Database::open_migrated(
+                                &db_path,
+                                clock.as_ref(),
+                                &mut random,
+                            )
+                            .unwrap()
+                        };
+                        start_product_server_with_scope(
+                            clock,
+                            Arc::new(StorageProductData::new(db)),
+                            &[],
+                            vec!["project-a".into()],
+                            true,
+                        )
+                    } else {
+                        start_product_control_server(clock, &db_path, &[])
+                    };
+                    let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+                    let (worker_id, credential) = pair_worker(&server, &mut client);
+                    // Refused while waiting and after confirmation.
+                    assert_no_owner_rights(&server, cert_dir.path(), &credential);
+                    assert!(
+                        server
+                            .shared
+                            .sessions
+                            .confirm_worker(&worker_id, NOW)
+                            .unwrap()
+                    );
+                    assert_no_owner_rights(&server, cert_dir.path(), &credential);
+                    assert!(server.shared.sessions.list().unwrap().is_empty());
+                    let audit = audit_text(audit_dir.path());
+                    assert!(!audit.contains("emergency_stop"), "{audit}");
+                    server.shared.auth_failures.lock().unwrap().clear();
+                    // The one route it does open still works.
+                    assert_eq!(
+                        report(&mut client, &credential, r#"{"status":"busy"}"#),
+                        200,
+                        "read_only={read_only}"
+                    );
+                    server.shutdown();
+                }
+            }
+
+            #[test]
+            fn a_lockout_refuses_unknown_credentials_but_not_a_paired_worker() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let (server, cert_dir, audit_dir) = start_tls(clock);
+                let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+                let (worker_id, credential) = pair_worker(&server, &mut client);
+                let idle = r#"{"status":"idle"}"#;
+                // Without a credential nothing is counted.
+                for _ in 0..12 {
+                    let (status, _, _) =
+                        client.send_raw("POST", "/api/v1/worker/status", &[], idle.as_bytes());
+                    assert_eq!(status, 401);
+                }
+                for _ in 0..10 {
+                    assert_eq!(report(&mut client, "worker-unknown", idle), 401);
+                }
+                assert_eq!(report(&mut client, "worker-unknown", idle), 429);
+                // Waiting and confirmed workers on the same address still answer.
+                assert_eq!(report(&mut client, &credential, idle), 403);
+                assert!(
+                    server
+                        .shared
+                        .sessions
+                        .confirm_worker(&worker_id, NOW)
+                        .unwrap()
+                );
+                assert_eq!(report(&mut client, &credential, idle), 200);
+                assert_eq!(report(&mut client, "worker-unknown", idle), 429);
+                assert!(server.shared.sessions.revoke_worker(&worker_id).unwrap());
+                assert_eq!(report(&mut client, &credential, idle), 429);
+                let audit = audit_text(audit_dir.path());
+                assert!(audit.contains("missing_worker_credential"), "{audit}");
+                assert!(audit.contains("auth_lockout"), "{audit}");
+                server.shutdown();
+            }
+
+            #[test]
+            fn worker_routes_refuse_a_query_string() {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let (server, cert_dir, _audit_dir) = start_tls(clock);
+                let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+                server
+                    .shared
+                    .sessions
+                    .issue_pairing_code(CODE, NOW)
+                    .unwrap();
+                let body = r#"{"name":"build box","type":"agent"}"#;
+                for path in ["/api/v1/worker/pair?a=1", "/api/v1/worker/status?a=1"] {
+                    let (status, _, answer) =
+                        client.send_raw("POST", path, &[("X-Pairing-Code", CODE)], body.as_bytes());
+                    assert_eq!(status, 400, "{path}");
+                    assert!(String::from_utf8_lossy(&answer).contains("invalid_query"));
+                }
+                // The code was not spent.
+                assert!(server.shared.sessions.workers(NOW).unwrap().is_empty());
+                assert_eq!(pair_request(&mut client, CODE, body).0, 200);
+                server.shutdown();
+            }
+
+            #[test]
+            fn worker_routes_apply_the_proxy_host_allowlist() {
+                let dir = tempfile::tempdir().unwrap();
+                let clock = dyn_clock(&Arc::new(FixedClock::new(NOW)));
+                let audit = Arc::new(
+                    AuditLog::open(&dir.path().join("audit.db"), Arc::clone(&clock)).unwrap(),
+                );
+                let body = r#"{"name":"build box","type":"agent"}"#;
+                // The direct peer 127.0.0.1 is trusted by the first server only.
+                for (proxy, host, expected) in [
+                    ([10, 0, 0, 1], "app.example.test", "HTTP/1.1 403"),
+                    ([127, 0, 0, 1], "evil.example.test", "HTTP/1.1 403"),
+                    ([127, 0, 0, 1], "app.example.test", "HTTP/1.1 200"),
+                ] {
+                    let config = RemoteConfig {
+                        mode: Some(BindMode::ReverseProxy),
+                        bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                        tls: None,
+                        trusted_proxies: vec![IpAddr::V4(Ipv4Addr::from(proxy))],
+                        allowed_hosts: vec!["app.example.test".into()],
+                        allowed_origins: vec!["https://app.example.test".into()],
+                        allowed_projects: vec!["project-a".into()],
+                        product_read_only: false,
+                        socket_path: None,
+                        allow_wildcard_with_tls: false,
+                    };
+                    let server = start_server(
+                        config,
+                        Arc::clone(&clock),
+                        Arc::clone(&audit),
+                        Redactor::new([CANARY]).unwrap(),
+                        ENROLL_TOKEN.into(),
+                    )
+                    .unwrap();
+                    server
+                        .shared
+                        .sessions
+                        .issue_pairing_code(CODE, NOW)
+                        .unwrap();
+                    for path in ["/api/v1/worker/pair", "/api/v1/worker/status"] {
+                        let answer = plain_request(
+                            server.address().unwrap(),
+                            &format!(
+                                "POST {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nX-Pairing-Code: {CODE}\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            ),
+                        );
+                        if expected.ends_with("403") {
+                            assert!(answer.starts_with(expected), "{path}: {answer}");
+                            assert!(answer.contains("host or proxy not allowed"), "{answer}");
+                        }
+                    }
+                    let paired = server.shared.sessions.workers(NOW).unwrap().len();
+                    assert_eq!(paired, usize::from(expected.ends_with("200")), "{host}");
+                    server.shutdown();
+                }
+            }
         }
     }
 }

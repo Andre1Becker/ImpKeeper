@@ -11,6 +11,8 @@ use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, date_time_ymd,
 };
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -60,6 +62,14 @@ pub struct GeneratedCertificate {
     pub not_before: i64,
     pub not_after: i64,
     pub sha256_fingerprint: String,
+}
+
+/// SHA-256 fingerprint (lowercase hex) of the first certificate of a PEM file,
+/// which is the one the service presents.
+pub fn certificate_file_fingerprint(path: &Path) -> Result<String, CertificateError> {
+    validate_certificate_path(path)?;
+    let der = CertificateDer::from_pem_file(path).map_err(|_| CertificateError::InvalidFile)?;
+    Ok(hex::encode(Sha256::digest(der.as_ref())))
 }
 
 /// Validate certificate or key path text: valid UTF-8, non-empty, at most

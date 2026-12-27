@@ -39,6 +39,7 @@ mod telemetry_policy;
 mod telemetry_prune;
 mod telemetry_report;
 mod vault_command;
+mod worker;
 
 #[derive(Debug, Parser)]
 #[command(name = "impkeeper", version, about = "ImpKeeper foundation CLI")]
@@ -133,8 +134,11 @@ enum Command {
     ProviderConsent(provider_consent::ProviderConsentArgs),
     /// Issue, show or reissue the one-time device enrollment token file for `impkeeper serve`.
     Enrollment(enrollment::EnrollmentArgs),
-    /// Pair a device with the running service (`pair qr` for a phone).
+    /// Pair a device with the running service (`pair qr` for a phone,
+    /// `pair code` for a worker node).
     Pair(pair::PairArgs),
+    /// Run on a worker node: pair with a server and report status.
+    Worker(worker::WorkerArgs),
     /// Install, inspect, review, activate, load, deactivate or revoke a local skill in an existing service database.
     Extension(extension_command::ExtensionArgs),
     /// Generate a self-signed LAN TLS certificate/key pair for `impkeeper serve`.
@@ -327,6 +331,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let result = enrollment::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
+        Command::Worker(args) => worker::run(&args)?,
         Command::Pair(args) => {
             print!("{}", pair::run(&args)?);
         }

@@ -46,6 +46,7 @@ impkeeper-orchestrator = { path = "../impkeeper-orchestrator", version = "0.1.0"
 clap.workspace = true
 jiff = { workspace = true, features = ["tz-system"] }
 qrcode = { version = "0.15", default-features = false }
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

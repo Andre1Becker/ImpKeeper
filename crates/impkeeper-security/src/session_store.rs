@@ -110,6 +110,7 @@ impl SessionStore {
                 .map_err(|_| SessionStoreError::Failed)?;
         }
         validate_schema(&conn)?;
+        crate::worker_store::ensure_schema(&conn)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| SessionStoreError::Failed)?;
         Ok(Self {
@@ -122,6 +123,7 @@ impl SessionStore {
         let conn = Connection::open_in_memory().map_err(|_| SessionStoreError::Failed)?;
         conn.execute_batch(SCHEMA)
             .map_err(|_| SessionStoreError::Failed)?;
+        crate::worker_store::ensure_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -132,7 +134,7 @@ impl SessionStore {
         self.conn().execute_batch(sql).expect("test sql");
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().expect("session store lock")
     }
 

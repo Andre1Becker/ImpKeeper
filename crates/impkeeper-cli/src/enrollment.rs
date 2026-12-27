@@ -68,7 +68,7 @@ pub struct SessionStoreArgs {
 pub struct RevokeDeviceArgs {
     #[command(flatten)]
     pub store: SessionStoreArgs,
-    /// Session id shown by `enrollment devices`.
+    /// Session id or worker id shown by `enrollment devices` or `pair pending`.
     #[arg(long)]
     pub session: String,
     /// Existing service audit database; without it the revocation is not audited.
@@ -82,7 +82,9 @@ fn existing_store_file(path: &std::path::Path) -> bool {
 }
 
 /// Opens an existing store only, so a mistyped path creates no empty file.
-fn open_store(args: &SessionStoreArgs) -> Result<SessionStore, Box<dyn std::error::Error>> {
+pub(crate) fn open_store(
+    args: &SessionStoreArgs,
+) -> Result<SessionStore, Box<dyn std::error::Error>> {
     if !existing_store_file(&args.session_store) {
         return Err("session store not found".into());
     }
@@ -91,7 +93,11 @@ fn open_store(args: &SessionStoreArgs) -> Result<SessionStore, Box<dyn std::erro
 
 fn revoke(args: &RevokeDeviceArgs) -> Result<Value, Box<dyn std::error::Error>> {
     let sessions = open_store(&args.store)?;
-    if sessions.by_id(&args.session)?.is_none() {
+    let is_worker = sessions
+        .workers(SystemClock.now_unix_seconds())?
+        .iter()
+        .any(|worker| worker.worker_id == args.session);
+    if !is_worker && sessions.by_id(&args.session)?.is_none() {
         return Err("session not found".into());
     }
     let audit = match &args.audit_db {
@@ -116,7 +122,12 @@ fn revoke(args: &RevokeDeviceArgs) -> Result<Value, Box<dyn std::error::Error>> 
         })
     };
     record("started").map_err(|_| "audit write failed; nothing revoked")?;
-    if !sessions.revoke(&args.session)? {
+    let revoked = if is_worker {
+        sessions.revoke_worker(&args.session)?
+    } else {
+        sessions.revoke(&args.session)?
+    };
+    if !revoked {
         return Err("session not found".into());
     }
     record("completed").map_err(|_| "session revoked, but the outcome audit write failed")?;
@@ -160,12 +171,19 @@ fn contain(args: &ContainArgs) -> Result<Value, Box<dyn std::error::Error>> {
     let pending = tokens.as_ref().map(|store| store.revoke_pending(now));
     // Sessions are revoked even when the pending-token step failed.
     let revoked = sessions.revoke_all();
+    // Also drops an active pairing code.
+    let workers = sessions.revoke_all_workers();
     let pending_count = pending.as_ref().and_then(|r| r.as_ref().ok()).copied();
     let session_count = revoked.as_ref().ok().copied();
-    let failed = matches!(pending, Some(Err(_))) || revoked.is_err();
+    let worker_count = workers.as_ref().ok().copied();
+    let failed = matches!(pending, Some(Err(_))) || revoked.is_err() || workers.is_err();
     let audited = record(
         if failed { "partial" } else { "completed" },
-        json!({ "pending_revoked": pending_count, "sessions_revoked": session_count }),
+        json!({
+            "pending_revoked": pending_count,
+            "sessions_revoked": session_count,
+            "workers_revoked": worker_count,
+        }),
     )
     .is_ok();
     if failed || !audited {
@@ -177,8 +195,9 @@ fn contain(args: &ContainArgs) -> Result<Value, Box<dyn std::error::Error>> {
         };
         return Err(format!(
             "containment incomplete: pending_revoked={pending_text}, sessions_revoked={}, \
-             outcome_audited={audited}; keep the service stopped and rerun",
-            show(session_count)
+             workers_revoked={}, outcome_audited={audited}; keep the service stopped and rerun",
+            show(session_count),
+            show(worker_count)
         )
         .into());
     }
@@ -186,6 +205,7 @@ fn contain(args: &ContainArgs) -> Result<Value, Box<dyn std::error::Error>> {
         "contained": true,
         "pending_revoked": pending_count,
         "sessions_revoked": session_count,
+        "workers_revoked": worker_count,
         // The bootstrap token file is never touched here.
         "bootstrap_token_file": "unchanged; run `enrollment reissue` before restart",
     }))
@@ -229,7 +249,23 @@ pub fn run(args: &EnrollmentArgs) -> Result<Value, Box<dyn std::error::Error>> {
                     })
                 })
                 .collect();
-            Ok(json!({ "devices": devices }))
+            let workers: Vec<Value> = open_store(args)?
+                .workers(SystemClock.now_unix_seconds())?
+                .into_iter()
+                .map(|worker| {
+                    json!({
+                        "worker_id": worker.worker_id,
+                        "name": worker.name,
+                        "type": worker.kind,
+                        "source_address": worker.source_address,
+                        "state": worker.state.as_str(),
+                        "created_at": worker.created_at,
+                        "last_status": worker.last_status,
+                        "last_seen_at": worker.last_seen_at,
+                    })
+                })
+                .collect();
+            Ok(json!({ "devices": devices, "workers": workers }))
         }
         EnrollmentCommand::Revoke(args) => revoke(args),
         EnrollmentCommand::Contain(args) => contain(args),

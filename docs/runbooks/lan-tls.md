@@ -109,6 +109,30 @@ impkeeper pair qr --token-store ~/.local/share/impkeeper/enroll-store.sqlite \
 
 Scan the code with the phone camera within 10 minutes. The browser opens the live view paired as an owner device; it appears in `enrollment devices` as `Paired by QR code`. The code works once, a new code replaces the unused one, and an already paired browser keeps its session. Check that `--token-store` is the service's file: another path creates a new store whose code the service refuses. Treat the code like a password while it is valid; the link can stay in browser history (Round 31 Q342), where the used token is worthless.
 
+### Pair a worker node by code
+
+A worker node can only report its status; it gets no owner rights and runs nothing. Restart the service on the new binary first. On the service host:
+
+```bash
+impkeeper pair code --session-store <db>.sessions --tls-cert <cert.pem> --audit-db <audit.db>
+```
+
+On the other machine, within 10 minutes (no certificate has to be installed there):
+
+```bash
+impkeeper worker pair --url https://192.168.1.20:8443 --name build-box --type agent \
+  --state ~/.config/impkeeper-worker.json
+```
+
+Compare the printed fingerprint with the one on the server, type `yes`, then type the code. The worker prints `Paired as node-...`. Back on the server, within 10 minutes, confirm only the entry whose worker id matches that line, after also checking name, type and source address. If the worker was refused, confirm nothing: a waiting entry then belongs to someone else, so remove it with `enrollment revoke` (below) and print a new code.
+
+```bash
+impkeeper pair pending --session-store <db>.sessions
+impkeeper pair confirm --session-store <db>.sessions --worker <id> --audit-db <audit.db>
+```
+
+`impkeeper worker status --state ~/.config/impkeeper-worker.json --status idle` then succeeds. `enrollment devices` lists the node and `impkeeper enrollment revoke --session-store <db>.sessions --session <id> --audit-db <audit.db>` removes it, waiting or confirmed. The state file must stay mode 0600. After a certificate change, pair the node again. Five wrong codes invalidate the active one; print a new one.
+
 ## 6. Log in, read and subscribe
 
 All requests carry the session cookie `impkeeper_session=<cookie_value>`; state-changing requests and stream subscriptions also carry `Origin: https://192.168.1.20:8443` and `X-CSRF-Token: <csrf_token>`. A same-origin browser stream subscription may omit `Origin` when it sends `Sec-Fetch-Site: same-origin` and the CSRF token.
