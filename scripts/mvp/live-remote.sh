@@ -409,10 +409,13 @@ endpoint = {
     "goal": goal,
 }
 path = os.path.join(run_dir, "endpoint.json")
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+# Readers wait for this path to appear, so it must never be visible half-written.
+partial = path + ".partial"
+fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as handle:
     json.dump(endpoint, handle)
-os.chmod(path, 0o600)
+os.chmod(partial, 0o600)
+os.replace(partial, path)
 PY
 
 cat >&2 <<EOF

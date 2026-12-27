@@ -254,3 +254,10 @@ Limits of this acceptance:
 - **Manual desktop checks are owner-reported** ([2026-12-25](#owner-reported-evidence--manual-desktop-checks-2026-12-25), build without pause; no per-check notes).
 - **Phone pairing** was checked with a fixture provider; revocation of the phone was [not exercised](WP13-live-ui-dashboards-slices.md#owner-check--phone-pairing-by-qr-code-2026-12-27).
 - **Open finding 2** (quota wait on the failover target) did not reproduce and stays open ([investigation](../WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
+
+## Fix slice — atomic endpoint file in `live-remote.sh` (2026-12-27)
+
+Scope: `scripts/mvp/live-remote.sh` and this file; no production Rust, schema or contract change; no provider call. Objective: remove the intermittent failures of `live_evidence_remote` (CI [52117945070](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52117945070), attempt 1: `EOF while parsing a value`).
+
+Root cause: the script created `endpoint.json` and then wrote it, while the tests (and an owner's client) treat the existing path as ready. With a temporary 1 s delay between open and write, `cargo test -p impkeeper-cli --test live_evidence_remote` ran 1 passed, 4 failed; with the file written as `endpoint.json.partial` and renamed, the same delayed run passed 5 of 5. The delay is not committed, so no permanent regression test covers the ordering.
+
