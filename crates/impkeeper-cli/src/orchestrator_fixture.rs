@@ -19278,16 +19278,26 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
     let labels_ok = input.totals == [reported(500), LabelledCount::unknown()];
     let comparison_ok = input.comparison == [reported(0)];
 
-    let mut filtered = request.clone();
-    filtered.filters = vec![AnalyticsFilter {
+    let mut filtered_queued = request.clone();
+    filtered_queued.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::TaskStatus,
+        value: "queued".to_string(),
+    }];
+    let queued = orch.project_analytics_read_model(&filtered_queued)?;
+    let mut filtered_completed = request.clone();
+    filtered_completed.filters = vec![AnalyticsFilter {
         dimension: AnalyticsFilterDimension::TaskStatus,
         value: "completed".to_string(),
     }];
-    let filter_ok = orch
-        .project_analytics_read_model(&filtered)?
-        .categories
-        .iter()
-        .all(|row| row.breakdown.is_empty());
+    let completed = orch.project_analytics_read_model(&filtered_completed)?;
+    let filter_ok = queued.categories == model.categories
+        && completed.categories.iter().all(|row| {
+            row.breakdown.is_empty()
+                && row.metrics.iter().all(|metric| {
+                    metric.totals == [LabelledCount::calculated(0)]
+                        && metric.comparison == [LabelledCount::calculated(0)]
+                })
+        });
 
     let mut unsupported = request.clone();
     unsupported.filters = vec![AnalyticsFilter {

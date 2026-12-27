@@ -144,7 +144,7 @@ The data side of [Round 9 Q156](../round-9-decisions.md): a derived, read-only p
 | `comparison` | `null` or a window of the same shape with `end_at ≤ window.start_at` (an earlier period). |
 | `filters` | At most 8 rows with exact keys `dimension`, `value`, strictly ascending by dimension order (`provider`, `model`, `agent`, `tool`, `extension`, `task_status`), then value, and unique. `value` is 1–128 characters of `[A-Za-z0-9_.:/@-]`. |
 
-Version 4 supports only `task_status` with a `TaskStatus` value, because retained rows do not attribute the other dimensions; any other dimension or status value is refused `telemetry_analytics_filter`. A task matches when the status of its latest transition by event `seq` with `created_at ≤ window.end_at` equals one of the values (several rows are alternatives); `task_created` counts as `queued`. The same task set, selected at the primary window end, is used for the comparison window. A task whose transitions were all pruned matches no filter.
+Version 4 supports only `task_status` with a `TaskStatus` value, because retained rows do not attribute the other dimensions; any other dimension or status value is refused `telemetry_analytics_filter`. A task matches when the status of its latest transition by event `seq` with `created_at ≤ window.end_at` equals one of the values (several rows are alternatives); `task_created` counts as `queued`. The same task set, selected at the primary window end, is used for the comparison window. A task whose transitions were all pruned matches no filter. The filter boundary is deliberately separate from counting: a transition exactly at `window.end_at` counts for the filter (`created_at ≤ window.end_at`) but lies outside the half-open counting window `[window.start_at, window.end_at)`.
 
 ### Record shapes
 
@@ -250,7 +250,7 @@ Exit code `0` on success, `1` on any fail-closed refusal with a single `error: <
 | `telemetry_identity` | Invalid or missing `--project`/`--task` identity token, or `--task` omitted. |
 | `telemetry_limit` | `--limit` outside `1..=256`, more than 16 `--canary` values, or more than `MAX_TELEMETRY_PRUNE_ROWS` eligible prune rows. |
 | `telemetry_database` | Database path missing, unreadable or not a SQLite database; the CLI never creates one. |
-| `telemetry_schema` | Schema version differs from `DB_SCHEMA_VERSION = 38`, the `schema_migrations` table is missing, or a required table or column is missing. |
+| `telemetry_schema` | Schema version differs from `DB_SCHEMA_VERSION = 43`, the `schema_migrations` table is missing, or a required table or column is missing. |
 | `task_not_found` | Task absent or not visible in the database. |
 | `project_mismatch` | Task exists under another project. |
 | `telemetry_payload` | Malformed, missing or inconsistent stored row or payload, or an invalid produced record. |
@@ -262,6 +262,8 @@ Exit code `0` on success, `1` on any fail-closed refusal with a single `error: <
 | `telemetry_policy` | Invalid stored or produced retention policy record (contract version, identity token, bounds, `policy_version < 1`, negative `updated_at` or stored `schema_version != 1`). |
 | `telemetry_policy_missing` | `telemetry-prune --policy` on a project with no stored retention policy. |
 | `telemetry_audit` | Policy or deletion audit append or hash-chain verification failure; the policy mutation or event deletion is not performed. |
+| `telemetry_analytics` | Invalid analytics request (malformed window, comparison or `captured_at`, invalid project identity, more than 8, duplicate, unordered or malformed filters, a `--filter` argument without `=`, or only one comparison bound) or an invalid produced analytics model. |
+| `telemetry_analytics_filter` | Unsupported filter dimension (`provider`, `model`, `agent`, `tool`, `extension`), unknown dimension or `task_status` value, or a filter shape refused by the filter rules. |
 
 ## Validation order, bounds and fixed labels
 

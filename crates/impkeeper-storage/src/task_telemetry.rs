@@ -1717,11 +1717,22 @@ fn load_analytics_task(
     let mut statuses = Vec::new();
     let mut costs = Vec::new();
     let mut rotations = Vec::new();
+    let mut created = false;
     for event in &events {
+        if event.created_at < 0 {
+            return payload_error();
+        }
         match event.event_type {
-            EventType::TaskCreated => statuses.push((event.created_at, TaskStatus::Queued)),
+            EventType::TaskCreated => {
+                if created || !statuses.is_empty() {
+                    return payload_error();
+                }
+                created = true;
+                statuses.push((event.created_at, TaskStatus::Queued));
+            }
             EventType::TaskStatusChanged => {
-                let (status, _) = parse_status_payload(&event.payload_json)?;
+                let (status, reason) = parse_status_payload(&event.payload_json)?;
+                wait_reason_index(status, reason.as_deref())?;
                 statuses.push((event.created_at, status));
             }
             EventType::CostEvidenceRecorded => {

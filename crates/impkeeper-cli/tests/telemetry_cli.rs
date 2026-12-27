@@ -3151,4 +3151,36 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
         assert!(!stderr_text(output).contains(CANARY));
     }
     assert!(!contains_bytes(&db_path, CANARY));
+
+    // A stored canary-shaped value in a tampered row is refused fail-closed by
+    // the real CLI process and never echoed to stdout or stderr.
+    let tampered_path = dir.path().join("analytics-tampered.sqlite");
+    std::fs::copy(&db_path, &tampered_path).expect("copy db");
+    {
+        let conn = Connection::open(&tampered_path).expect("open tampered");
+        let injected = format!("{{\"to\":\"completed\",\"reason\":\"{CANARY} extra\"}}");
+        let updated = conn
+            .execute(
+                "UPDATE events SET payload_json = ?1 WHERE project_id = ?2 AND type = 'task_status_changed'",
+                rusqlite::params![injected, PROJECT],
+            )
+            .expect("tamper event");
+        assert!(updated > 0);
+    }
+    let tampered = tampered_path.to_str().expect("utf8 path");
+    let refused = run(&[
+        "analytics-report",
+        "--db",
+        tampered,
+        "--project",
+        PROJECT,
+        "--window-start",
+        start.as_str(),
+        "--window-end",
+        end.as_str(),
+    ]);
+    assert_failure(&refused, "telemetry_payload");
+    assert!(refused.stdout.is_empty());
+    assert!(!stdout_text(&refused).contains(CANARY));
+    assert!(!stderr_text(&refused).contains(CANARY));
 }
