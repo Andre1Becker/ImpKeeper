@@ -15,6 +15,7 @@ use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_security::approvals::{ApprovalError, ApprovalStatus, ApprovalStore};
 use impkeeper_security::broker::{Broker, CredentialState};
+use impkeeper_security::policy::PolicyEngine;
 use impkeeper_storage::{
     CheckpointEvidenceRequest, CheckpointVersion, ClaimedTask, Database, EffectReceiver,
     FinishOutcome, LeaseProof, ReadBack, ReceiverError, RecoveryOutcome, StorageError, Task,
@@ -445,6 +446,8 @@ pub enum WaitingResume {
 
 pub struct Orchestrator {
     db: Database,
+    /// Trusted host policy; only its impact budgets are read by the runner.
+    host_policy: PolicyEngine,
 }
 
 impl Orchestrator {
@@ -455,11 +458,21 @@ impl Orchestrator {
     ) -> Result<Self, OrchestratorError> {
         Ok(Self {
             db: Database::open_migrated(path, clock, random)?,
+            host_policy: PolicyEngine::new(),
         })
     }
 
     pub fn from_database(db: Database) -> Self {
-        Self { db }
+        Self {
+            db,
+            host_policy: PolicyEngine::new(),
+        }
+    }
+
+    /// Sets the trusted host policy. A project with a configured
+    /// `impact_budget` gets its runner tool admitted before dispatch.
+    pub fn set_host_policy(&mut self, policy: PolicyEngine) {
+        self.host_policy = policy;
     }
 
     pub fn database(&self) -> &Database {

@@ -1277,6 +1277,31 @@ impl Database {
         })
     }
 
+    /// Latest impact approval of exactly this canonical scope, if the owner has
+    /// approved or denied it after any emergency stop. Read-only; admission
+    /// revalidates the whole record.
+    pub fn decided_impact_approval(
+        &self,
+        scope_hash: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let watermark = crate::emergency_stop::authority_watermark_conn(&self.conn)?;
+        let latest: Option<(String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, status, created_at FROM approvals
+                 WHERE scope_hash = ?1 AND tool = ?2 ORDER BY seq DESC LIMIT 1",
+                params![scope_hash, IMPACT_APPROVAL_TOOL],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(latest
+            .filter(|(_, status, created_at)| {
+                matches!(status.as_str(), "approved" | "denied")
+                    && watermark.is_none_or(|watermark| *created_at > watermark)
+            })
+            .map(|(id, _, _)| id))
+    }
+
     /// Canonical scope parameters for one over-budget action; exposed so the
     /// orchestrator security boundary hashes exactly the stored fields.
     pub fn impact_scope_parameters(

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use impkeeper_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::quota::{FailureClass, TelemetryLabel, TelemetryTokens};
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
@@ -49,8 +50,8 @@ use impkeeper_security::broker::Broker;
 use impkeeper_security::policy::{PolicyEngine, RiskTier};
 use impkeeper_storage::{
     AttemptMode, ClaimedTask, ContextEntryDraft, CostEvidenceDraft, DelegationFence, FinishOutcome,
-    HandoverKind, JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task,
-    TaskHandover,
+    HandoverKind, ImpactAdmissionOutcome, JournalEntry, JournalState, LeaseProof, NewEffect,
+    StorageError, Task, TaskHandover,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,12 +60,12 @@ use thiserror::Error;
 use crate::failover::{effective_route_requirements, gate_now};
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
-    FinishRequest, MAX_QUOTA_LIST, Orchestrator, OrchestratorError, ProviderFailureDraft,
-    ProviderFailureInput, TaskAuthorityRefs, WaitRequest, route_breaker_key,
+    FinishRequest, ImpactActionDraft, MAX_QUOTA_LIST, Orchestrator, OrchestratorError,
+    ProviderFailureDraft, ProviderFailureInput, TaskAuthorityRefs, WaitRequest, route_breaker_key,
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 36;
+pub const RUNNER_CONTRACT_VERSION: u32 = 37;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -2089,6 +2090,68 @@ fn run_fresh(
             &idem_key,
             out,
         );
+    }
+    // Impact admission (ADR 0178) comes before the provider turn: the dispatch
+    // gate runs after the one-time read approval is consumed, too late to park.
+    // The declaration is derived from trusted host inputs only.
+    let declaration = ImpactDeclaration {
+        changed_files: Vec::new(),
+        external_effect: false,
+        external_effect_key: None,
+        targets: vec![format!("{TOOL_NAME}:{}", request.report)],
+    };
+    let action_id = format!("{TOOL_NAME}:attempt{}", claimed.attempt.attempt_number);
+    let admission = orch.admit_host_action(
+        &ImpactActionDraft {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            action_id: &action_id,
+            operation: TOOL_NAME,
+            declaration: &declaration,
+            approval_id: None,
+            approval_expires_at: None,
+        },
+        proof,
+        clock.as_ref(),
+        redactor,
+    );
+    out.checkpoints = saved_checkpoints.get();
+    out.checkpoint_version = saved_checkpoint_version.get();
+    match admission {
+        Ok(None | Some(ImpactAdmissionOutcome::Admitted { .. })) => {}
+        Ok(Some(ImpactAdmissionOutcome::WaitingApproval { task, .. })) => {
+            out.outcome = "waiting";
+            out.status = Some(task.status.as_str().to_string());
+            out.reason.clone_from(&task.wait_reason);
+            out.wait_reason = task.wait_reason;
+            out.task_version = Some(task.version);
+            return Ok(out);
+        }
+        Err(OrchestratorError::Storage(StorageError::Impact(label)))
+        | Err(OrchestratorError::Authority(label)) => {
+            return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
+        }
+        Err(OrchestratorError::Storage(StorageError::Emergency(label))) => {
+            return block_at_safe_point(
+                orch,
+                request,
+                label,
+                Some(claimed),
+                clock,
+                redactor,
+                &idem_key,
+                out,
+            );
+        }
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            return released_outcome(orch, request, out, &idem_key);
+        }
+        Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
+            return lease_failure_outcome(orch, request, &error, out, &idem_key);
+        }
+        Err(error) => return Err(RunnerError::Orchestrator(error)),
     }
     let policy = PolicyEngine::new();
 

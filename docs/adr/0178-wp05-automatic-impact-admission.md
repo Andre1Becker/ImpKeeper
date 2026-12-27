@@ -11,8 +11,8 @@
 
 - The host hands its trusted `PolicyEngine` to the orchestrator (`set_host_policy`). A task has a budget when that policy configures `impact_budget` for its project. Without one the runner behaves as before; the ADR 0151 defaults are not applied automatically.
 - The declaration comes from the host tool definition and the trusted request only: no changed files, no external effect, one target `read_test_report:<report>`. The action id is `read_test_report:attempt<n>`, so a restart re-admits the same action without counting it twice.
-- Admission runs before the provider turn, not in the dispatch gate: the gate runs after the one-time read approval is consumed, so parking there would strand the resumed task. With a budget and a still pending read approval, the runner parks in the approval wait without a provider turn, so no grant arriving mid-turn can skip admission.
-- Over budget, the task parks `waiting` / `budget` with resume policy `manual` and one pending approval. After the grant and an explicit owner resume, the runner presents the approval whose canonical scope hash matches the current evaluation. A changed budget or declaration does not match and parks again; a denied approval fails the task.
+- Admission runs before the provider turn, not in the dispatch gate: the gate runs after the one-time read approval is consumed, so parking there would strand the resumed task. It does not depend on the read approval's state, so a read grant arriving mid-turn cannot skip it.
+- Over budget, the task parks `waiting` / `budget` with resume policy `manual` and one pending approval. After the grant and an explicit owner resume, the runner presents the approval whose canonical scope hash matches the current evaluation. A changed budget does not match and parks again; a changed declaration fails closed (`impact_action_conflict`); a denied approval fails the task.
 
 ## Consequences
 

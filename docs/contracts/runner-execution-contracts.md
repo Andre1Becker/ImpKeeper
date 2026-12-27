@@ -93,3 +93,9 @@ Decisions are in [ADR 0163](../adr/0163-wp10-provider-token-usage-evidence.md).
   - Both are lost when a later step of the same invocation ends in an error instead of an outcome, fresh and continuation turns alike.
   - The append follows the response, so a process that dies in between loses that turn's record without a report.
 - **Compatibility.** No new outcome value, label, event type, route, migration, schema or dependency; the only new outcome keys are the two above. `run` and `serve` task event streams gain `cost_evidence_recorded` events. Outcome, tick, summary and ready line report the runner `contract_version`.
+
+## Impact-budget admission
+
+With a configured impact budget, a fresh run admits the report tool after the first checkpoint and read-approval binding and before any provider turn; see the [per-task impact budget](orchestrator-contracts.md#per-task-impact-budget). A refusal fails the task with its fixed `impact_*` label and no dispatch.
+
+Carried forward: an over-budget admission in the same second as an emergency-stop activation is refused with `impact_approval_invalidated` ([ADR 0160](../adr/0160-wp05-emergency-stop-watermark-approval-gate.md)), so the task fails instead of parking in a manual wait.

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::quota::TelemetryLabel;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
@@ -16,6 +17,7 @@ use impkeeper_orchestrator::{CheckpointDraft, Orchestrator};
 use impkeeper_providers::fixture_server::{FixtureResponse, FixtureServer};
 use impkeeper_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use impkeeper_security::approvals::ApprovalStore;
+use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_storage::{EmergencyTaskRef, JournalState, NewEffect, ReplayOutcome};
 use serde_json::json;
 
@@ -2341,4 +2343,127 @@ fn checkpoint_finalization_adds_no_usage_record() {
     assert_eq!(done.provider_turns, 0);
     assert_eq!(requests, 0);
     assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+}
+
+fn impact_policy(max_distinct_targets: u32) -> PolicyEngine {
+    let mut policy = PolicyEngine::new();
+    policy.set_project_policy(
+        PROJECT,
+        ProjectPolicy {
+            impact_budget: Some(ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets,
+            }),
+            ..ProjectPolicy::default()
+        },
+    );
+    policy
+}
+
+#[test]
+fn impact_budget_admits_the_read_within_the_bound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&dir.path().join("runner.sqlite"), clock.as_ref());
+    orch.set_host_policy(impact_policy(1));
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run");
+    assert_eq!(outcome.outcome, "completed");
+    let ledger = orch.list_impact_ledger(PROJECT, TASK).expect("ledger");
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].state, "committed");
+}
+
+#[test]
+fn over_budget_read_waits_without_dispatch_until_approval_and_resume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let called = Arc::new(AtomicBool::new(false));
+    let run = |orch: &mut Orchestrator| {
+        run_next_task(
+            orch,
+            &req,
+            file_job(&root, Some(called.clone())),
+            clock.clone(),
+            &redactor,
+        )
+        .expect("run")
+    };
+    let resume = |orch: &mut Orchestrator| {
+        let version = orch
+            .database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+            .version;
+        orch.resume(PROJECT, TASK, version, clock.as_ref(), &redactor)
+            .expect("resume");
+    };
+
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.set_host_policy(impact_policy(0));
+    // Without an approval, neither the first run nor a bare resume dispatches.
+    for round in 0..2 {
+        if round == 1 {
+            resume(&mut orch);
+        }
+        let parked = run(&mut orch);
+        assert_eq!(parked.outcome, "waiting");
+        assert_eq!(parked.wait_reason.as_deref(), Some("budget"));
+        assert!(!parked.tool_dispatched);
+    }
+    assert_eq!(server.request_count(), 0);
+    assert!(!called.load(Ordering::SeqCst));
+
+    let approvals =
+        ApprovalStore::open_durable(&db_path, Box::new(FixedClock::new(1_000)), redactor.clone())
+            .expect("approval store");
+    let events = replay_events(&orch, TASK);
+    let ids: Vec<&str> = events
+        .iter()
+        .filter_map(|(_, payload)| payload.get("approval_id").and_then(|id| id.as_str()))
+        .collect();
+    // Every park of the same action reuses one pending approval.
+    assert!(ids.windows(2).all(|pair| pair[0] == pair[1]));
+    let record = approvals.get(ids[0]).expect("pending approval");
+    approvals
+        .approve(&record.id, &record.scope, "owner", None)
+        .expect("owner approve");
+
+    // Restart: a fresh handle on the same store continues the action once.
+    drop(orch);
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.set_host_policy(impact_policy(0));
+    resume(&mut orch);
+    let done = run(&mut orch);
+    assert_eq!(done.outcome, "completed");
+    assert!(done.tool_dispatched);
+    assert_eq!(server.request_count(), 2);
+    assert_eq!(run(&mut orch).outcome, "no_eligible_task");
+    let ledger = orch.list_impact_ledger(PROJECT, TASK).expect("ledger");
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].state, "committed");
 }

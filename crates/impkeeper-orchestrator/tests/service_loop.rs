@@ -2792,3 +2792,50 @@ fn anything_but_a_live_grant_of_the_exact_scope_leaves_the_task_alone() {
         assert_eq!(requests, 1, "{decision:?}");
     }
 }
+
+#[test]
+fn over_budget_service_tick_parks_the_task_and_the_loop_leaves_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path(), Some(REPORT));
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1_000));
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&dir.path().join("service.sqlite"), clock.as_ref());
+    let mut policy = impkeeper_security::policy::PolicyEngine::new();
+    policy.set_project_policy(
+        PROJECT,
+        impkeeper_security::policy::ProjectPolicy {
+            impact_budget: Some(impkeeper_core::impact::ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets: 0,
+            }),
+            ..Default::default()
+        },
+    );
+    orch.set_host_policy(policy);
+    let server = FixtureServer::start(vec![]);
+    let base_url = server.base_url();
+    let seed = ServeSeed {
+        task_id: "task-budget",
+        goal: "read the report",
+    };
+    let request = service_request(&root, &base_url, true, Some(seed));
+    let called = Arc::new(AtomicBool::new(false));
+    let ticks: Vec<_> = (0..2)
+        .map(|index| {
+            let tick = serve_tick(
+                &mut orch,
+                &request,
+                file_job(&root, Some(called.clone())),
+                clock.clone(),
+                &redactor,
+                index,
+            )
+            .expect("tick");
+            (tick.kind, tick.runner.and_then(|runner| runner.wait_reason))
+        })
+        .collect();
+    assert_eq!(ticks, [("ran", Some("budget".to_string())), ("idle", None)]);
+    assert_eq!(server.request_count(), 0);
+    assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+}

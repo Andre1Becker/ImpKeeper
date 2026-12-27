@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 36` |
+| Contract | `RUNNER_CONTRACT_VERSION = 37` |
 | SQLite schema | 37 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 36, 2026-12-27, [ADR 0177](../adr/0177-wp02-vault-credential-scan.md): `impkeeper vault scan` searches files for stored credentials |
+| Latest change | Version 37, 2026-12-27, [ADR 0178](../adr/0178-wp05-automatic-impact-admission.md): a configured impact budget admits the report tool before dispatch |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -212,7 +212,7 @@ The package contract owns the records, API shapes, labels and validation order; 
 | [Runtime](runtime-contracts.md) | — | `run_report_continuation`, `DispatchControls::continuation_gate` |
 | [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 7` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
 | [Security](security-contracts.md) | — | WP02 broker, vault, `ApprovalStore`, remote boundary |
-| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 41` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
+| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 42` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | `Orchestrator::handle_provider_failure`, `Orchestrator::resume_quota_wait` |
 | [Product API](product-api-contracts.md) | `PRODUCT_API_CONTRACT_VERSION = 17`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1` | `impkeeper serve` API flag group |
 | [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | `impkeeper extension` |

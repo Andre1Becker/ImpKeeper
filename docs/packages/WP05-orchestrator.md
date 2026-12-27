@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Checkpoint fork (Q275); agent arbitration (second Q277 sentence); automatic impact-budget admission in runner and tool loop; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: Checkpoint fork (Q275); agent arbitration (second Q277 sentence); automatic impact-budget admission in runner and tool loop (in review); ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -102,7 +102,7 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 
 ## Current slice — automatic impact-budget admission
 
-- **Status:** In progress (standing owner approval).
+- **Status:** Implemented in the worktree, awaiting independent review (standing owner approval).
 - **Proposal:** When the host policy configures an impact budget, the runner and service tool path admits `read_test_report` before dispatch ([ADR 0178](../adr/0178-wp05-automatic-impact-admission.md)). Non-goals: budget UI or product API, other dispatch paths, fork.
 - **Scope and budget:** `impkeeper-orchestrator`, one read method in `impkeeper-storage`, the runner and orchestrator contracts and this brief. Fixture and loopback only; at most 4 agent-hours, EUR 0.
 

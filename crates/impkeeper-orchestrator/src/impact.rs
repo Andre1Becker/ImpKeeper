@@ -103,6 +103,49 @@ fn policy_denial(policy: &PolicyEngine, project_id: &str, operation: &str) -> Op
 }
 
 impl Orchestrator {
+    /// Admission of the runner's own tool against the host policy. `None` when
+    /// no budget is configured for the project. Over budget, the decided
+    /// (approved or denied) approval of exactly this action's canonical scope
+    /// is presented; `approval_id` of the draft is ignored.
+    pub(crate) fn admit_host_action(
+        &mut self,
+        draft: &ImpactActionDraft<'_>,
+        proof: LeaseProof<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<ImpactAdmissionOutcome>, OrchestratorError> {
+        let policy = self.host_policy.clone();
+        let Some(budget) = policy.impact_budget_for(draft.project_id) else {
+            return Ok(None);
+        };
+        let evaluation = self.db.evaluate_impact_budget(
+            draft.project_id,
+            draft.task_id,
+            draft.action_id,
+            draft.declaration,
+            &budget,
+        )?;
+        let approval_id = if evaluation.within_budget() {
+            None
+        } else {
+            let scope = impact_budget_approval_scope(
+                draft.project_id,
+                draft.task_id,
+                draft.action_id,
+                draft.declaration,
+                &budget,
+                &evaluation.exceeded,
+            );
+            self.db.decided_impact_approval(&scope.request_hash())?
+        };
+        let draft = ImpactActionDraft {
+            approval_id: approval_id.as_deref(),
+            ..draft.clone()
+        };
+        self.admit_impact_action(&draft, &policy, proof, clock, redactor)
+            .map(Some)
+    }
+
     /// Effective budget precedence resolved inside the boundary: the project
     /// policy override from the WP02 `PolicyEngine` when present, otherwise
     /// the named defaults (`ImpactBudget::defaults()`). An invalid configured
