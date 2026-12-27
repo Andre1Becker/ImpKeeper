@@ -192,7 +192,7 @@ pub use runner::{
     run_next_task, validate_request,
 };
 
-pub use file_changes::{FILE_CHANGE_OPERATION, FileEdit};
+pub use file_changes::FileEdit;
 pub use impkeeper_storage::LeaseProof;
 pub use impkeeper_storage::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,

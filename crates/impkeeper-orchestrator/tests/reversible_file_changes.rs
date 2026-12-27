@@ -1,5 +1,5 @@
 //! Reversible worktree file changes (Q275, ADR 0182): schema 41, orchestrator
-//! contract 47. Fixture evidence only: temporary worktrees and databases.
+//! contract 46. Fixture evidence only: temporary worktrees and databases.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -8,13 +8,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
-use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, FileEdit, LeaseProof,
     MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
 };
-use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy};
 use impkeeper_storage::{Database, MIGRATIONS, StorageError};
 
 const PROJECT: &str = "project-a";
@@ -80,22 +78,14 @@ impl Fixture {
     ) -> Result<FileChange, OrchestratorError> {
         let scope = self.scope();
         let redactor = Redactor::new(["hunter2-secret"]).expect("redactor");
-        self.orch.apply_file_change(
-            &self.root,
-            &scope,
-            id,
-            rel,
-            edit,
-            Profile::Developer,
-            &self.clock,
-            &redactor,
-        )
+        self.orch
+            .apply_file_change(&self.root, &scope, id, rel, edit, &self.clock, &redactor)
     }
 
     fn revert(&mut self, id: &str) -> Result<FileChange, OrchestratorError> {
         let scope = self.scope();
         self.orch
-            .revert_file_change(&self.root, &scope, id, Profile::Developer, &self.clock)
+            .revert_file_change(&self.root, &scope, id, &self.clock)
     }
 
     fn put(&self, rel: &str, contents: &[u8]) {
@@ -216,10 +206,7 @@ fn revert_never_overwrites_a_later_edit_or_change() {
     fs::write(other.join("a"), b"two").expect("write");
     let scope = f.scope();
     assert_eq!(
-        label(
-            f.orch
-                .revert_file_change(&other, &scope, "third", Profile::Developer, &f.clock)
-        ),
+        label(f.orch.revert_file_change(&other, &scope, "third", &f.clock)),
         "file_change_root_mismatch"
     );
     assert_eq!(fs::read(other.join("a")).expect("read"), b"two");
@@ -324,10 +311,7 @@ fn refusals_write_nothing() {
         ),
     ] {
         assert_eq!(
-            label(
-                f.orch
-                    .revert_file_change(&f.root, &scope, "mine", Profile::Developer, &f.clock)
-            ),
+            label(f.orch.revert_file_change(&f.root, &scope, "mine", &f.clock)),
             expected
         );
         if expected != "file_change_unknown" {
@@ -339,9 +323,8 @@ fn refusals_write_nothing() {
                         "foreign",
                         "a",
                         FileEdit::Delete,
-                        Profile::Developer,
                         &f.clock,
-                        &Redactor::empty()
+                        &Redactor::empty(),
                     )
                     .is_err()
             );
@@ -360,7 +343,7 @@ fn refusals_write_nothing() {
     assert_eq!(
         label(
             f.orch
-                .revert_file_change(&f.root, &sibling, "mine", Profile::Developer, &f.clock)
+                .revert_file_change(&f.root, &sibling, "mine", &f.clock)
         ),
         "file_change_unknown"
     );
@@ -423,9 +406,8 @@ fn a_change_that_never_wrote_cannot_be_reverted_onto_later_content() {
             "raced",
             "a",
             FileEdit::Replace(b"two"),
-            Profile::Developer,
             &clock,
-            &Redactor::empty()
+            &Redactor::empty(),
         )),
         "file_change_diverged"
     );
@@ -453,7 +435,6 @@ fn overlapping_roots_share_one_path() {
             "outer",
             "src/a",
             FileEdit::Replace(b"two"),
-            Profile::Developer,
             &f.clock,
             &redactor,
         )
@@ -467,9 +448,8 @@ fn overlapping_roots_share_one_path() {
                 "inner",
                 "a",
                 FileEdit::Replace(b"one"),
-                Profile::Developer,
                 &f.clock,
-                &redactor
+                &redactor,
             )
             .is_err()
     );
@@ -614,92 +594,4 @@ fn schema_40_refuses_and_upgrades() {
     assert_eq!(db.schema_version().expect("schema"), 41);
     assert_eq!(db.file_change(PROJECT, TASK, "c").expect("lookup"), None);
     db.get_task(PROJECT, TASK).expect("legacy task");
-}
-
-fn set_policy(f: &mut Fixture, denied: &[&str], budget: Option<ImpactBudget>) {
-    let mut engine = PolicyEngine::new();
-    engine.set_project_policy(
-        PROJECT,
-        ProjectPolicy {
-            denied_operations: denied.iter().map(|op| op.to_string()).collect(),
-            preauthorized_r3_operations: vec![],
-            impact_budget: budget,
-        },
-    );
-    f.orch.set_host_policy(engine);
-}
-
-fn apply_as(f: &mut Fixture, profile: Profile, id: &str) -> &'static str {
-    let scope = f.scope();
-    label(f.orch.apply_file_change(
-        &f.root,
-        &scope,
-        id,
-        id,
-        FileEdit::Create(b"x"),
-        profile,
-        &f.clock,
-        &Redactor::empty(),
-    ))
-}
-
-#[test]
-fn only_a_policy_allow_writes_in_either_direction() {
-    let mut f = Fixture::new();
-    for (profile, expected) in [
-        (Profile::Observer, "file_change_policy_denied"),
-        (Profile::Custom, "file_change_policy_denied"),
-        (Profile::Assistant, "file_change_approval_required"),
-    ] {
-        assert_eq!(apply_as(&mut f, profile, "a"), expected);
-    }
-    set_policy(&mut f, &["file_change"], None);
-    assert_eq!(
-        apply_as(&mut f, Profile::Developer, "a"),
-        "file_change_policy_denied"
-    );
-    assert_eq!(f.get("a"), None);
-    assert_eq!(f.state("a"), None);
-
-    set_policy(&mut f, &[], None);
-    f.apply("a", "a", FileEdit::Create(b"x")).expect("apply");
-    set_policy(&mut f, &["file_change"], None);
-    assert_eq!(label(f.revert("a")), "file_change_policy_denied");
-    assert_eq!(f.get("a"), Some(b"x".to_vec()));
-    assert_eq!(f.state("a"), Some(FileChangeState::Applied));
-}
-
-#[test]
-fn over_budget_apply_parks_the_task_without_intent_or_write() {
-    let mut f = Fixture::new();
-    set_policy(
-        &mut f,
-        &[],
-        Some(ImpactBudget {
-            max_changed_files: 1,
-            max_external_effects: 0,
-            max_distinct_targets: 0,
-        }),
-    );
-    f.apply("a", "a", FileEdit::Create(b"x")).expect("within");
-    // The same path counts once.
-    f.apply("b", "a", FileEdit::Replace(b"y"))
-        .expect("same file");
-    // This would exceed the budget, but a malformed intent must be refused
-    // before it can park the task or leave an intent.
-    let invalid = "c".repeat(65);
-    assert!(f.apply(&invalid, "src/c", FileEdit::Create(b"x")).is_err());
-    let task = f.orch.database().get_task(PROJECT, TASK).expect("task");
-    assert!(task.status.requires_lease());
-    assert_eq!(f.get("src/c"), None);
-    assert_eq!(f.state(&invalid), None);
-
-    assert_eq!(
-        label(f.apply("c", "src/c", FileEdit::Create(b"x"))),
-        "file_change_impact_wait"
-    );
-    assert_eq!(f.get("src/c"), None);
-    assert_eq!(f.state("c"), None);
-    let task = f.orch.database().get_task(PROJECT, TASK).expect("task");
-    assert_eq!(task.status.as_str(), "waiting");
 }

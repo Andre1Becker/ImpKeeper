@@ -211,61 +211,6 @@ fn load_change(
         .optional()?)
 }
 
-fn validate_intent_values(
-    change: &NewFileChange<'_>,
-    redactor: &dyn PayloadRedactor,
-) -> Result<(), StorageError> {
-    validate_token("change_id", change.change_id)?;
-    // Lossy decoding keeps every UTF-8 secret in binary content intact.
-    let preimage = change.preimage.map(String::from_utf8_lossy);
-    for text in [change.change_id, change.root, change.rel_path]
-        .into_iter()
-        .chain(preimage.as_deref())
-    {
-        let value = Value::String(text.to_string());
-        if redactor.redact(&value)? != value {
-            return Err(StorageError::FileChange("file_change_secret"));
-        }
-    }
-    if change
-        .preimage
-        .is_some_and(|bytes| bytes.len() > MAX_FILE_CHANGE_BYTES)
-    {
-        return Err(StorageError::FileChange("file_change_too_large"));
-    }
-    Ok(())
-}
-
-fn validate_intent_state(
-    conn: &Connection,
-    scope: &FileChangeScope<'_>,
-    change: &NewFileChange<'_>,
-    now: i64,
-) -> Result<(), StorageError> {
-    require_scope(conn, scope, now)?;
-    if !load_task(conn, scope.project_id, scope.task_id)?
-        .status
-        .requires_lease()
-    {
-        return Err(StorageError::FileChange("file_change_task_inactive"));
-    }
-    if load_change(conn, scope.project_id, change.change_id)?.is_some() {
-        return Err(StorageError::FileChange("file_change_exists"));
-    }
-    let unresolved: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_file_changes
-         WHERE project_id = ?1
-           AND rtrim(root, '/') || '/' || rel_path = rtrim(?2, '/') || '/' || ?3
-           AND state IN ('intent', 'reverting'))",
-        params![scope.project_id, change.root, change.rel_path],
-        |row| row.get(0),
-    )?;
-    if unresolved {
-        return Err(StorageError::FileChange("file_change_unresolved"));
-    }
-    Ok(())
-}
-
 impl Database {
     /// The recorded change of this task, if any. Foreign projects and tasks see
     /// nothing.
@@ -281,19 +226,6 @@ impl Database {
             .filter(|change| change.task_id == task_id))
     }
 
-    /// Checks whether an intent can currently be recorded without changing storage.
-    /// The intent transaction rechecks state because this is not a reservation.
-    pub fn check_file_change_intent(
-        &self,
-        scope: &FileChangeScope<'_>,
-        change: &NewFileChange<'_>,
-        clock: &dyn Clock,
-        redactor: &dyn PayloadRedactor,
-    ) -> Result<(), StorageError> {
-        validate_intent_values(change, redactor)?;
-        validate_intent_state(&self.conn, scope, change, clock.now_unix_seconds())
-    }
-
     /// Commits the intent and inverse before the host touches the file. Only an
     /// active, leased task may start a change. Refuses a reused ID, a path with
     /// an unresolved change and any value the redactor would alter.
@@ -304,12 +236,49 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<(), StorageError> {
-        validate_intent_values(change, redactor)?;
+        validate_token("change_id", change.change_id)?;
+        // Lossy decoding keeps every UTF-8 secret in binary content intact.
+        let preimage = change.preimage.map(String::from_utf8_lossy);
+        for text in [change.change_id, change.root, change.rel_path]
+            .into_iter()
+            .chain(preimage.as_deref())
+        {
+            let value = Value::String(text.to_string());
+            if redactor.redact(&value)? != value {
+                return Err(StorageError::FileChange("file_change_secret"));
+            }
+        }
+        if change
+            .preimage
+            .is_some_and(|bytes| bytes.len() > MAX_FILE_CHANGE_BYTES)
+        {
+            return Err(StorageError::FileChange("file_change_too_large"));
+        }
         let now = clock.now_unix_seconds();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_intent_state(&tx, scope, change, now)?;
+        require_scope(&tx, scope, now)?;
+        if !load_task(&tx, scope.project_id, scope.task_id)?
+            .status
+            .requires_lease()
+        {
+            return Err(StorageError::FileChange("file_change_task_inactive"));
+        }
+        if load_change(&tx, scope.project_id, change.change_id)?.is_some() {
+            return Err(StorageError::FileChange("file_change_exists"));
+        }
+        let unresolved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_file_changes
+             WHERE project_id = ?1
+               AND rtrim(root, '/') || '/' || rel_path = rtrim(?2, '/') || '/' || ?3
+               AND state IN ('intent', 'reverting'))",
+            params![scope.project_id, change.root, change.rel_path],
+            |row| row.get(0),
+        )?;
+        if unresolved {
+            return Err(StorageError::FileChange("file_change_unresolved"));
+        }
         tx.execute(
             "INSERT INTO task_file_changes
                 (project_id, task_id, change_id, root, rel_path, kind, preimage,

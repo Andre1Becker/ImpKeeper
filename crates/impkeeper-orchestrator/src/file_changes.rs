@@ -1,6 +1,5 @@
 //! Reversible worktree file changes (Q275, ADR 0182): a library-host operation.
-//! Every write in either direction needs a WP02 policy `Allow`; apply is also admitted against
-//! the per-task impact budget (ADR 0183). No runner, service or UI calls it.
+//! No runner, service or UI calls it.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -8,20 +7,15 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use impkeeper_core::clock::Clock;
-use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_security::paths::{ConfinedFile, confine_file};
-use impkeeper_security::policy::{Decision, PolicyRequest, Profile, RiskTier};
 use impkeeper_storage::{
-    FileChange, FileChangeKind, FileChangeScope, FileChangeState, ImpactAdmissionOutcome,
-    MAX_FILE_CHANGE_BYTES, NewFileChange, StorageError,
+    FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,
+    NewFileChange, StorageError,
 };
 use sha2::{Digest, Sha256};
 
-use crate::{ImpactActionDraft, Orchestrator, OrchestratorError};
-
-/// Operation label evaluated against the WP02 project policy.
-pub const FILE_CHANGE_OPERATION: &str = "file_change";
+use crate::{Orchestrator, OrchestratorError};
 
 /// One change to one file.
 #[derive(Clone, Copy)]
@@ -127,39 +121,10 @@ fn sync_parent(path: &Path) -> Result<(), StorageError> {
 }
 
 impl Orchestrator {
-    /// Only `Allow` from the host policy permits a write. `Ask` is refused:
-    /// no approval flow exists for this operation.
-    fn require_file_change_policy(
-        &self,
-        project_id: &str,
-        profile: Profile,
-    ) -> Result<(), StorageError> {
-        match self.host_policy.evaluate(&PolicyRequest {
-            profile,
-            risk: RiskTier::R2Modify,
-            operation: FILE_CHANGE_OPERATION.to_string(),
-            caller_project: project_id.to_string(),
-            target_project: project_id.to_string(),
-            isolation_required: false,
-            isolation_satisfied: true,
-            budget_exhausted: false,
-            untrusted_context: None,
-        }) {
-            Decision::Allow { .. } => Ok(()),
-            Decision::Ask { .. } => Err(refused("file_change_approval_required")),
-            Decision::Deny { .. } => Err(refused("file_change_policy_denied")),
-        }
-    }
-
     /// Records the inverse of `edit`, then applies it below `root`. Repeating an
     /// applied request returns its record without writing; an unresolved one is
     /// never retried. A change known not to have written is closed as
     /// `Reverted` and still returns its error.
-    ///
-    /// A new change needs a policy `Allow` for `profile`. With a configured
-    /// impact budget the path is admitted before the intent; over budget the
-    /// task parks in the `budget` wait and `file_change_impact_wait` is
-    /// returned. An admitted path counts even if the write then fails.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_file_change(
         &mut self,
@@ -168,7 +133,6 @@ impl Orchestrator {
         change_id: &str,
         rel: &str,
         edit: FileEdit<'_>,
-        profile: Profile,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<FileChange, OrchestratorError> {
@@ -210,47 +174,23 @@ impl Orchestrator {
         if current.is_some() == (kind == FileChangeKind::Create) {
             return Err(refused("file_change_precondition").into());
         }
-        self.require_file_change_policy(scope.project_id, profile)?;
         let pre_digest = current.as_ref().map(|current| digest(&current.bytes));
         let mode = current.as_ref().map(|current| current.mode);
-        let intent = NewFileChange {
-            change_id,
-            root,
-            rel_path,
-            kind,
-            preimage: current.as_ref().map(|current| current.bytes.as_slice()),
-            pre_digest: pre_digest.as_deref(),
-            pre_mode: mode,
-            post_digest: post_digest.as_deref(),
-        };
-        self.db
-            .check_file_change_intent(scope, &intent, clock, redactor)?;
-        let Some(proof) = scope.proof else {
-            return Err(refused("file_change_task_inactive").into());
-        };
-        let declaration = ImpactDeclaration {
-            changed_files: vec![rel_path.to_string()],
-            ..ImpactDeclaration::default()
-        };
-        let admission = self.admit_host_action(
-            &ImpactActionDraft {
-                project_id: scope.project_id,
-                task_id: scope.task_id,
-                action_id: &format!("{FILE_CHANGE_OPERATION}:{change_id}"),
-                operation: FILE_CHANGE_OPERATION,
-                declaration: &declaration,
-                approval_id: None,
-                approval_expires_at: None,
+        self.db.record_file_change_intent(
+            scope,
+            &NewFileChange {
+                change_id,
+                root,
+                rel_path,
+                kind,
+                preimage: current.as_ref().map(|current| current.bytes.as_slice()),
+                pre_digest: pre_digest.as_deref(),
+                pre_mode: mode,
+                post_digest: post_digest.as_deref(),
             },
-            proof,
             clock,
             redactor,
         )?;
-        if let Some(ImpactAdmissionOutcome::WaitingApproval { .. }) = admission {
-            return Err(refused("file_change_impact_wait").into());
-        }
-        self.db
-            .record_file_change_intent(scope, &intent, clock, redactor)?;
         let mut unwritten = None;
         let change = self
             .db
@@ -293,7 +233,6 @@ impl Orchestrator {
         root: &Path,
         scope: &FileChangeScope<'_>,
         change_id: &str,
-        profile: Profile,
         clock: &dyn Clock,
     ) -> Result<FileChange, OrchestratorError> {
         // The file's state: `Reverting` still needs the write, `Reverted` does not.
@@ -319,17 +258,10 @@ impl Orchestrator {
                 Err(refused("file_change_diverged"))
             }
         };
-        // Decided up front, applied inside the transaction: a refused revert
-        // must not move the state, while settling without a write needs none.
-        let permit = self.require_file_change_policy(scope.project_id, profile);
         let change =
             self.db
                 .update_file_change(scope, change_id, clock, |change, superseded| {
-                    let state = inspect(change, superseded)?.0;
-                    if state == FileChangeState::Reverting {
-                        permit?;
-                    }
-                    Ok(state)
+                    Ok(inspect(change, superseded)?.0)
                 })?;
         if change.state == FileChangeState::Reverted {
             return Ok(change);

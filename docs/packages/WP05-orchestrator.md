@@ -45,7 +45,6 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
-- [Accepted slice — policy and impact-budget gate for file changes](#accepted-slice--policy-and-impact-budget-gate-for-file-changes) (ADR 0183, orchestrator contract 47; fixture-backed)
 - [Accepted slice — reversible worktree file changes](#accepted-slice--reversible-worktree-file-changes) (ADR 0182, orchestrator contract 46, schema 41; fixture-backed, CI 52136460340)
 - [Accepted slice — autonomous read and resume on a granted approval](evidence/WP05-orchestrator-slices.md#accepted-slice--autonomous-read-and-resume-on-a-granted-approval) (ADR 0171, runner contract 34, interface contract 45, accepted 2026-12-26 under the standing owner approval, implementation [CI 51982861269](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51982861269) on `f0f1759` passed all four jobs)
 - [Investigation slice — failover target quota wait](#investigation-slice--failover-target-quota-wait) (WP15 live-path finding 2; not reproduced on `b573803` in the tested scope)
@@ -100,16 +99,6 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Allowed files:** storage, orchestrator, `impkeeper-security` path confinement, schema and contract constants, migration 0041, their tests and version literals, this brief, its evidence, the orchestrator contract, ADR 0182 and the affected roadmap rows.
 - **Budget:** at most 2 agent-hours, €0; temporary worktrees and databases only.
 - **Acceptance tests:** apply and revert round-trip for create, replace and delete; revert refused after a later edit; repeated revert writes nothing; foreign project or task and path escapes refused with zero bytes written; emergency stop refused; crash windows; upgrade from schema 40.
-
-## Accepted slice — policy and impact-budget gate for file changes
-
-- **Status:** implemented under the standing owner approval, fixture-backed; review findings addressed, CI pending. [ADR 0183](../adr/0183-wp05-file-change-authority.md), orchestrator contract 47, schema 41 unchanged.
-- **Objective:** meet the two ADR 0182 preconditions for a caller: WP02 policy decision and Q279 impact budget.
-- **Non-goals:** runner, service, CLI or UI wiring; an approval flow for `Ask`.
-- **Allowed files:** orchestrator file changes, a read-only storage precheck, contract constant and literals, their tests, this brief, orchestrator contract, ADR 0183, roadmap.
-- **Budget:** at most 1 agent-hour, €0.
-- **Acceptance tests:** only `Allow` writes in both directions; over budget parks the task with no intent and no write; existing file-change tests stay green.
-- **Evidence:** 10 reversible file-change tests passed, including denial in both directions and refusal of an invalid intent before a budget wait. Workspace Clippy passed with warnings denied. The independent review found validation after admission, the path grammar limit and two documentation gaps; intent validation now runs before admission, and the ADR, contract and changelog record the remaining limits.
 
 ## Investigation slice — failover target quota wait
 

@@ -27,7 +27,7 @@ pub const DB_SCHEMA_VERSION: u32 = 41;
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
 /// context-engine, checkpoint drift/stagnation, named-resource lease and
 /// per-task impact-budget and result-arbitration contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 47;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 46;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 7;
 /// Version of the WP08 project knowledge and memory contract.
