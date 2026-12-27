@@ -121,6 +121,14 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Remote CI:** [run 52105920733](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52105920733) on `5564471` passed checks, commit policy, UI and desktop.
 - **Open:** no runner integration, product API or UI; a conflict opened mid-run does not stop runner dispatches that bypass impact admission; subjects, IDs, evidence classes, digest-to-receipt match and real worker independence are trusted-host facts; WP05 closure and Gate C.
 
+## Accepted slice — recorded execution replay view (fixture-backed)
+
+- **Status:** Accepted under the standing owner approval; fixture-backed only. Read-only addition, no independent review.
+- **Proposal:** a read-only view of one task's recorded run (Q275) as `impkeeper replay-view` ([contract](../../contracts/orchestrator-contracts.md#recorded-execution-replay-view)). Non-goals: product API, UI, undo, re-execution. No schema or contract-version change.
+- **Scope and budget:** `impkeeper-storage`, `impkeeper-cli`, contract and this brief; at most 2 agent-hours, EUR 0.
+- **Acceptance:** `replay_view` storage tests (read-only connection, a dispatched effect stays unresolved, identical repeated reads, foreign project refused, event paging and retention floor) and the CLI test (no database is created for a missing path) passed 2 and 1; clippy with `-D warnings` and format clean.
+- **Open:** Q275 reversible operations; WP05 closure and Gate C.
+
 ## Accepted slice — checkpoint fork (fixture-backed)
 
 - **Status:** Accepted under the standing owner approval; fixture-backed only, no live provider call. The independent review's blocking finding (a conflict promotion could be repeated inside a fork family) is fixed in the implementation commit with a regression test; the fix was not re-reviewed.

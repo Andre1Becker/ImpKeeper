@@ -34,6 +34,7 @@ pub mod migrations;
 pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
+pub mod replay_view;
 pub mod resources;
 pub mod route_policy;
 pub mod task_telemetry;
@@ -207,6 +208,9 @@ pub use quota::{
     QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
+pub use replay_view::{
+    MAX_REPLAY_VIEW_ENTRIES, MAX_REPLAY_VIEW_EVENTS, REPLAY_VIEW_VERSION, ReplayView,
+};
 pub use resources::{
     RESOURCE_ARBITRATION_SCHEMA_REASON, ResourceAcquireOutcome, ResourceAcquireRequest,
     ResourceLease, ResourceReleaseRequest, ResourceRenewRequest,

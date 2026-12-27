@@ -806,6 +806,36 @@ fn live_smoke_command_refuses_and_plans_without_live_call() {
 }
 
 #[test]
+fn replay_view_prints_the_recorded_run_and_never_creates_a_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("view.sqlite");
+    let db_arg = db_path.to_str().expect("path");
+    let args = [
+        "replay-view",
+        "--db",
+        db_arg,
+        "--project",
+        "project-a",
+        "--task",
+        "task",
+    ];
+    assert!(!run(&args).status.success());
+    assert!(!db_path.exists());
+
+    let clock = FixedClock::new(NOW);
+    let mut db =
+        Database::open_migrated(&db_path, &clock, &mut DeterministicRandom::new(3)).expect("open");
+    db.create_task_with_goal("project-a", "task", "goal", &clock, &Redactor::empty())
+        .expect("task");
+    drop(db);
+
+    let value = json_stdout(&run(&args));
+    assert_eq!(value["view_version"], 1);
+    assert_eq!(value["checkpoints"][0]["state"]["goal"], "goal");
+    assert_eq!(value["effects"], serde_json::json!([]));
+}
+
+#[test]
 fn fork_task_prints_the_origin_link() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("fork.sqlite");

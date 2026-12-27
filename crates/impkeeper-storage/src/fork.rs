@@ -43,7 +43,10 @@ fn schema_present(conn: &Connection) -> Result<bool, StorageError> {
         .is_some())
 }
 
-fn load_fork(conn: &Connection, task_id: &str) -> Result<Option<TaskFork>, StorageError> {
+pub(crate) fn load_fork(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<TaskFork>, StorageError> {
     Ok(conn
         .query_row(
             "SELECT task_id, project_id, origin_task_id, root_task_id,

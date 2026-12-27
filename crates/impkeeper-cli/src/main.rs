@@ -67,6 +67,18 @@ enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Show one task's recorded run from a read-only database; executes nothing.
+    ReplayView {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        task: String,
+        /// Show events after this sequence number.
+        #[arg(long, default_value_t = 0)]
+        after_seq: i64,
+    },
     /// Fail unless live provider calls are disabled in this environment.
     AssertLiveCallsDisabled,
     /// Verify the append-only audit hash chain.
@@ -225,6 +237,15 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     "schema_version": version
                 }))?
             );
+        }
+        Command::ReplayView {
+            db,
+            project,
+            task,
+            after_seq,
+        } => {
+            let view = Database::open_read_only(&db)?.replay_view(&project, &task, after_seq)?;
+            println!("{}", serde_json::to_string(&view)?);
         }
         Command::Replay {
             db,

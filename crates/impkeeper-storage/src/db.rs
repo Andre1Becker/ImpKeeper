@@ -1411,7 +1411,10 @@ pub(crate) fn save_checkpoint_tx(
     Ok((checkpoint, event, checkpoint_version))
 }
 
-fn load_journal(conn: &Connection, idem_key: &str) -> Result<Option<JournalEntry>, StorageError> {
+pub(crate) fn load_journal(
+    conn: &Connection,
+    idem_key: &str,
+) -> Result<Option<JournalEntry>, StorageError> {
     let row: Option<JournalRow> = conn
         .query_row(
             "SELECT idem_key, task_id, project_id, effect_id, state,
@@ -1581,7 +1584,7 @@ fn select_events_after(
     Ok(events)
 }
 
-fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventEnvelope> {
+pub(crate) fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventEnvelope> {
     let type_text: String = row.get(3)?;
     let event_type = match EventType::from_str(&type_text) {
         Ok(kind) => kind,

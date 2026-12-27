@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Q275 replay view and reversible operations; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: Q275 reversible operations; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -103,6 +103,7 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 ## Result
 
 - [Agent arbitration result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--agent-arbitration-fixture-backed)
+- [Recorded execution replay view result (fixture-backed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--recorded-execution-replay-view-fixture-backed)
 - [Checkpoint fork result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--checkpoint-fork-fixture-backed)
 - [Automatic impact-budget admission result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#accepted-slice--automatic-impact-budget-admission-fixture-backed)
 - [Per-task impact budget result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#per-task-impact-budget-result-fixture-backed-independently-reviewed-owner-accepted)
