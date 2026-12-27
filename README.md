@@ -127,7 +127,7 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Accepted with stated limits (2026-12-27) |
 | Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP10, WP12, WP13, WP17 in progress; WP11 planned (brief drafted); WP16 proposed |
 | Optimization | WP14 self-optimization (Suggest default) | Planned — brief drafted |
-| Release | WP15 integration, packaging, upgrade/restore, independent reviews | Planned — brief drafted |
+| Release | WP15 integration, packaging, upgrade/restore, independent reviews | In progress |
 
 **MVP gate:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
 

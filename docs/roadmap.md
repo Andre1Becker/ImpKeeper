@@ -2,7 +2,7 @@
 
 Current-only program view: package state and open work. Slice history, test counts and CI run IDs live in the [package briefs](packages/README.md) and their evidence files; removed text is in the [roadmap history archive](archive/roadmap-history.md). Scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md), open MVP items in the [MVP task list](mvp-task-list.md).
 
-Last reviewed: 2026-12-26. Accepted slices are fixture-backed unless a package records live evidence. The standing owner approval closes no package, gate or live-evidence gate.
+Last reviewed: 2026-12-27. Accepted slices are fixture-backed unless a package records live evidence. The standing owner approval closes no package, gate or live-evidence gate.
 
 ## Package status
 
@@ -23,7 +23,7 @@ Last reviewed: 2026-12-26. Accepted slices are fixture-backed unless a package r
 | [WP12 Interface](packages/WP12-interface.md) | In progress | Live Workbench binding remainder: diffs in the live view; live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D |
 | [WP13 Live UI and dashboards](packages/WP13-live-ui-dashboards.md) | In progress | Live streaming/replay UI, management views and dashboards beyond the accepted slices; closure and Gate D |
 | [WP14 Self-optimization](packages/WP14-self-optimization.md) | Planned — brief drafted | Proposals, regression detection, rollback; Suggest default |
-| [WP15 Integration and release](packages/WP15-integration-release.md) | In progress | Live MVP demonstration; end-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280) |
+| [WP15 Integration and release](packages/WP15-integration-release.md) | In progress | End-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280) |
 | [WP16 Mobile companion](packages/WP16-mobile-companion.md) | Proposed — not implemented | Needs the versioned product API/event-stream contract; its planned re-authentication steps are withdrawn (Round 32) |
 | [WP17 Activity office and achievements](packages/WP17-activity-office-achievements.md) | In progress — four fixture slices accepted | Live integration and Android parity; later slices proposed |
 
@@ -70,7 +70,7 @@ A partial dependency permits integration only against a reviewed contract, never
 
 | Decision | Content | Owning packages |
 |---|---|---|
-| [Round 22](round-22-decisions.md) | Data classes and disclosure profiles (Q278), checkpoint fork (Q275), agent arbitration (Q277), `experience` records (Q281), registry, estimation and calibration (Q271/Q282), disaster recovery (Q280) | WP02/03, WP05, WP08, WP10/11/14, WP15 |
+| [Round 22](round-22-decisions.md) | Data classes and disclosure profiles (Q278), reversible operations (Q275), `experience` records (Q281), registry, estimation and calibration (Q271/Q282), disaster recovery (Q280) | WP02/03, WP05, WP08, WP10/11/14, WP15 |
 | [Round 23](round-23-decisions.md) | Remaining installation doctor checks | WP01 and owning packages |
 | [Round 24](round-24-decisions.md) | Advisory per-task model and effort recommendation | WP11 ranking; WP12/13 display |
 | [Round 25](round-25-decisions.md) | First-run wizard, `impkeeper setup`, project and profile wizards | WP01 and owning packages |

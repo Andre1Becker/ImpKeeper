@@ -21,20 +21,29 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 | Telemetry measurement requirements | [telemetry.md](work-plan/telemetry.md) |
 | Development and release acceptance checks | [development-release.md](work-plan/development-release.md) |
 
-Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
-Round 23 (2026-12-21) decides the read-only installation doctor `impkeeper doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results; the WP01 core slice is accepted fixture-backed ([WP01 brief](packages/WP01-foundation.md)), the remaining checks stay planned.
-Round 24 (2026-12-21) decides the advisory per-task model recommendation (Q291–Q295, all recommendations accepted); its planned check is appended to the adaptive routing acceptance section and is not a result.
-Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `impkeeper setup --manifest` path, the agent profile concept, the `project new`/`profile new` wizards and the autonomy/override defaults (template catalogue deferred) (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
-Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section. The fixture-backed library gate and inspector display are implemented ([ADR 0181](adr/0181-wp07-compression-compatibility.md)); runner wiring, telemetry display and live evidence stay open.
-Round 27 (2026-12-22) is parked: the owner amendment narrows it to source-code integrity between concurrent sessions and no implementation, slice scope or budget is authorized; its proposed acceptance checks remain in the round record and are not results.
-Round 28 (2026-12-22) decides interface levels (Chat, Focus, Workbench, Control Center, Custom), contextual surfacing with the "plop" appearance motion and records the owner amendment that the interface adapts to user habits (remaining recommendations accepted); its planned checks are appended to the interface acceptance section and are not results.
-Round 29 (2026-12-22) decides subscription plan quota usage display (Q332–Q337, all recommendations accepted); the fixture-backed data/API and WP12 display slices are accepted; the remaining live probe stays planned and is not a result.
+## Round decisions after the original plan
+
+Planned checks are not results. Package state and open work are in the [roadmap](roadmap.md).
+
+| Round | Subject | State and checks |
+|---|---|---|
+| [22](round-22-decisions.md) | Architecture extensions ([gap analysis](architecture-extensions-gap-analysis.md)) | Partly implemented; open items are listed per package in the roadmap. Checks are in the topic files. |
+| [23](round-23-decisions.md) | Read-only installation doctor `impkeeper doctor` | Core checks accepted, fixture-backed ([WP01 brief](packages/WP01-foundation.md)); remaining checks planned, in the topic files. |
+| [24](round-24-decisions.md) | Advisory per-task model recommendation | Not implemented; check in [adaptive routing](work-plan/adaptive-routing.md). |
+| [25](round-25-decisions.md) | First-run wizard, `impkeeper setup`, project and profile wizards, autonomy defaults (template catalogue deferred) | Not implemented; checks are in the topic files. |
+| [26](round-26-decisions.md) | Compression-compatibility detection and per-action opt-out | Fixture-backed library gate and inspector display implemented ([ADR 0181](adr/0181-wp07-compression-compatibility.md)); runner wiring, telemetry display and live evidence open; checks in [context and knowledge](work-plan/context-knowledge.md). |
+| [27](round-27-decisions.md) | Source-code integrity between concurrent sessions | Parked: no implementation, scope or budget authorized; proposed checks remain in the round record. |
+| [28](round-28-decisions.md) | Interface levels, contextual surfacing, habit adaptation | Not implemented; checks in [interface](work-plan/interface.md). |
+| [29](round-29-decisions.md) | Subscription plan quota usage display | Fixture-backed data/API and display slices accepted; live probe planned. |
+| [30](round-30-decisions.md) | Mistral API-key route as MVP provider B | Decided; check in the round record. |
+| [31](round-31-decisions.md) | Pairing phones and worker nodes (identity only) | Fixture-backed slices accepted; two-machine check and phone revocation not exercised; checks in [security](work-plan/security.md#pairing-acceptance-checks-round-31-planned--not-results). |
+| [32](round-32-decisions.md) | No re-authentication, durable device pairing | Implemented ([ADR 0172](adr/0172-remove-reauth-durable-device-sessions.md)); checks in the round record. |
 
 ## MVP acceptance scenario — recover a coding task remotely
 
-The current ordered task list toward this gate is the [MVP task list](mvp-task-list.md).
+The demonstration was [accepted on 2026-12-27 with stated limits](packages/evidence/WP15-integration-release-slices.md#mvp-demonstration-acceptance-2026-12-27); the [MVP task list](mvp-task-list.md) has no open MVP item. This closes no package or gate. The scenario stays as the reference for reruns.
 
-Proposed demonstration: ask the runtime to identify a failing test in a fixture project and cite the relevant line. Allow one read-only tool to inspect a saved test report. This exercises the full recovery path without granting shell access or modifying a real project.
+Demonstration: ask the runtime to identify a failing test in a fixture project and cite the relevant line. Allow one read-only tool to inspect a saved test report. This exercises the full recovery path without granting shell access or modifying a real project.
 
 1. Submit the task in project A. Show its ID and progress in the live UI. Deny a request for project B's report and keep its canary out of model input, events and exports.
 2. Use an officially supported route to provider A. Record the approved tool result and checkpoint. Close the UI and restart the service after the checkpoint.
@@ -46,22 +55,22 @@ Proposed demonstration: ask the runtime to identify a failing test in a fixture 
 
 ## Delivery sequence
 
-The original gates describe **full package completion**. The proposed MVP uses only the required parts of those packages, in dependency order. Track remaining work separately. A partial dependency permits only a reviewed integration against its agreed contract, not full package sign-off.
+The original gates describe **full package completion**. The MVP used only the required parts of those packages, in dependency order. Track remaining work separately. A partial dependency permits only a reviewed integration against its agreed contract, not full package sign-off.
 
 | Gate | MVP work | Full gate exit |
 |---|---|---|
 | A | WP00 discovery, then WP01 contracts, migrations, event replay and CI. Start WP12 mockups after discovery and WP10 trace design with WP01. | Approve discovery findings and reproduce build, migration and replay in CI. |
 | B | WP02 authenticated remote access, TLS, project policy, broker and approvals → WP03 two adapters → WP04 one read-only tool. | Complete vault, sandbox and restore tests, six adapter contracts, authorized smoke tests and coding and smart home dry runs. |
 | C | WP05 persistent task and restart → WP06 controlled failover. Agree on the handover contract before parallel WP07 work. | Verify subagents, scheduler, task controls, quota exhaustion, recovery, compression benchmark and session rotation. |
-| D | Validate WP08 project isolation before the WP09 local management slice. Integrate WP10 trace and WP13 live task view with the selected WP12 shell. Run the MVP demonstration before expanding provider and feature coverage. | WP08 isolated retrieval → WP09 extensions. Finish WP10 instrumentation across WP03–09. Benchmark WP11 routing after WP03, WP06, WP07 and WP10. |
+| D | Validate WP08 project isolation before the WP09 local management slice. Integrate WP10 trace and WP13 live task view with the selected WP12 shell. The MVP demonstration precedes expanding provider and feature coverage (accepted 2026-12-27). | WP08 isolated retrieval → WP09 extensions. Finish WP10 instrumentation across WP03–09. Benchmark WP11 routing after WP03, WP06, WP07 and WP10. |
 | E | No self-optimization or release packaging required for the demonstration. | WP14 after WP08–11: prove regression detection and rollback. WP15 after all other packages: independent security and architecture reviews, end-to-end scenarios, install, upgrade, restore and release documentation. |
 
 **UI track:** the owner [selected Workbench](packages/evidence/WP12-interface-slices.md#owner-decision-2026-12-17) as the default. Keep Focus and Control Center as optional presets. Slice status is in the [roadmap](roadmap.md) and [WP12 brief](packages/WP12-interface.md).
 
 ## Decisions to resolve
 
-- Project name: the rename from SynapBench to ImpKeeper was decided and carried out on 2026-12-25 ([ADR 0152](adr/0152-project-rename-impkeeper.md)); the Dungeon Keeper 2 names are EA IP, so only generic and subsystem names are used.
-- MVP provider B is the Mistral API-key route ([Round 30](round-30-decisions.md) Q338, 2026-12-24, Round 20 ceilings); its planned check is in the round record.
-- Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed, currency-neutral API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key. The authorized live smoke runs are executed and recorded in the [WP03 brief](packages/WP03-provider-adapters.md); the MVP demonstration was [accepted with stated limits](packages/evidence/WP15-integration-release-slices.md#mvp-demonstration-acceptance-2026-12-27) on 2026-12-27. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
+- Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
+
+Settled: project name ImpKeeper ([ADR 0152](adr/0152-project-rename-impkeeper.md); Dungeon Keeper 2 names are EA IP, so only generic and subsystem names are used), MVP provider B ([Round 30](round-30-decisions.md)) and live-test accounts and ceilings ([Round 20](round-20-decisions.md)).
 
 For each package, record scope, dependencies, permitted tools and files, budget, acceptance checks, actual results, unresolved risks and reviewer. Compare quality, duration, tokens and cost per successful task against the baseline. Do not claim savings from fewer calls alone.
