@@ -564,9 +564,9 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Result (local, fixture-backed):** `python3 scripts/check-ui-package.py` passed all nine checks with 26 bundle files; archive about 1.86 MB. Independent review found the unlisted Vite/Rolldown helpers, packaging with missing licence texts, a possible hang of the check and packaging of files the service refuses; all are fixed. The refusal cases are manual runs, not CI. Manual negative runs exited 1 for a symlink in the bundle, a removed `index.html` and a changed dependency version. The first lockfile check found `scheduler` 0.28.0 shipped without a notice; the row is added.
 - **Not covered:** signing, SBOM, binaries, systemd unit, distribution packages (WP15); cross-host byte equality; no browser run from the unpacked archive (the served bytes equal the build).
 
-## Current slice — pair a phone from the web UI, device list and revocation
+## Accepted slice — pair a phone from the web UI, device list and revocation
 
-- **Status:** proposed under the standing owner approval (2026-12-27). Basis: [Round 31](../../round-31-decisions.md) Q341, Q342, Q344, Q345 (without its re-authentication clause, [Round 32](../../round-32-decisions.md) Q347), [ADR 0173](../../adr/0173-pairing-and-worker-node-identity.md), [ADR 0175](../../adr/0175-wp02-worker-node-credential.md), [ADR 0176](../../adr/0176-wp13-web-device-management.md).
+- **Status:** accepted under the standing owner approval (2026-12-27), commit `5f26933`, [CI run 52047268087](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52047268087) green (all four jobs). Basis: [Round 31](../../round-31-decisions.md) Q341, Q342, Q344, Q345 (without its re-authentication clause, [Round 32](../../round-32-decisions.md) Q347), [ADR 0173](../../adr/0173-pairing-and-worker-node-identity.md), [ADR 0175](../../adr/0175-wp02-worker-node-credential.md), [ADR 0176](../../adr/0176-wp13-web-device-management.md).
 - **Prerequisite:** met by the accepted [QR pairing](WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) and [worker pairing](WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only) slices.
 - **Objective:** a paired owner pairs a phone from the live view, sees every paired device and worker node, revokes any of them and confirms a waiting worker.
 - **Non-goals:** issuing worker pairing codes from the browser, the code fallback for phones, renaming devices, passkeys, the Android app (WP16), any change to session lifetime.
@@ -606,3 +606,12 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 ### Budget
 
 Cap of 4 agent-hours, €0 external spend, one independent review.
+
+### Local result — 2026-12-27
+
+- **Built:** the shared contract above, the "Devices" card and `scripts/devices-browser-check.mjs`.
+- **Dependencies:** `qrcode` (already used by the CLI) added to `impkeeper-security`; new dev-dependency `rqrr` 0.11 (with `image`, `moxcms`, `pxfm`, `bytemuck`, `byteorder-lite` in `Cargo.lock`) decodes the returned QR modules in route tests. It is not part of the built binaries.
+- **Independent review:** approved; all findings fixed: a refused device revoke shows the service's label and reloads the list after `404`/`409`; a route test refuses an allowlisted `http` origin; link issue requires every configured project; audit claims narrowed; `project_id` in the link audit detail; focus kept on the card after confirm and Hide; QR shown and expired announced; worker confirmation shows type and source address; `X-Device-Name` bounded and filtered, names isolated in `<bdi>`.
+- **Gates (local):** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --all-targets --locked --no-fail-fast` (1658 passed, 0 failed, 0 ignored), `cargo deny check`, `docs_links`; UI format, lint, typecheck, Vitest (522 passed), flake policy, build and Playwright (112 passed); desktop release build and WebKitGTK smoke (192/192 checks, 0 axe violations, on the local Wayland session with `WEBKIT_DISABLE_DMABUF_RENDERER=1`; without it the run timed out without a report).
+- **Real process (local only, not in CI, needs `zbarimg` and `openssl`):** `node scripts/devices-browser-check.mjs` against `impkeeper serve` over loopback TLS passed 9 checks: list with current device, link issue, QR decode, second browser paired, revoke, revoked browser refused.
+- **Limits:** no real phone, LAN or two-machine check; worker confirmation in the browser is covered by route and mocked UI tests only; the test browser ignored certificate errors.

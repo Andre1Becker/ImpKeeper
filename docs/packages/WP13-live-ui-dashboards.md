@@ -60,7 +60,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 - [Confirmed tool result in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--confirmed-tool-result-in-the-live-task-stream): accepted with fixture, mocked API and Chromium evidence.
 - [Second-device view: ended session in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--second-device-view-ended-session-in-the-live-ui): accepted with mocked API, Chromium and loopback real-process evidence; the owner's [phone check](evidence/WP13-live-ui-dashboards-slices.md#owner-check--phone-over-lan-tls-2026-12-26) passed on 2026-12-26 with a fixture provider.
 
-- [Current slice — pair a phone from the web UI, device list and revocation](evidence/WP13-live-ui-dashboards-slices.md#current-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation): proposed.
+- [Accepted slice — pair a phone from the web UI, device list and revocation](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation): accepted with route, mocked UI, Chromium and loopback real-process evidence; phone check open.
 
 - [Accepted slice — live Workbench shell layout](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--live-workbench-shell-layout)
 - [Accepted slice — pause in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pause-in-the-live-ui)
