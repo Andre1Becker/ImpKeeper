@@ -64,7 +64,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP07 sl
 
 ## Current slice — compression-compatibility signal
 
-- **Status:** Proposed under the standing owner approval.
+- **Status:** Implemented; CI record pending.
 - **Proposal:** Round 26 Q312/Q313 ([ADR 0181](../adr/0181-wp07-compression-compatibility.md)). Durable typed signals, a compression gate on the deterministic and semantic library entry points and read-only inspector visibility; context-engine contract 7, orchestrator contract 45, schema 40.
 - **Non-goals:** live models, runner integration, telemetry, UI, Product API.
 - **Allowed files and tools:** `impkeeper-storage`, `impkeeper-orchestrator`, `impkeeper-core` version constants, `migrations/`, existing call sites and version literals in tests and fixtures, WP07 docs and the context-engine contract; local Rust/Git, disposable SQLite.
@@ -76,14 +76,16 @@ Accepted slice proposals and their results are recorded verbatim in the [WP07 sl
 | Next execution applies no compression | filter returns the input unchanged; semantic request is `suppressed` and not counted |
 | Scope | other model, action and project still compress |
 | Uncompressed content cannot fit | reported as not fitting; never filtered |
-| Bounds and clearing | per-task limit; duplicate is idempotent; only an explicit clear restores compression |
-| Read-only visibility | inspector lists active signals |
-| Fail closed | invalid tokens, redaction change and prior schema refused |
+| Bounds and clearing | 8 per task and 64 per project; duplicate is idempotent; only an explicit clear restores compression; a cleared pair is re-reportable |
+| Refused report fails closed | marker suppresses the task or project across reopen until the owner clears it |
+| Read-only visibility | inspector lists active signals and markers; another project neither lists nor clears them |
+| Fail closed | invalid tokens, redaction change, schema 39 and a drifted table refused |
 
 ## Result
 
 Per-slice results are in the [slice evidence](evidence/WP07-context-engine-slices.md#result):
 
+- [Compression-compatibility signal result — 2026-12-27](evidence/WP07-context-engine-slices.md#compression-compatibility-signal-result--2026-12-27)
 - [First-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50269572295)](evidence/WP07-context-engine-slices.md#first-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50269572295)
 - [Second-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50277831837)](evidence/WP07-context-engine-slices.md#second-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50277831837)
 - [Third-slice result — 2026-12-18 (owner accepted under the standing owner approval; local fixture and gate evidence and remote CI run 50285783621)](evidence/WP07-context-engine-slices.md#third-slice-result--2026-12-18-owner-accepted-under-the-standing-owner-approval-local-fixture-and-gate-evidence-and-remote-ci-run-50285783621)

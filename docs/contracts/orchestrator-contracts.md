@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 44`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 39 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 45`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 40 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 44, 2026-12-27, [ADR 0180](../adr/0180-wp05-agent-arbitration.md): arbitration of conflicting non-write agent results |
+| Latest change | Version 45, 2026-12-27, [ADR 0181](../adr/0181-wp07-compression-compatibility.md): compression-compatibility signals and saturation markers |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

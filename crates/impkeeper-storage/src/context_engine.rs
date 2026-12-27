@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::compression_signals::{
+    compression_suppressed, require_compression_signal_schema, validate_signal_token,
+};
 use crate::db::{Database, insert_event_row_tx, load_task};
 use crate::error::StorageError;
 use crate::orchestrator::table_exists;
@@ -202,6 +205,9 @@ pub struct RotationDraft<'a> {
 pub struct CompressionRequestDraft<'a> {
     pub project_id: &'a str,
     pub task_id: &'a str,
+    /// Model and action the compression would serve (Round 26).
+    pub model: &'a str,
+    pub action: &'a str,
     pub resource: RotationResource,
 }
 
@@ -215,6 +221,9 @@ pub enum CompressionResult {
     RotationRequired {
         rotation: ContextRotation,
     },
+    /// An active compatibility signal or saturation marker applies: nothing is compressed, counted
+    /// or rotated.
+    Suppressed,
 }
 
 fn sha256_hex(content: &str) -> String {
@@ -259,7 +268,7 @@ fn parse_reason(value: &str) -> Result<RotationReason, StorageError> {
     RotationReason::parse(value).ok_or(StorageError::Context("context_rotation"))
 }
 
-fn context_error_label(error: ContextError) -> StorageError {
+pub(crate) fn context_error_label(error: ContextError) -> StorageError {
     match error {
         ContextError::Rule(label) => StorageError::Context(label),
     }
@@ -793,6 +802,9 @@ impl Database {
     ) -> Result<CompressionResult, StorageError> {
         require_context_engine_schema(&self.conn)?;
         validate_context_identity(draft.project_id, draft.task_id)?;
+        require_compression_signal_schema(&self.conn)?;
+        validate_signal_token(draft.model)?;
+        validate_signal_token(draft.action)?;
         identity_redaction_unchecked(redactor, draft.project_id, draft.task_id, &[])?;
         let task = load_task(&self.conn, draft.project_id, draft.task_id)?;
         draft.resource.validate().map_err(context_error_label)?;
@@ -800,6 +812,15 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if compression_suppressed(
+            &tx,
+            draft.project_id,
+            draft.task_id,
+            draft.model,
+            draft.action,
+        )? {
+            return Ok(CompressionResult::Suppressed);
+        }
         let previous = Self::compression_count(&tx, draft.project_id, draft.task_id)?;
         let decision = evaluate_compression_request(previous).map_err(context_error_label)?;
         match decision {

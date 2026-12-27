@@ -208,6 +208,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0039_result_conflicts",
         sql: include_str!("../../../migrations/0039_result_conflicts.sql"),
     },
+    Migration {
+        version: 40,
+        name: "0040_compression_signals",
+        sql: include_str!("../../../migrations/0040_compression_signals.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

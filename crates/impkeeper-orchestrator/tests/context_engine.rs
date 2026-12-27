@@ -133,6 +133,8 @@ fn compression_draft(task: &str, resource: RotationResource) -> CompressionReque
     CompressionRequestDraft {
         project_id: PROJECT,
         task_id: task,
+        model: "fixture-model",
+        action: "fixture-action",
         resource,
     }
 }
@@ -237,6 +239,8 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
             CompressionRequestDraft {
                 project_id: PROJECT,
                 task_id: "legacy-task",
+                model: "fixture-model",
+                action: "fixture-action",
                 resource: RotationResource {
                     tokens_before: 100,
                     tokens_after: 40,
@@ -275,7 +279,7 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 22);
+    assert_eq!(applied.len(), 23);
     assert_eq!(applied[0].name, "0018_context_engine");
     assert_eq!(applied[1].name, "0019_context_profiles");
     assert_eq!(applied[2].name, "0020_context_inspector_cache");
@@ -288,7 +292,7 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     assert_eq!(applied[10].name, "0028_extension_workers");
     assert_eq!(applied[11].version, 29);
     assert_eq!(applied[11].name, "0029_extension_hooks_workflows");
-    assert_eq!(legacy.database().schema_version().unwrap(), 39);
+    assert_eq!(legacy.database().schema_version().unwrap(), 40);
     assert!(legacy.database().has_context_engine_schema().unwrap());
     assert_eq!(
         legacy
@@ -1036,6 +1040,8 @@ fn manual_rotations_validate_redact_bound_and_roll_back_atomically() {
         CompressionRequestDraft {
             project_id: PROJECT,
             task_id: "context-task",
+            model: "fixture-model",
+            action: "fixture-action",
             resource,
         },
         &clock,
@@ -1161,6 +1167,10 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
         (
             "context-engine-storage",
             include_str!("../../../crates/impkeeper-storage/src/context_engine.rs"),
+        ),
+        (
+            "compression-signals",
+            include_str!("../../../crates/impkeeper-storage/src/compression_signals.rs"),
         ),
         (
             "context-engine-crate",

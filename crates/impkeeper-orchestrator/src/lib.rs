@@ -101,6 +101,11 @@ pub use impkeeper_knowledge::{
     semantic_backend_status, summarize_knowledge_telemetry,
 };
 pub use impkeeper_storage::{
+    ActionOutput, ActionOutputDraft, COMPRESSION_SIGNAL_SCHEMA_REASON, CompressionSaturation,
+    CompressionSignal, CompressionSignalDraft, MAX_ACTIVE_COMPRESSION_SIGNALS,
+    MAX_COMPRESSION_SIGNALS_PER_TASK, SaturationScope,
+};
+pub use impkeeper_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
     CircuitBreakerRecord, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft,
     CostEvidenceRecord, CostEvidenceSummary, CurrencyCostTotals, DecisionExclusion,

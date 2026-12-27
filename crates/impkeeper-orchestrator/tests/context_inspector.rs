@@ -226,7 +226,7 @@ fn context_cache_schema_fails_closed_on_schema_19_and_upgrades_without_backfill(
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 20);
+    assert_eq!(applied.len(), 21);
     assert_eq!(applied[0].name, "0020_context_inspector_cache");
     assert_eq!(applied[1].name, "0021_project_knowledge");
     assert_eq!(applied[2].name, "0022_knowledge_branch_scopes");
@@ -237,7 +237,7 @@ fn context_cache_schema_fails_closed_on_schema_19_and_upgrades_without_backfill(
     assert_eq!(applied[8].name, "0028_extension_workers");
     assert_eq!(applied[9].version, 29);
     assert_eq!(applied[9].name, "0029_extension_hooks_workflows");
-    assert_eq!(orch.database().schema_version().unwrap(), 39);
+    assert_eq!(orch.database().schema_version().unwrap(), 40);
     assert!(orch.database().has_context_cache_schema().unwrap());
     let task = orch
         .database()
@@ -663,6 +663,8 @@ fn context_inspector_returns_composition_cache_usage_savings_and_manual_rotation
             CompressionRequestDraft {
                 project_id: PROJECT,
                 task_id: TASK,
+                model: "fixture-model",
+                action: "fixture-action",
                 resource: RotationResource {
                     tokens_before: 500,
                     tokens_after: 300,
@@ -867,10 +869,12 @@ fn context_inspector_returns_composition_cache_usage_savings_and_manual_rotation
         "cache",
         "estimated_savings",
         "manual_rotation_supported",
+        "compression_signals",
+        "compression_saturations",
     ] {
         assert!(keys.contains(&expected), "missing {expected}");
     }
-    assert_eq!(keys.len(), 13);
+    assert_eq!(keys.len(), 15);
     let serialized = serde_json::to_string(&inspector).unwrap();
     for forbidden in [
         "hidden_reasoning",

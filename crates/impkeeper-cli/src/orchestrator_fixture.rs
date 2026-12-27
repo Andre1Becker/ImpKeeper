@@ -4976,7 +4976,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
-        "schema_version": 39,
+        "schema_version": 40,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",
@@ -9964,6 +9964,8 @@ fn context_engine() -> Result<Value, Box<dyn std::error::Error>> {
             CompressionRequestDraft {
                 project_id: PROJECT,
                 task_id: "context-task",
+                model: "fixture-model",
+                action: "fixture-action",
                 resource,
             },
             &clock,
@@ -9979,6 +9981,8 @@ fn context_engine() -> Result<Value, Box<dyn std::error::Error>> {
         CompressionRequestDraft {
             project_id: PROJECT,
             task_id: "context-task",
+            model: "fixture-model",
+            action: "fixture-action",
             resource,
         },
         &clock,
@@ -11160,6 +11164,8 @@ fn context_cache_inspector() -> Result<Value, Box<dyn std::error::Error>> {
             CompressionRequestDraft {
                 project_id: PROJECT,
                 task_id: TASK,
+                model: "fixture-model",
+                action: "fixture-action",
                 resource: RotationResource {
                     tokens_before: 500,
                     tokens_after: 300,
@@ -11328,7 +11334,7 @@ fn context_cache_inspector() -> Result<Value, Box<dyn std::error::Error>> {
         && !inspector.estimated_savings.production_savings_claim
         && inspector.manual_rotation_supported
         && inspector.contract_version == CONTEXT_ENGINE_CONTRACT_VERSION
-        && keys.len() == 13
+        && keys.len() == 15
         && forbidden_keys_absent;
     let manual_rotation_ok = manual.rotation_seq == 1 && manual.reason == RotationReason::Manual;
 

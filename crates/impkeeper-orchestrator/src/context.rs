@@ -7,11 +7,13 @@
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_storage::{
-    ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CacheObservation,
-    CacheObservationDraft, CompressionRequestDraft, CompressionResult, ContextArtifact,
-    ContextArtifactDraft, ContextContinuation, ContextHandoverDraft, ContextHandoverOutcome,
-    ContextInspector, ContextInspectorDraft, ContextProfileDraft, ContextProfileRecord,
-    ContextRotation, ResolvedContextProfile, RetrievedArtifact, RotationDraft,
+    ActionOutput, ActionOutputDraft, ArtifactComparison, ArtifactDiagnostics, ArtifactField,
+    ArtifactRange, CacheObservation, CacheObservationDraft, CompressionRequestDraft,
+    CompressionResult, CompressionSaturation, CompressionSignal, CompressionSignalDraft,
+    ContextArtifact, ContextArtifactDraft, ContextContinuation, ContextHandoverDraft,
+    ContextHandoverOutcome, ContextInspector, ContextInspectorDraft, ContextProfileDraft,
+    ContextProfileRecord, ContextRotation, ResolvedContextProfile, RetrievedArtifact,
+    RotationDraft,
 };
 
 pub use impkeeper_storage::context_stable_prefix_sha256;
@@ -123,6 +125,51 @@ impl Orchestrator {
         Ok(self
             .db
             .request_semantic_compression(draft, clock, redactor)?)
+    }
+
+    pub fn report_compression_incompatibility(
+        &mut self,
+        draft: CompressionSignalDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CompressionSignal, OrchestratorError> {
+        Ok(self
+            .db
+            .report_compression_incompatibility(draft, clock, redactor)?)
+    }
+
+    pub fn clear_compression_signal(
+        &mut self,
+        project_id: &str,
+        model: &str,
+        action: &str,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CompressionSignal, OrchestratorError> {
+        Ok(self
+            .db
+            .clear_compression_signal(project_id, model, action, actor, clock, redactor)?)
+    }
+
+    pub fn clear_compression_saturation(
+        &mut self,
+        project_id: &str,
+        task_id: Option<&str>,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CompressionSaturation, OrchestratorError> {
+        Ok(self
+            .db
+            .clear_compression_saturation(project_id, task_id, actor, clock, redactor)?)
+    }
+
+    pub fn compress_action_output(
+        &self,
+        draft: ActionOutputDraft<'_>,
+    ) -> Result<ActionOutput, OrchestratorError> {
+        Ok(self.db.compress_action_output(draft)?)
     }
 
     pub fn compression_request_state(

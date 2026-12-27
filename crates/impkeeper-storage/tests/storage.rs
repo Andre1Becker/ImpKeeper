@@ -2042,7 +2042,7 @@ fn approval_record(id: &str) -> ApprovalRecord {
 fn durable_approval_store_persists_states_and_validates_records() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, clock, path) = open_db(&dir);
-    assert_eq!(db.schema_version().expect("schema"), 39);
+    assert_eq!(db.schema_version().expect("schema"), 40);
     assert!(db.has_approvals_schema().expect("approvals schema"));
     drop(db);
     let redactor = Redactor::empty();
@@ -2420,7 +2420,7 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
 
     let mut db = Database::open(&path).expect("open upgrade");
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), 8);
     assert_eq!(applied[0].version, 33);
     assert_eq!(applied[0].name, "0033_approval_store");
     assert_eq!(applied[1].version, 34);
@@ -2434,7 +2434,8 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
     assert_eq!(applied[5].version, 38);
     assert_eq!(applied[5].name, "0038_task_forks");
     assert_eq!(applied[6].name, "0039_result_conflicts");
-    assert_eq!(db.schema_version().expect("schema"), 39);
+    assert_eq!(applied[7].name, "0040_compression_signals");
+    assert_eq!(db.schema_version().expect("schema"), 40);
     assert!(db.has_approvals_schema().expect("upgraded schema"));
     assert!(db.has_quota_window_label_schema().expect("upgraded label"));
     // Existing task and its event survive; nothing is backfilled into approvals.
@@ -2817,7 +2818,7 @@ fn schema_33_quota_snapshots_fail_closed_on_window_label_and_upgrade_preserves_r
 
     let mut db = Database::open(&path).expect("open upgrade");
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 6);
+    assert_eq!(applied.len(), 7);
     assert_eq!(applied[0].version, 34);
     assert_eq!(applied[0].name, "0034_plan_quota_window_label");
     assert_eq!(applied[1].version, 35);
@@ -2829,7 +2830,8 @@ fn schema_33_quota_snapshots_fail_closed_on_window_label_and_upgrade_preserves_r
     assert_eq!(applied[4].version, 38);
     assert_eq!(applied[4].name, "0038_task_forks");
     assert_eq!(applied[5].name, "0039_result_conflicts");
-    assert_eq!(db.schema_version().expect("schema"), 39);
+    assert_eq!(applied[6].name, "0040_compression_signals");
+    assert_eq!(db.schema_version().expect("schema"), 40);
     assert!(db.has_quota_window_label_schema().expect("upgraded probe"));
     let rows = db.list_quota_snapshots("project-a").expect("upgraded rows");
     assert_eq!(rows.len(), 2);

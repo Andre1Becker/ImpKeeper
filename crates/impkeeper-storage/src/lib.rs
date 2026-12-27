@@ -4,6 +4,7 @@
 pub mod activity_achievements;
 pub mod approvals;
 pub mod arbitration;
+pub mod compression_signals;
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
@@ -52,6 +53,11 @@ pub use approvals::{
 pub use arbitration::{
     ResultCandidate, ResultCandidateInput, ResultConflict, ResultEvidenceClass, ResultSelection,
     ResultSelectionRequest,
+};
+pub use compression_signals::{
+    ActionOutput, ActionOutputDraft, COMPRESSION_SIGNAL_SCHEMA_REASON, CompressionSaturation,
+    CompressionSignal, CompressionSignalDraft, MAX_ACTIVE_COMPRESSION_SIGNALS,
+    MAX_COMPRESSION_SIGNALS_PER_TASK, SaturationScope,
 };
 pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,

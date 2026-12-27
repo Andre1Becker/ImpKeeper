@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::compression_signals::{
+    CompressionSaturation, CompressionSignal, list_active_saturations, list_active_signals,
+    require_compression_signal_schema,
+};
 use crate::context_engine::{require_context_engine_schema, validate_context_identity};
 use crate::context_profiles::{require_context_profile_schema, resolve_profile_record};
 use crate::db::{Database, load_task};
@@ -255,6 +259,10 @@ pub struct ContextInspector {
     pub cache: InspectorCacheSummary,
     pub estimated_savings: InspectorSavings,
     pub manual_rotation_supported: bool,
+    /// Active signals of the project (Round 26); recorded evidence only.
+    pub compression_signals: Vec<CompressionSignal>,
+    /// Active markers that suppress all compression for this task.
+    pub compression_saturations: Vec<CompressionSaturation>,
 }
 
 impl Database {
@@ -407,6 +415,7 @@ impl Database {
         require_context_engine_schema(&self.conn)?;
         require_context_profile_schema(&self.conn)?;
         require_context_cache_schema(&self.conn)?;
+        require_compression_signal_schema(&self.conn)?;
         validate_context_identity(draft.project_id, draft.task_id)?;
         if draft.sections.len() > MAX_INSPECTOR_SECTIONS {
             return Err(StorageError::Context("context_inspector_input"));
@@ -614,6 +623,12 @@ impl Database {
                 production_savings_claim: false,
             },
             manual_rotation_supported: true,
+            compression_signals: list_active_signals(&self.conn, draft.project_id)?,
+            compression_saturations: list_active_saturations(
+                &self.conn,
+                draft.project_id,
+                draft.task_id,
+            )?,
         };
         let payload = serde_json::to_value(&inspector)?;
         redact_checked(redactor, &payload, "context_inspector_redaction")?;
