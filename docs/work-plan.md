@@ -68,6 +68,16 @@ The original gates describe **full package completion**. The MVP used only the r
 
 **UI track:** the owner [selected Workbench](packages/evidence/WP12-interface-slices.md#owner-decision-2026-12-17) as the default. Keep Focus and Control Center as optional presets. Slice status is in the [roadmap](roadmap.md) and [WP12 brief](packages/WP12-interface.md).
 
+### Slice selection and parallel work
+
+Optimize for time to the next accepted outcome, not WP number or the number of busy agents. Within the authorized scope:
+
+1. **Finish the active slice** through required review, checks and CI before switching, unless blocked. At each boundary, use the [roadmap priority](roadmap.md#open-work-ordered). Pick the smallest testable slice that advances the first unfinished outcome. For equally useful choices, prefer finishing work already started in the same WP.
+2. **Resolve dependencies first.** If another WP supplies a missing prerequisite, take only the slice needed to unblock the outcome, then return. If waiting for live evidence, an external decision or another session, take the next ready slice in priority order. Record the blocker, interim choice and return condition in the active package brief or handoff. Recheck at the next slice boundary; resume the higher priority as soon as ready.
+3. **Parallelize only for a specific time saving.** Keep one primary slice. Start an independent slice only if it shortens the path to acceptance or uses otherwise idle time without delaying the primary slice. Agree interfaces and record owners, separate worktrees and the expected saving before starting. Serialize changes to shared files, migrations, version counters or mutable test state. If coordination or review would slow the primary slice, stay sequential.
+
+A switch does not close the deferred work. Package and gate exits still require their own evidence.
+
 ## Decisions to resolve
 
 - Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.

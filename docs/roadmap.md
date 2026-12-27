@@ -63,6 +63,10 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Open work (ordered)
 
+**Implementation priority:** [WP18 Conversations](packages/WP18-conversations.md) → [WP01 first-run wizard](packages/WP01-foundation.md) → remaining work below. This follows the [post-MVP decision](mvp-task-list.md#after-the-mvp-not-mvp-blocking). Finish the named scope, not every remainder in its package.
+
+The list ranks remaining work, not mandatory start dates. Dependencies take precedence: for example, schedule required WP16/WP17 work before WP15 release sign-off. Apply the [slice selection and parallel work rules](work-plan.md#slice-selection-and-parallel-work) at each handoff.
+
 1. **Gate C:** WP05, WP06 and WP07 remainders and closures.
 2. **Gate D:** WP08–WP11 closures, including WP12/WP13 live integration.
 3. **Gate E:** WP14 and WP15, including the independent reviews.
