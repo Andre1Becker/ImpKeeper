@@ -225,3 +225,7 @@ The owner ran a primary-only reference with task ID `single-task` (`live-run/sin
 ### Remote-browser run, 2026-12-27
 
 The owner ran `single-task.sh` with `BROWSER=1` and `BROWSER_SSH` on `agentrunner` over LAN TLS (`live-run/single-task-browser`): 25 `ok`, 2 `FAIL`, vault scan clean. The browser session (`device-3` in the API audit) submitted the task and its UI showed it `running`; the task later completed with one confirmed read. Both `FAIL` lines are the disconnect-during-`running` check: the API client looked after the browser had closed and found `waiting_for_quota`. The stored events put creation and the quota wait one second apart, so the order of browser close and state change is **not proven** either way.
+
+### Owner decision: no further browser-disconnect run, 2026-12-27
+
+The owner decided that the disconnect point needs no further run: what matters is that the task completes without the browser. It rests on two live runs: the 2026-12-26 remote-browser run (`20261226T051641Z-browser-live-GJeq54`), where the browser exited with the task unfinished and the task finished without a client, and the [2026-12-27 remote-browser run](#remote-browser-run-2026-12-27), where the live UI showed it `running`. Neither run records that the browser closed while the status was exactly `running`; the two `FAIL` lines of the second run stand.
