@@ -27,6 +27,7 @@ import {
   formatKnownReset,
   formatRemaining,
   latestTaskEta,
+  officeEtaText,
   parseEtaEvent,
   parseEventEnvelope,
   roundEtaToFiveMinutes,
@@ -398,6 +399,21 @@ describe('latest task ETA and replay determinism', () => {
     expect(latestTaskEta(valid)).toEqual(latestTaskEta(valid));
     expect(latestTaskEta([plain(1, 'task_created')])).toBeNull();
     expect(etaEventsValid(valid)).toBe(true);
+  });
+
+  it('gives an office worker its own scope and never the other one', () => {
+    const events = [
+      etaEvent(20, deadlinePayload(20, BASE + 6100)),
+      etaEvent(21, deadlinePayload(21, BASE + 9900, { scope: 'slot', scope_ref: 's1' })),
+    ];
+    const text = (status: string, slot: string | null) =>
+      officeEtaText({ status, slot, events }, BASE, 'UTC');
+    const clock = (at: number) =>
+      `ca. ${formatEtaClock(roundEtaToFiveMinutes(at), BASE, 'UTC')} · Deadline`;
+    expect(text('running', null)).toBe(clock(BASE + 6100));
+    expect(text('running', 's1')).toBe(clock(BASE + 9900));
+    expect(text('running', 's2')).toBe('ETA unknown');
+    expect(text('paused', 's1')).toBe('No ETA while paused');
   });
 
   it('fails closed on a malformed newer event instead of resurfacing an older value', () => {

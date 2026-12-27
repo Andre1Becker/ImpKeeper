@@ -10,7 +10,7 @@ const VAULT_STATE_ICONS: Record<string, string> = {
 function VaultModel({ view }: { view: VaultViewModel }) {
   return (
     <>
-      <section className="sb-vault-section" aria-label="Vault state" data-testid="vault-state">
+      <section className="sb-vault-section sb-vault-summary" aria-label="Vault state" data-testid="vault-state">
         <h4>Vault state</h4>
         <p
           className="sb-vault-status"

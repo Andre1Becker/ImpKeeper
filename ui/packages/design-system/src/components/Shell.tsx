@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { groupActivity } from '../activity';
 import {
@@ -19,8 +18,7 @@ import {
   type OwnerInteractionBuildResult,
   type OwnerInteractionRecord,
 } from '../achievements';
-import { checkCustomAccent } from '../contrast';
-import { fixtureEtaReference, type EtaRenderContext } from '../eta';
+import { fixtureEtaReference, officeEtaText, type EtaRenderContext } from '../eta';
 import type { EventEnvelope } from '../events';
 import type { ShellFixture } from '../fixtures';
 import {
@@ -37,14 +35,12 @@ import {
   LAYOUT_PRESETS,
   LAYOUT_STATE_INVALID,
   LAYOUT_STORAGE_KEY,
-  PANEL_BOUNDS,
   parseLayoutState,
   resizePanel,
   serializeLayoutState,
   setLayoutPreset,
   setPanelCollapsed,
   togglePanel,
-  type AppearanceSetting,
   type LayoutParseResult,
   type ShellLayoutState,
 } from '../layout';
@@ -59,20 +55,13 @@ import {
   type ViewMorphStatus,
 } from '../motion';
 import {
+  officeReplayInput,
   officeReplayPoints,
   officeReplayProjection,
   type OfficeProjectionInput,
   type OfficeWorker,
 } from '../office';
-import {
-  DEFAULT_SHORTCUTS,
-  matchShortcut,
-  SHORTCUT_ACTION_LABELS,
-  SHORTCUT_ACTIONS,
-  validateShortcutMap,
-  type ShortcutAction,
-  type ShortcutMap,
-} from '../shortcuts';
+import { matchShortcut } from '../shortcuts';
 import { resolveAppearance, resolveTheme, THEME_ATTRIBUTES, themeStyle } from '../theme';
 import {
   APPEARANCES,
@@ -117,6 +106,8 @@ import { OfficeView, OfficeWorkerSection } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
+import { APPEARANCE_LABELS, FAMILY_LABELS, SettingsDialog } from './SettingsDialog';
+import { trapTabKey } from './dialogFocus';
 import {
   BoardTaskView,
   ListTaskView,
@@ -175,19 +166,6 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-const FAMILY_LABELS: Record<PaletteFamily, string> = {
-  relay: 'Relay',
-  ion: 'Ion',
-  pulsar: 'Pulsar',
-  phosphor: 'Phosphor',
-};
-
-const APPEARANCE_LABELS: Record<Appearance | 'system', string> = {
-  dark: 'Dark',
-  light: 'Light',
-  system: 'System',
-};
-
 export function Shell({ fixture, timeZone }: ShellProps) {
   const [layoutResult, setLayoutResult] = useState<LayoutParseResult>(() => readStoredLayout());
   const layout = layoutResult.state;
@@ -225,12 +203,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [officeMotionUserPaused, setOfficeMotionUserPaused] = useState(false);
   const [selectedOfficeWorkerId, setSelectedOfficeWorkerId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [accentInput, setAccentInput] = useState<string>(
-    () => layoutResult.state.customAccent ?? '#78B5FF',
-  );
   const [searchFocusTick, setSearchFocusTick] = useState(0);
-  const [shortcutDrafts, setShortcutDrafts] = useState<ShortcutMap>({ ...DEFAULT_SHORTCUTS });
-  const [shortcutMessage, setShortcutMessage] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [noticesSeen, setNoticesSeen] = useState(false);
@@ -243,8 +216,11 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [streamedChunkCount, setStreamedChunkCount] = useState(0);
   const [simStatus, setSimStatus] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [reviewFileIndex, setReviewFileIndex] = useState(0);
 
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const settingsReturnRef = useRef<HTMLElement | null>(null);
   const paletteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const profileEntryRef = useRef<HTMLButtonElement | null>(null);
   const achievementsHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -477,6 +453,22 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     previousFocusRef.current?.focus();
   }, []);
 
+  const openSettings = useCallback((returnTo: HTMLElement | null) => {
+    settingsReturnRef.current = returnTo;
+    setProfileMenuOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    const target = settingsReturnRef.current;
+    if (target && target.isConnected && target !== document.body) {
+      target.focus();
+    } else {
+      settingsTriggerRef.current?.focus();
+    }
+  }, []);
+
   const closeReview = useCallback(() => {
     setReviewOpen(false);
     reviewTriggerRef.current?.focus();
@@ -501,13 +493,16 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         if (paletteOpen) {
           event.preventDefault();
           closePalette();
+        } else if (settingsOpen) {
+          event.preventDefault();
+          closeSettings();
         } else if (reviewOpen) {
           event.preventDefault();
           closeReview();
         }
         return;
       }
-      if (reviewOpen) {
+      if (reviewOpen || settingsOpen) {
         return;
       }
       event.preventDefault();
@@ -532,17 +527,15 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   }, [
     closePalette,
     closeReview,
+    closeSettings,
     layout,
     openPalette,
     paletteOpen,
     resetViewMorph,
     reviewOpen,
+    settingsOpen,
     updateLayout,
   ]);
-
-  useEffect(() => {
-    setShortcutDrafts(layout.shortcuts);
-  }, [layout.shortcuts]);
 
   useEffect(() => {
     if (reviewOpen) {
@@ -755,16 +748,31 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const replayResync =
     replayState && replayState.result.kind === 'resync' ? replayState.result : null;
   const visibleResyncReason = replayResync?.reason ?? replayProbeFailure;
-
-  const accentCheck = checkCustomAccent(baseTokens, accentInput);
-  const minimumSurfaceRatio = accentCheck.ok
-    ? Math.min(
-        accentCheck.ratios.accent_on_bg ?? 0,
-        accentCheck.ratios.accent_on_panel ?? 0,
-        accentCheck.ratios.accent_on_panel2 ?? 0,
-        accentCheck.ratios.accent_on_raised ?? 0,
-      )
-    : null;
+  // The worker's ETA comes from the same recorded point the office shows.
+  const selectedOfficeEtaText = (() => {
+    if (!selectedOfficeWorker || !officeFacts) {
+      return '';
+    }
+    if (activityStream.failures.length > 0 || visibleResyncReason !== null) {
+      return 'Not rendered while resync is required';
+    }
+    const replayed =
+      officeReplayActive === null ? null : officeReplayInput(officeFacts, officeReplayActive);
+    const recorded = replayed === null ? officeFacts : replayed.ok ? replayed.value : null;
+    const task = recorded?.tasks.find((item) => item.task_id === selectedOfficeWorker.task_id);
+    if (!recorded || !task) {
+      return 'ETA unknown';
+    }
+    return officeEtaText(
+      {
+        status: task.status,
+        slot: selectedOfficeWorker.slot,
+        events: recorded.events.filter((event) => event.task_id === task.task_id),
+      },
+      etaContext.referenceUnixSeconds,
+      etaContext.timeZone,
+    );
+  })();
 
   const resetSimulationForScenario = useCallback((id: string) => {
     setSimState((previous) => resetScenarioSimState(previous, id) ?? initialScenarioSimState());
@@ -855,18 +863,6 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     setSimStatus(next === 'complete' ? GOAL_COMPLETE_STATUS_LABEL : GOAL_PREREQUISITE_STATUS_LABEL);
   };
 
-  const commitShortcut = (action: ShortcutAction) => {
-    const candidate: ShortcutMap = { ...layout.shortcuts, [action]: shortcutDrafts[action] };
-    const validation = validateShortcutMap(candidate);
-    if (!validation.ok) {
-      setShortcutMessage(validation.errors[0] ?? 'interface_shortcut_invalid');
-      setShortcutDrafts(layout.shortcuts);
-      return;
-    }
-    setShortcutMessage(null);
-    updateLayout({ ...layout, shortcuts: validation.shortcuts });
-  };
-
   const filteredTasks = filterTasksByQuery(scenario?.tasks ?? [], searchQuery);
   const reviewFile = reviewOpen ? (scenario?.changedFiles[reviewFileIndex] ?? null) : null;
 
@@ -905,6 +901,12 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       });
     }
     list.push(
+      {
+        id: 'open-settings',
+        group: 'Settings',
+        label: 'Open settings',
+        run: () => openSettings(previousFocusRef.current),
+      },
       {
         id: 'toggle-sidebar',
         group: 'Panels',
@@ -1050,39 +1052,6 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             ))}
           </div>
 
-          <div className="sb-palette-switch" role="group" aria-label="Palette">
-            {PALETTE_FAMILIES.map((family) => (
-              <button
-                key={family}
-                type="button"
-                className="sb-pal-btn"
-                data-testid={`family-${family}`}
-                aria-pressed={layout.family === family}
-                aria-label={`Use ${FAMILY_LABELS[family]} palette`}
-                onClick={() => updateLayout({ ...layout, family })}
-              >
-                <span className={`sb-swatch sb-swatch-${family}`} aria-hidden="true" />
-                <span>{FAMILY_LABELS[family]}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="sb-seg" role="group" aria-label="Appearance">
-            {([...APPEARANCES, 'system'] as const).map((appearance) => (
-              <button
-                key={appearance}
-                type="button"
-                data-testid={`appearance-${appearance}`}
-                aria-pressed={layout.appearance === appearance}
-                onClick={() =>
-                  updateLayout({ ...layout, appearance: appearance as AppearanceSetting })
-                }
-              >
-                {APPEARANCE_LABELS[appearance]}
-              </button>
-            ))}
-          </div>
-
           <button
             ref={paletteTriggerRef}
             type="button"
@@ -1093,6 +1062,18 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             onClick={openPalette}
           >
             <span className="ph ph-command" aria-hidden="true" />
+          </button>
+          <button
+            ref={settingsTriggerRef}
+            type="button"
+            className="sb-icon-btn"
+            data-testid="open-settings"
+            aria-label="Open settings"
+            aria-haspopup="dialog"
+            title="Settings"
+            onClick={() => openSettings(settingsTriggerRef.current)}
+          >
+            <span className="ph ph-gear" aria-hidden="true" />
           </button>
           <ProfileEntry
             unseenCount={unseenCount}
@@ -1584,6 +1565,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 worker={selectedOfficeWorker}
                 workerSelected={selectedOfficeWorkerId !== null}
                 projectionOk={officeProjectionResult.ok}
+                etaText={selectedOfficeEtaText}
               />
             ) : null}
 
@@ -1769,157 +1751,6 @@ export function Shell({ fixture, timeZone }: ShellProps) {
               </div>
             </section>
 
-            <section className="sb-inspector-section" aria-label="Appearance and motion">
-              <h3>Appearance and motion</h3>
-              <div className="sb-field-row">
-                <span className="sb-field-label">Motion</span>
-                <div className="sb-seg" role="group" aria-label="Motion catalogue">
-                  {MOTION_CATALOGUES.map((catalogue) => (
-                    <button
-                      key={catalogue}
-                      type="button"
-                      data-testid={`motion-${catalogue}`}
-                      aria-pressed={layout.motion === catalogue}
-                      onClick={() => updateLayout({ ...layout, motion: catalogue })}
-                    >
-                      {catalogue === 'expressive' ? 'Expressive (B)' : 'Calm (A)'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <label className="sb-check">
-                <input
-                  type="checkbox"
-                  data-testid="reduce-motion-sim"
-                  checked={layout.simulateReducedMotion}
-                  onChange={(event) =>
-                    updateLayout({ ...layout, simulateReducedMotion: event.target.checked })
-                  }
-                />
-                Simulate reduced motion
-              </label>
-              <p className="sb-muted-note" data-testid="motion-state">
-                {motion.reducedMotion
-                  ? 'Reduced motion active: non-essential motion disabled.'
-                  : motion.catalogue === 'expressive'
-                    ? 'Catalogue B: spring transitions.'
-                    : 'Catalogue A: calm timing, no springs.'}
-              </p>
-            </section>
-
-            <section className="sb-inspector-section" aria-label="Custom interactive accent">
-              <h3>Custom interactive accent</h3>
-              <label className="sb-field-label" htmlFor="custom-accent">
-                Hex colour
-              </label>
-              <div className="sb-accent-row">
-                <input
-                  id="custom-accent"
-                  className="sb-input"
-                  data-testid="accent-input"
-                  type="text"
-                  value={accentInput}
-                  placeholder="#78B5FF"
-                  maxLength={7}
-                  onChange={(event) => setAccentInput(event.target.value)}
-                />
-                <span
-                  className="sb-accent-preview"
-                  data-testid="accent-preview"
-                  aria-hidden="true"
-                  style={{
-                    backgroundColor: accentCheck.ok
-                      ? (accentCheck.accent ?? undefined)
-                      : 'transparent',
-                  }}
-                />
-              </div>
-              <p className="sb-muted-note" data-testid="accent-message">
-                {accentCheck.ok
-                  ? `AA check passed · min surface contrast ${minimumSurfaceRatio?.toFixed(2)}:1`
-                  : `Refused: ${accentCheck.failures.join(', ')}`}
-              </p>
-              <div className="sb-button-row">
-                <button
-                  type="button"
-                  className="sb-primary-btn"
-                  data-testid="accent-apply"
-                  disabled={!accentCheck.ok}
-                  onClick={() =>
-                    updateLayout({ ...layout, customAccent: accentCheck.accent ?? null })
-                  }
-                >
-                  Apply accent
-                </button>
-                <button
-                  type="button"
-                  className="sb-ghost-btn"
-                  data-testid="accent-clear"
-                  onClick={() => {
-                    setAccentInput(baseTokens.accent);
-                    updateLayout({ ...layout, customAccent: null });
-                  }}
-                >
-                  Clear
-                </button>
-              </div>
-              <p className="sb-muted-note">
-                Only the interactive colour changes; live colours stay unchanged.
-              </p>
-            </section>
-
-            <section className="sb-inspector-section" aria-label="Shortcuts">
-              <h3>Shortcuts</h3>
-              {SHORTCUT_ACTIONS.map((action) => (
-                <label key={action} className="sb-shortcut-row">
-                  <span className="sb-field-label">{SHORTCUT_ACTION_LABELS[action]}</span>
-                  <input
-                    className="sb-input"
-                    data-testid={`shortcut-input-${action}`}
-                    type="text"
-                    value={shortcutDrafts[action]}
-                    onChange={(event) =>
-                      setShortcutDrafts({ ...shortcutDrafts, [action]: event.target.value })
-                    }
-                    onBlur={() => commitShortcut(action)}
-                    onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        commitShortcut(action);
-                        event.currentTarget.blur();
-                      }
-                    }}
-                  />
-                </label>
-              ))}
-              {shortcutMessage ? (
-                <p className="sb-error-note" role="alert" data-testid="shortcut-message">
-                  Shortcut refused: {shortcutMessage}
-                </p>
-              ) : null}
-              <button
-                type="button"
-                className="sb-ghost-btn"
-                onClick={() => {
-                  setShortcutMessage(null);
-                  updateLayout({ ...layout, shortcuts: { ...DEFAULT_SHORTCUTS } });
-                }}
-              >
-                Restore default shortcuts
-              </button>
-              <p className="sb-muted-note">
-                Esc always dismisses transient UI; it never cancels a task.
-              </p>
-            </section>
-
-            <section className="sb-inspector-section" aria-label="Panel sizes">
-              <h3>Panel sizes</h3>
-              <p className="sb-muted-note" data-testid="panel-sizes">
-                Projects {layout.panels.leftWidth}px ({PANEL_BOUNDS.left.min}–
-                {PANEL_BOUNDS.left.max}){' · '}Inspector {layout.panels.rightWidth}px (
-                {PANEL_BOUNDS.right.min}–{PANEL_BOUNDS.right.max})
-              </p>
-            </section>
           </div>
           {layout.preset !== 'focus' ? (
             <Resizer
@@ -1982,29 +1813,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 closeReview();
                 return;
               }
-              if (event.key !== 'Tab' || !reviewDialogRef.current) {
-                return;
-              }
-              const focusables = Array.from(
-                reviewDialogRef.current.querySelectorAll<HTMLElement>(
-                  'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-                ),
-              );
-              if (focusables.length === 0) {
-                return;
-              }
-              const first = focusables[0];
-              const last = focusables[focusables.length - 1];
-              const active = document.activeElement;
-              if (event.shiftKey) {
-                if (active === first || active === reviewDialogRef.current) {
-                  event.preventDefault();
-                  last?.focus();
-                }
-              } else if (active === last) {
-                event.preventDefault();
-                first?.focus();
-              }
+              trapTabKey(event, reviewDialogRef.current);
             }}
           >
             <h2 id="approval-review-title">Review fixture request (simulation)</h2>
@@ -2067,6 +1876,20 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             </div>
           </div>
         </div>
+      ) : null}
+
+      {settingsOpen ? (
+        <SettingsDialog
+          layout={layout}
+          motion={motion}
+          baseTokens={baseTokens}
+          onChange={updateLayout}
+          onResetLayout={() => {
+            resetViewMorph();
+            updateLayout(defaultLayoutState());
+          }}
+          onClose={closeSettings}
+        />
       ) : null}
 
       <CommandPalette open={paletteOpen} commands={commands} onClose={closePalette} />

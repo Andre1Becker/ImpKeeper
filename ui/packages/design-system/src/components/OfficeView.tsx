@@ -377,6 +377,8 @@ export interface OfficeWorkerSectionProps {
   worker: OfficeWorker | null;
   workerSelected: boolean;
   projectionOk: boolean;
+  /** Recorded ETA of the worker's own scope, already formatted; see `officeEtaText`. */
+  etaText: string;
 }
 
 /**
@@ -388,6 +390,7 @@ export function OfficeWorkerSection({
   worker,
   workerSelected,
   projectionOk,
+  etaText,
 }: OfficeWorkerSectionProps) {
   return (
     <section
@@ -424,6 +427,10 @@ export function OfficeWorkerSection({
             <dt>Tool</dt>
             <dd className="sb-worker-fact" data-testid="office-worker-detail-tool">
               {OFFICE_TOOL_NOT_RECORDED}
+            </dd>
+            <dt>{worker.slot === null ? 'Task ETA' : 'Slot ETA'}</dt>
+            <dd className="sb-worker-fact" data-testid="office-worker-detail-eta">
+              {etaText}
             </dd>
             <dt>Seat</dt>
             <dd className="sb-worker-fact">

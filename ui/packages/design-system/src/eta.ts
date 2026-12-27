@@ -312,6 +312,15 @@ export function etaEventsValid(events: readonly EventEnvelope[]): boolean {
  * same recorded events always yields the same value; nothing is recomputed.
  */
 export function latestTaskEta(events: readonly EventEnvelope[]): EtaValue | null {
+  return latestScopedEta(events, 'task', '');
+}
+
+/** Same fail-closed lookup for one recorded scope (a task or a delegation slot). */
+function latestScopedEta(
+  events: readonly EventEnvelope[],
+  scope: EtaScope,
+  scopeRef: string,
+): EtaValue | null {
   if (!etaEventsValid(events)) {
     return null;
   }
@@ -321,7 +330,7 @@ export function latestTaskEta(events: readonly EventEnvelope[]): EtaValue | null
       continue;
     }
     const parsed = parseEtaEvent(event);
-    if (!parsed.ok || parsed.value.scope !== 'task') {
+    if (!parsed.ok || parsed.value.scope !== scope || parsed.value.scopeRef !== scopeRef) {
       continue;
     }
     if (latest === null || parsed.value.seq > latest.seq) {
@@ -376,6 +385,8 @@ export interface EtaTaskInput {
   waitReason: string | null;
   events: readonly EventEnvelope[];
   nextEligibleAt: number | null;
+  /** Delegation slot to read instead of the task scope; `events` are its task's. */
+  slot?: string;
 }
 
 /** True when the task status resumes after the wait, pause or stop. */
@@ -429,7 +440,10 @@ export function taskEtaDisplay(task: EtaTaskInput): TaskEtaDisplay {
       agentHint: null,
     };
   }
-  const value = latestTaskEta(task.events);
+  const value =
+    task.slot === undefined
+      ? latestTaskEta(task.events)
+      : latestScopedEta(task.events, 'slot', task.slot);
   const hasPrimary =
     value !== null &&
     (value.source === 'deadline' || value.source === 'historical') &&
@@ -512,6 +526,32 @@ export function etaPrimaryText(
   }
   const clock = formatEtaClock(value.roundedEstimatedAt, referenceUnixSeconds, timeZone);
   return clock === null ? null : `ca. ${clock}`;
+}
+
+/**
+ * One-line recorded ETA for the Activity office inspector (Q248): a lead shows
+ * its task's value, a subagent its own slot's value, never the parent's.
+ */
+export function officeEtaText(
+  input: { status: string; slot: string | null; events: readonly EventEnvelope[] },
+  referenceUnixSeconds: number,
+  timeZone?: string,
+): string {
+  const display = taskEtaDisplay({
+    status: input.status,
+    waitReason: null,
+    events: input.events,
+    nextEligibleAt: null,
+    ...(input.slot === null ? {} : { slot: input.slot }),
+  });
+  if (display.suppressedText !== null) {
+    return display.suppressedText;
+  }
+  const value = display.kind === 'estimate' ? display.value : null;
+  const primary = value === null ? null : etaPrimaryText(value, referenceUnixSeconds, timeZone);
+  return value === null || primary === null
+    ? 'ETA unknown'
+    : `${primary} · ${ETA_SOURCE_LABELS[value.source]}`;
 }
 
 /** Approximate duration text such as `about 12 min`; never negative. */

@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   ACHIEVEMENT_STATE_ICONS,
   ACHIEVEMENT_STATE_LABELS,
@@ -261,14 +261,79 @@ export interface AchievementToastProps {
   onMarkSeen: () => void;
 }
 
-/** Non-blocking app-wide unlock toast (polite status, no focus capture). */
+const TOAST_VISIBLE_MS = 6000;
+/** Matches the `sb-toast-out` animation duration. */
+const TOAST_EXIT_MS = 300;
+
+/**
+ * Non-blocking app-wide unlock toast (polite status, no focus capture). It
+ * slides away on its own without marking notices seen; a changed set of unseen
+ * goals shows it again.
+ */
 export function AchievementToast({ page, unseenCount, onMarkSeen }: AchievementToastProps) {
   const unseen = unseenCount > 0 ? achievementUnseenGoals(page) : [];
   if (unseen.length === 0) {
     return null;
   }
   return (
-    <div className="sb-toast" role="status" aria-live="polite" data-testid="achievement-toast">
+    <TransientToast
+      key={unseen.map((goal) => goal.slot).join(' ')}
+      unseen={unseen}
+      onMarkSeen={onMarkSeen}
+    />
+  );
+}
+
+function TransientToast({
+  unseen,
+  onMarkSeen,
+}: {
+  unseen: ReturnType<typeof achievementUnseenGoals>;
+  onMarkSeen: () => void;
+}) {
+  const [phase, setPhase] = useState<'shown' | 'leaving' | 'gone'>('shown');
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const remainingMs = useRef(TOAST_VISIBLE_MS);
+  const paused = hovered || focused;
+
+  useEffect(() => {
+    if (paused) {
+      setPhase('shown');
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = setTimeout(() => setPhase('leaving'), remainingMs.current);
+    return () => {
+      clearTimeout(timer);
+      // Never resume with less than a second left to read.
+      remainingMs.current = Math.max(remainingMs.current - (Date.now() - startedAt), 1000);
+    };
+  }, [paused]);
+
+  useEffect(() => {
+    if (phase !== 'leaving') {
+      return;
+    }
+    const timer = setTimeout(() => setPhase('gone'), TOAST_EXIT_MS);
+    return () => clearTimeout(timer);
+  }, [phase]);
+
+  if (phase === 'gone') {
+    return null;
+  }
+  return (
+    <div
+      className="sb-toast"
+      role="status"
+      aria-live="polite"
+      data-testid="achievement-toast"
+      data-state={phase}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
       <span className="ph ph-trophy" aria-hidden="true" />
       <div className="sb-toast-body">
         <strong>Achievement unlocked</strong>

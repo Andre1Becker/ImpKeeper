@@ -127,6 +127,11 @@ describe('activity office view in jsdom', () => {
       screen.getByTestId('office-worker-lead:task-eta-quota').getAttribute('aria-current'),
     ).toBe('true');
     expect(screen.getByTestId('task-detail').textContent).toContain('Sync tide stations');
+    expect(screen.getByTestId('office-worker-detail-eta').textContent).toMatch(/^No ETA/);
+    fireEvent.click(screen.getByTestId('office-worker-lead:task-eta-deadline'));
+    expect(screen.getByTestId('office-worker-detail-eta').textContent).toMatch(
+      /^ca\. .+ · Deadline$/,
+    );
 
     expect(authorityButtons(container)).toHaveLength(0);
     expect(container.textContent).not.toContain(hiddenReasoningMarker);

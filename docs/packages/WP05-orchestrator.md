@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: a production caller for Q275 reversible file changes; Goal ETA (Q253), attempt and slot history and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: a production caller for Q275 reversible file changes; Goal ETA (Q253), attempt and slot history; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
@@ -120,6 +120,15 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Budget:** at most 2 agent-hours, €0; temporary databases only.
 - **Acceptance tests:** five samples against four; waits excluded; failed, cancelled and paused excluded; project and template isolation; bound priority; exhausted estimate unknown; skewed or pruned timeline dropped; Rust payload accepted by the UI rules.
 - [Evidence](evidence/WP05-orchestrator-slices.md#implemented-slice--historical-eta-from-completed-work-fixture-backed)
+
+## Accepted slice — ETA in the Activity office inspector
+
+- **Status:** accepted under the standing owner approval; fixture evidence only; no independent review (read-only presentation).
+- **Objective:** Round 18 Q248, the office inspector as the remaining desktop/web ETA surface.
+- **Non-goals:** Goal ETA, attempt or slot history, ETA on desk cards or speech bubbles, live binding, schema or contract version change.
+- **Allowed files:** design-system ETA, Office view and shell, their tests, ETA contract, this brief and the roadmap row.
+- **Budget:** at most 1 agent-hour, €0.
+- **Evidence:** format, lint and typecheck passed; vitest 523 passed; Playwright 112 passed. The fixtures record no slot-scope value, so the slot line with a value is covered by a unit test only.
 
 ## Investigation slice — failover target quota wait
 
