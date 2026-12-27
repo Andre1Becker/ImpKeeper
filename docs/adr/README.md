@@ -179,3 +179,4 @@
 | [0175](0175-wp02-worker-node-credential.md) | Give worker nodes a hashed bearer credential in separate tables of the session store | accepted |
 | [0176](0176-wp13-web-device-management.md) | Pair phones and manage devices from the web UI: link origin from the allowlist, server-rendered QR modules | accepted |
 | [0177](0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan`: fail-closed search of retained files for every stored credential, printing paths and counts only; runner contract 36 |
+| [0178](0178-wp05-automatic-impact-admission.md) | Admit the runner's tool against a configured impact budget before the provider turn; over budget parks the task until approval and explicit resume | accepted |

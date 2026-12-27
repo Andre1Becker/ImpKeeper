@@ -100,6 +100,19 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - **Independent review fixes:** After wake, the fixture reopens the store and checks the same single handover, attempt 2's binding to it, and persisted `completed` or `blocked` status according to billing authorization. Each matrix case stops and joins both TLS fixtures without consuming the unused reply on revocation. After these fixes, the focused CLI target passed 25 tests (exit 0); format and diff checks also exited 0.
 - **Disposition:** Keep the fixture as regression coverage. No runner behavior or contract change. The wait/requeue paths keep the current attempt and the existing one-switch guard prevents another failover once a handover exists; the reported third attempt and `resume_binding_mismatch` did not occur. Leave the live-path finding open for review or a concrete reproduction; no live evidence or package/gate closure claimed.
 
+## Current slice — automatic impact-budget admission
+
+- **Status:** In progress (standing owner approval).
+- **Proposal:** When the host policy configures an impact budget, the runner and service tool path admits `read_test_report` before dispatch ([ADR 0178](../adr/0178-wp05-automatic-impact-admission.md)). Non-goals: budget UI or product API, other dispatch paths, fork.
+- **Scope and budget:** `impkeeper-orchestrator`, one read method in `impkeeper-storage`, the runner and orchestrator contracts and this brief. Fixture and loopback only; at most 4 agent-hours, EUR 0.
+
+| Acceptance | Check (runner and service fixtures) |
+|---|---|
+| Within budget | admitted and completed, one ledger target |
+| Over budget | `waiting` / `budget`, zero dispatch and provider turns |
+| Approval and resume | exactly one dispatch, also after reopening the store |
+| No budget | unchanged outcome, empty ledger |
+
 ## Result
 
 - [Per-task impact budget result (fixture-backed, independently reviewed, owner accepted)](evidence/WP05-orchestrator-slices.md#per-task-impact-budget-result-fixture-backed-independently-reviewed-owner-accepted)
