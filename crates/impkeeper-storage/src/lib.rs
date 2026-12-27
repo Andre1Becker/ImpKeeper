@@ -36,6 +36,7 @@ pub mod migrations;
 pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
+pub mod registry;
 pub mod replay_view;
 pub mod resources;
 pub mod route_policy;

@@ -1,0 +1,146 @@
+//! `impkeeper project` and `impkeeper profile` (WP18 slice 1).
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use tempfile::tempdir;
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_impkeeper"));
+    command.current_dir(dir).args(&args[..2]);
+    command.args(["--db", "state.db"]);
+    if args[1] == "new" {
+        command.args(["--audit-db", "audit.db"]);
+    }
+    command.args(&args[2..]).output().expect("spawn")
+}
+
+fn json(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("json")
+}
+
+fn refused(output: &Output, label: &str) {
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(label), "{stderr}");
+}
+
+#[test]
+fn flags_create_list_and_audit() {
+    let dir = tempdir().expect("dir");
+    let dir = dir.path();
+    let profile = json(&run(dir, &["profile", "new", "--name", "Helper"]));
+    assert_eq!(
+        profile["created"]["agent_profiles"][0]["autonomy_level"],
+        "autonomous"
+    );
+    let args = [
+        "project",
+        "new",
+        "--name",
+        "App",
+        "--root",
+        "app",
+        "--policy-preset",
+        "standard",
+        "--agent-profile",
+        "helper",
+    ];
+    let created = json(&run(dir, &args));
+    let project = &created["created"]["projects"][0];
+    assert_eq!(project["slug"], "app");
+    assert_eq!(project["data_class"], "confidential");
+    assert!(dir.join("app").is_dir());
+    assert!(Path::new(project["root"].as_str().expect("root")).is_absolute());
+
+    let listed = json(&run(dir, &["project", "list"]));
+    assert_eq!(listed["projects"][0]["slug"], "app");
+    let listed = json(&run(dir, &["profile", "list"]));
+    assert_eq!(listed["agent_profiles"][0]["slug"], "helper");
+
+    refused(&run(dir, &args), "already_exists");
+    let audit = rusqlite::Connection::open(dir.join("audit.db")).expect("audit");
+    let rows: Vec<(String, Option<String>, String)> = audit
+        .prepare("SELECT target, project_id, outcome FROM audit_log ORDER BY seq")
+        .expect("prepare")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        rows[2],
+        ("project new".into(), Some("app".into()), "started".into())
+    );
+    assert_eq!(rows[3].2, "allowed");
+}
+
+#[test]
+fn manifest_dry_run_writes_nothing_and_apply_matches_it() {
+    let dir = tempdir().expect("dir");
+    let dir = dir.path();
+    std::fs::write(
+        dir.join("profiles.toml"),
+        "version = 1\n[[agent_profiles]]\nname = \"Helper\"\ninstructions = \"Be short.\"\n",
+    )
+    .expect("manifest");
+    let plan = json(&run(
+        dir,
+        &["profile", "new", "--manifest", "profiles.toml", "--dry-run"],
+    ));
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["create"]["agent_profiles"][0]["slug"], "helper");
+    assert!(!dir.join("state.db").exists() && !dir.join("audit.db").exists());
+    json(&run(
+        dir,
+        &["profile", "new", "--manifest", "profiles.toml"],
+    ));
+
+    let project = "[[projects]]\nname = \"App\"\nroot = \"app\"\npolicy_preset = \"local_only\"\nagent_profile = \"helper\"\n";
+    std::fs::write(dir.join("p.toml"), format!("version = 1\n{project}")).expect("manifest");
+    let plan = json(&run(
+        dir,
+        &["project", "new", "--manifest", "p.toml", "--dry-run"],
+    ));
+    assert_eq!(plan["create"]["projects"][0]["data_class"], "confidential");
+    assert!(!dir.join("app").exists());
+
+    for (body, label) in [
+        (
+            format!("version = 2\n{project}"),
+            "unsupported_manifest_version",
+        ),
+        (format!("version = 1\n{project}{project}"), "already_exists"),
+        (
+            format!("version = 1\n{project}budget = 1\n"),
+            "invalid_manifest",
+        ),
+        (
+            format!("version = 1\n{project}[[agent_profiles]]\nname = \"X\"\n"),
+            "unexpected_section",
+        ),
+    ] {
+        std::fs::write(dir.join("bad.toml"), body).expect("manifest");
+        refused(
+            &run(dir, &["project", "new", "--manifest", "bad.toml"]),
+            label,
+        );
+    }
+    assert!(!dir.join("app").exists());
+    json(&run(dir, &["project", "new", "--manifest", "p.toml"]));
+    assert!(dir.join("app").is_dir());
+}
+
+/// An installation from before schema 42 is upgraded by the first creation.
+#[test]
+fn creation_accepts_a_database_without_the_registry_schema() {
+    let dir = tempfile::tempdir().expect("dir");
+    let dir = dir.path();
+    std::fs::write(dir.join("state.db"), "").expect("empty database");
+    json(&run(dir, &["profile", "new", "--name", "Helper"]));
+}

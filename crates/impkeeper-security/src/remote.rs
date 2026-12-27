@@ -59,7 +59,7 @@ use crate::product_api::{
     ProductDataError, ProductDataSource, ProductEmergencyReport, ProductEvent,
     ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
     ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
-    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, has_exact_keys,
+    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys,
     pin_change_approval_scope,
 };
 
@@ -1245,6 +1245,8 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "projects", _, "extensions"]
             | ["api", "v1", "emergency-stop"]
+            | ["api", "v1", "projects"]
+            | ["api", "v1", "agent-profiles"]
             | ["api", "v1", "auth", "session"]
     )
 }
@@ -2003,6 +2005,16 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && segments.as_slice() == ["api", "v1", "emergency-stop", "release"]
     {
         return handle_product_emergency_stop_release(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && let ["api", "v1", collection @ ("projects" | "agent-profiles")] = segments.as_slice()
+    {
+        let registry = if *collection == "projects" {
+            RegistryCollection::Projects
+        } else {
+            RegistryCollection::AgentProfiles
+        };
+        return handle_product_registry(shared, request, auth, registry, path);
     }
     if segments.len() < 5
         || segments[0] != "api"
@@ -3277,6 +3289,82 @@ fn handle_product_steer(
 }
 
 /// Fixed product actor string recorded on emergency-stop history rows.
+/// Contract-version-19 instance-level project and agent profile routes
+/// (registry contracts): owner only, for reads too, because records carry local
+/// paths and instructions. Creating a record grants no session any project.
+fn handle_product_registry(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    collection: RegistryCollection,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let (status, body) = match request.method.as_str() {
+        "GET" => {
+            let Some(product) = &shared.product else {
+                return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+            };
+            let Ok(body) = product.registry_list(collection) else {
+                return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+            };
+            (200, body)
+        }
+        "POST" => {
+            let Some(control) = &shared.product_control else {
+                return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+            };
+            let Ok(draft) = serde_json::from_slice::<Value>(&request.body) else {
+                return deny(400, PRODUCT_ERROR_INVALID_BODY);
+            };
+            // A draft the redactor would change is refused, never stored.
+            if !shared
+                .redactor
+                .redact_json(&draft)
+                .is_ok_and(|redacted| redacted == draft)
+            {
+                return deny(400, PRODUCT_ERROR_INVALID_BODY);
+            }
+            // Audit before mutation: without an audit row nothing is created.
+            let record = |outcome: &str, project: Option<&str>| {
+                shared.audit.append(AuditInput {
+                    project_id: project.map(str::to_string),
+                    actor: auth.session.device_id.clone(),
+                    action: AuditAction::PolicyChange,
+                    target: path.to_string(),
+                    outcome: outcome.to_string(),
+                    detail: json!({"name": draft.get("name")}),
+                })
+            };
+            if record("started", None).is_err() {
+                return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+            }
+            match control.registry_create(collection, draft.clone()) {
+                Ok(body) => {
+                    let _ = record("allowed", body["project"]["slug"].as_str());
+                    (201, body)
+                }
+                Err(error) => return deny(error.status, error.label),
+            }
+        }
+        _ => return HttpResponse::json(404, json!({"error": "not found"})),
+    };
+    if !shared
+        .redactor
+        .redact_json(&body)
+        .is_ok_and(|redacted| redacted == body)
+    {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    HttpResponse::json(status, body)
+}
+
 fn product_emergency_actor(auth: &AuthOutcome) -> String {
     format!("remote:{}", auth.session.device_id)
 }
@@ -11011,7 +11099,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 18);
+            assert_eq!(value["contract_version"], 19);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11095,7 +11183,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 18);
+            assert_eq!(member["contract_version"], 19);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11317,7 +11405,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 18,
+                        "contract_version": 19,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -12585,6 +12673,98 @@ mod tests {
                     "canary checkpoint reached audit storage {path:?}"
                 );
             }
+        }
+
+        #[test]
+        fn product_api_registry_is_owner_only_audited_and_validated() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let writer = open_writer(&clock, &db_path, 53);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            for path in ["/api/v1/projects", "/api/v1/agent-profiles"] {
+                for method in ["GET", "POST"] {
+                    let (status, _, _) = anonymous.send_raw(method, path, &[], b"{}");
+                    assert_eq!(status, 401, "anonymous {method} {path}");
+                }
+            }
+
+            let root = dir.path().join("app");
+            let project = json!({
+                "name": "App", "root": root, "policy_preset": "standard",
+                "agent_profile": "helper"
+            })
+            .to_string();
+            let post = |owner: &mut TlsClient, path: &str, body: &str| {
+                let (status, _, response) = owner.send_raw("POST", path, &[], body.as_bytes());
+                (status, serde_json::from_slice::<Value>(&response).unwrap())
+            };
+            let (status, body) = post(&mut owner, "/api/v1/projects", &project);
+            assert_eq!(
+                (status, body),
+                (409, json!({"error": "unknown_agent_profile"}))
+            );
+            let (status, body) = post(&mut owner, "/api/v1/agent-profiles", r#"{"name":"Helper"}"#);
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(body["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(body["agent_profile"]["autonomy_level"], "autonomous");
+            let (status, body) = post(&mut owner, "/api/v1/projects", &project);
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(body["project"]["data_class"], "confidential");
+            assert!(root.is_dir());
+            assert!(writer.has_project("app").unwrap());
+
+            let secret = json!({"name": "Leak", "instructions": CANARY}).to_string();
+            for (request, status_expected, label) in [
+                (project.as_str(), 409, "already_exists"),
+                (r#"{"name":"X"}"#, 400, "invalid_body"),
+            ] {
+                let (status, body) = post(&mut owner, "/api/v1/projects", request);
+                assert_eq!((status, body), (status_expected, json!({"error": label})));
+            }
+            for request in [secret.as_str(), r#"{"name":"X","overrides":{}}"#] {
+                let (status, body) = post(&mut owner, "/api/v1/agent-profiles", request);
+                assert_eq!((status, body), (400, json!({"error": "invalid_body"})));
+            }
+
+            for (path, key) in [
+                ("/api/v1/projects", "projects"),
+                ("/api/v1/agent-profiles", "agent_profiles"),
+            ] {
+                let (status, _, response) = owner.send_raw("GET", path, &[], b"");
+                assert_eq!(status, 200);
+                let value: Value = serde_json::from_slice(&response).unwrap();
+                assert_keys(&value, &["contract_version", key, "truncated"]);
+                assert_eq!(value[key].as_array().unwrap().len(), 1);
+            }
+
+            server.shared.sessions.execute_for_test(&format!(
+                "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                owner.session_id
+            ));
+            for method in ["GET", "POST"] {
+                let (status, _, _) = owner.send_raw(method, "/api/v1/projects", &[], b"{}");
+                assert_eq!(status, 403, "non-owner {method}");
+            }
+            server.shared.sessions.revoke(&owner.session_id).unwrap();
+            let (status, _, _) = owner.send_raw("GET", "/api/v1/projects", &[], b"");
+            assert_eq!(status, 401, "revoked");
+            server.shutdown();
+
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let created: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'policy_change' AND outcome = 'allowed'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(created, 2);
         }
 
         #[test]

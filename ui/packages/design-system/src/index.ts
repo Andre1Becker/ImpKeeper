@@ -8,6 +8,8 @@ export * from './layout';
 export * from './events';
 export * from './live-devices';
 export * from './components/LiveDevices';
+export * from './live-registry';
+export * from './components/LiveRegistry';
 export * from './replay';
 export * from './activity';
 export * from './fixtures';

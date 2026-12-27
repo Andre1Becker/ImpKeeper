@@ -49,6 +49,7 @@ use impkeeper_storage::error::StorageError;
 use impkeeper_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use impkeeper_storage::orchestrator::SteerUpdate;
 use impkeeper_storage::quota::QuotaSnapshot;
+use impkeeper_storage::registry::RegistryError;
 use impkeeper_storage::route_pin_change_required;
 use impkeeper_storage::route_policy::RouteScopeSetting;
 use serde::{Deserialize, Serialize};
@@ -61,7 +62,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 18;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 19;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -796,7 +797,62 @@ impl ProductExtensionsList {
     }
 }
 
+/// Contract-version-19 instance-level registry collections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryCollection {
+    Projects,
+    AgentProfiles,
+}
+
+/// A refused registry creation: HTTP status and fixed label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProductRegistryError {
+    pub status: u16,
+    pub label: &'static str,
+}
+
+/// Records listed per registry response; `truncated` marks more.
+pub const PRODUCT_REGISTRY_LIST_LIMIT: usize = 200;
+
+const REGISTRY_UNAVAILABLE: ProductRegistryError = ProductRegistryError {
+    status: 503,
+    label: PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+};
+
+fn registry_error(error: RegistryError) -> ProductRegistryError {
+    let status = match error {
+        RegistryError::Invalid(_) => 400,
+        RegistryError::AlreadyExists | RegistryError::UnknownAgentProfile => 409,
+        RegistryError::Sqlite(_) => return REGISTRY_UNAVAILABLE,
+    };
+    ProductRegistryError {
+        status,
+        label: error.label(),
+    }
+}
+
+fn registry_list_body<T: serde::Serialize>(key: &str, mut rows: Vec<T>) -> Value {
+    let truncated = rows.len() > PRODUCT_REGISTRY_LIST_LIMIT;
+    rows.truncate(PRODUCT_REGISTRY_LIST_LIMIT);
+    json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        key: rows,
+        "truncated": truncated,
+    })
+}
+
+fn registry_draft<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, ProductRegistryError> {
+    serde_json::from_value(body).map_err(|_| ProductRegistryError {
+        status: 400,
+        label: PRODUCT_ERROR_INVALID_BODY,
+    })
+}
+
 pub trait ProductDataSource: Send + Sync {
+    /// Contract-version-19 list response body of one registry collection.
+    fn registry_list(&self, _collection: RegistryCollection) -> Result<Value, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
     /// Returns at most `PRODUCT_TASK_LIST_LIMIT + 1` tasks in ascending
     /// `task_id` order (the caller derives the truncation flag and the cap).
     fn list_tasks(&self, project_id: &str) -> Result<Vec<ProductTask>, ProductDataError>;
@@ -878,6 +934,20 @@ fn map_storage_error(error: StorageError) -> ProductDataError {
 }
 
 impl ProductDataSource for StorageProductData {
+    fn registry_list(&self, collection: RegistryCollection) -> Result<Value, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let limit = PRODUCT_REGISTRY_LIST_LIMIT + 1;
+        match collection {
+            RegistryCollection::Projects => db
+                .list_projects(limit)
+                .map(|rows| registry_list_body("projects", rows)),
+            RegistryCollection::AgentProfiles => db
+                .list_agent_profiles(limit)
+                .map(|rows| registry_list_body("agent_profiles", rows)),
+        }
+        .map_err(|_| ProductDataError::Unavailable)
+    }
+
     fn list_tasks(&self, project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
         let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
         let tasks = db
@@ -1478,6 +1548,15 @@ impl ProductEmergencyReport {
 /// binding of every task submission and the contract-version-6 pause
 /// safe-point checkpoint supplied in the control request.
 pub trait ProductControlSource: Send + Sync {
+    /// Contract-version-19 creation of one registry record; the body is the
+    /// registry draft and the answer the create response body.
+    fn registry_create(
+        &self,
+        _collection: RegistryCollection,
+        _draft: Value,
+    ) -> Result<Value, ProductRegistryError> {
+        Err(REGISTRY_UNAVAILABLE)
+    }
     /// Contract-version-11 required goal submission: the goal is always
     /// present and non-empty, and the storage task plus retained initial
     /// step-0 checkpoint are created in one immediate transaction.
@@ -1732,6 +1811,32 @@ fn map_control_error(error: StorageError) -> ProductControlError {
 }
 
 impl ProductControlSource for StorageProductControl {
+    fn registry_create(
+        &self,
+        collection: RegistryCollection,
+        draft: Value,
+    ) -> Result<Value, ProductRegistryError> {
+        let mut db = self.db.lock().map_err(|_| REGISTRY_UNAVAILABLE)?;
+        let now = self.clock.now_unix_seconds();
+        let (key, record) = match collection {
+            RegistryCollection::Projects => (
+                "project",
+                json!(
+                    db.create_project(&registry_draft(draft)?, now)
+                        .map_err(registry_error)?
+                ),
+            ),
+            RegistryCollection::AgentProfiles => (
+                "agent_profile",
+                json!(
+                    db.create_agent_profile(&registry_draft(draft)?, now)
+                        .map_err(registry_error)?
+                ),
+            ),
+        };
+        Ok(json!({"contract_version": PRODUCT_API_CONTRACT_VERSION, key: record}))
+    }
+
     fn submit_task(
         &self,
         project_id: &str,

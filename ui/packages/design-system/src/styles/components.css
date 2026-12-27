@@ -3182,6 +3182,7 @@ pre {
   min-width: 0;
 }
 .sb-live-field input,
+.sb-live-field select,
 .sb-live-field textarea {
   font: inherit;
   color: var(--text);
@@ -3232,6 +3233,7 @@ pre {
 .sb-live-button:focus-visible,
 .sb-live-task:focus-visible,
 .sb-live-field input:focus-visible,
+.sb-live-field select,
 .sb-live-field textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

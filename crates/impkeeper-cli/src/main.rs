@@ -29,6 +29,7 @@ mod pool_fixture;
 mod provider_consent;
 mod provider_fixture;
 mod provider_route;
+mod registry_command;
 mod run;
 mod runtime_fixture;
 mod security_fixture;
@@ -136,6 +137,10 @@ enum Command {
         scenario: runtime_fixture::Scenario,
     },
     /// Run one eligible durable task through the headless runner on a loopback provider route.
+    /// Create and list projects.
+    Project(registry_command::ProjectArgs),
+    /// Create and list agent profiles.
+    Profile(registry_command::ProfileArgs),
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
     Serve(Box<serve::ServeArgs>),
@@ -331,6 +336,18 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::RuntimeFixture { scenario } => {
             println!("{}", runtime_fixture::run(scenario)?);
+        }
+        Command::Project(args) => {
+            println!(
+                "{}",
+                serde_json::to_string(&registry_command::project(args)?)?
+            );
+        }
+        Command::Profile(args) => {
+            println!(
+                "{}",
+                serde_json::to_string(&registry_command::profile(args)?)?
+            );
         }
         Command::Run(args) => {
             let outcome = run::run_command(&args)?;

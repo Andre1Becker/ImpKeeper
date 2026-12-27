@@ -1,0 +1,327 @@
+//! `impkeeper project` and `impkeeper profile` (WP18 slice 1, registry
+//! contracts). Creation is an owner action on the service host and is audited
+//! before and after the write.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clap::{Args, Subcommand};
+use impkeeper_core::clock::{Clock, SystemClock};
+use impkeeper_core::ids::SystemRandom;
+use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
+use impkeeper_storage::db::Database;
+use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+type Failure = Box<dyn std::error::Error>;
+
+const MANIFEST_VERSION: u32 = 1;
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const LIST_LIMIT: usize = 1000;
+
+/// Versioned manifest; the sections are shared with the later `setup` command.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    #[serde(default)]
+    agent_profiles: Vec<AgentProfileDraft>,
+    #[serde(default)]
+    projects: Vec<ProjectDraft>,
+}
+
+#[derive(Debug, Args)]
+pub struct Target {
+    /// State database.
+    #[arg(long)]
+    db: PathBuf,
+    /// Audit database, separate from the state database.
+    #[arg(long)]
+    audit_db: PathBuf,
+    /// Show the validated records without writing anything.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    command: ProjectCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// Create a project from flags or a manifest.
+    New(NewProject),
+    /// List projects.
+    List {
+        #[arg(long)]
+        db: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct NewProject {
+    #[command(flatten)]
+    target: Target,
+    #[arg(long, conflicts_with_all = ["name", "slug", "root", "policy_preset", "agent_profile"])]
+    manifest: Option<PathBuf>,
+    #[arg(long, required_unless_present = "manifest")]
+    name: Option<String>,
+    /// Project id; derived from the name when absent.
+    #[arg(long)]
+    slug: Option<String>,
+    /// Existing directory, or a new one inside an existing directory.
+    #[arg(long, required_unless_present = "manifest")]
+    root: Option<String>,
+    /// local_only, approved_providers, standard or restricted.
+    #[arg(long, required_unless_present = "manifest")]
+    policy_preset: Option<String>,
+    #[arg(long, required_unless_present = "manifest")]
+    agent_profile: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    #[command(subcommand)]
+    command: ProfileCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileCommand {
+    /// Create an agent profile from flags or a manifest.
+    New(NewProfile),
+    /// List agent profiles.
+    List {
+        #[arg(long)]
+        db: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct NewProfile {
+    #[command(flatten)]
+    target: Target,
+    #[arg(long, conflicts_with_all = ["name", "slug", "instructions", "preferred_model", "autonomy_level"])]
+    manifest: Option<PathBuf>,
+    #[arg(long, required_unless_present = "manifest")]
+    name: Option<String>,
+    #[arg(long)]
+    slug: Option<String>,
+    /// Persona and instructions.
+    #[arg(long)]
+    instructions: Option<String>,
+    #[arg(long)]
+    preferred_model: Option<String>,
+    /// observer, assistant, developer, operator or autonomous (default).
+    #[arg(long)]
+    autonomy_level: Option<String>,
+}
+
+fn manifest(path: &Path) -> Result<Manifest, Failure> {
+    let size = std::fs::metadata(path)
+        .map_err(|_| "manifest unreadable")?
+        .len();
+    if size > MAX_MANIFEST_BYTES {
+        return Err("invalid_manifest: too large".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|_| "manifest unreadable")?;
+    let manifest: Manifest =
+        toml::from_str(&text).map_err(|error| format!("invalid_manifest: {}", error.message()))?;
+    if manifest.version != MANIFEST_VERSION {
+        return Err("unsupported_manifest_version".into());
+    }
+    Ok(manifest)
+}
+
+/// Manifest roots are relative to the manifest, flag roots to the current
+/// directory.
+fn absolute(base: &Path, root: &str) -> Result<String, Failure> {
+    if root.is_empty() {
+        return Err("invalid_root".into());
+    }
+    std::path::absolute(base.join(root))
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_string))
+        .ok_or_else(|| "invalid_root".into())
+}
+
+pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
+    let new = match args.command {
+        ProjectCommand::List { db } => {
+            return Ok(json!({"projects": read(&db)?.list_projects(LIST_LIMIT)?}));
+        }
+        ProjectCommand::New(new) => new,
+    };
+    let (mut drafts, base) = match &new.manifest {
+        Some(path) => {
+            let manifest = manifest(path)?;
+            if !manifest.agent_profiles.is_empty() {
+                return Err("unexpected_section: agent_profiles".into());
+            }
+            let base = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            (manifest.projects, base)
+        }
+        None => (
+            vec![ProjectDraft {
+                name: new.name.unwrap_or_default(),
+                slug: new.slug,
+                root: new.root.unwrap_or_default(),
+                policy_preset: new.policy_preset.unwrap_or_default(),
+                agent_profile: new.agent_profile.unwrap_or_default(),
+            }],
+            PathBuf::new(),
+        ),
+    };
+    for draft in &mut drafts {
+        draft.root = absolute(&base, &draft.root)?;
+    }
+
+    // Validate every entry before the first write.
+    let existing = existing(&new.target.db)?;
+    let mut planned = Vec::new();
+    let mut slugs = HashSet::new();
+    for draft in &drafts {
+        let project = draft.resolve(SystemClock.now_unix_seconds())?;
+        let (known_profile, taken) = match &existing {
+            Some(db) => (
+                db.has_agent_profile(&project.agent_profile)?,
+                db.has_project(&project.slug)?,
+            ),
+            None => (false, false),
+        };
+        if !known_profile {
+            return Err("unknown_agent_profile".into());
+        }
+        if taken || !slugs.insert(project.slug.clone()) {
+            return Err("already_exists".into());
+        }
+        planned.push(project);
+    }
+    apply(&new.target, "projects", &planned, |db, audit| {
+        let mut created = Vec::new();
+        for (draft, plan) in drafts.iter().zip(&planned) {
+            let detail = json!({
+                "policy_preset": plan.policy_preset,
+                "agent_profile": plan.agent_profile,
+            });
+            record(audit, "project new", Some(&plan.slug), "started", &detail)?;
+            let project = db.create_project(draft, plan.created_at)?;
+            record(audit, "project new", Some(&plan.slug), "allowed", &detail)?;
+            created.push(project);
+        }
+        Ok(created)
+    })
+}
+
+pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
+    let new = match args.command {
+        ProfileCommand::List { db } => {
+            return Ok(json!({"agent_profiles": read(&db)?.list_agent_profiles(LIST_LIMIT)?}));
+        }
+        ProfileCommand::New(new) => new,
+    };
+    let drafts = match &new.manifest {
+        Some(path) => {
+            let manifest = manifest(path)?;
+            if !manifest.projects.is_empty() {
+                return Err("unexpected_section: projects".into());
+            }
+            manifest.agent_profiles
+        }
+        None => vec![AgentProfileDraft {
+            name: new.name.unwrap_or_default(),
+            slug: new.slug,
+            instructions: new.instructions,
+            preferred_model: new.preferred_model,
+            autonomy_level: new.autonomy_level,
+        }],
+    };
+    let existing = existing(&new.target.db)?;
+    let mut planned = Vec::new();
+    let mut slugs = HashSet::new();
+    for draft in &drafts {
+        let profile = draft.resolve(SystemClock.now_unix_seconds())?;
+        let taken = match &existing {
+            Some(db) => db.has_agent_profile(&profile.slug)?,
+            None => false,
+        };
+        if taken || !slugs.insert(profile.slug.clone()) {
+            return Err("already_exists".into());
+        }
+        planned.push(profile);
+    }
+    apply(&new.target, "agent_profiles", &planned, |db, audit| {
+        let mut created = Vec::new();
+        for (draft, plan) in drafts.iter().zip(&planned) {
+            let detail = json!({
+                "agent_profile": plan.slug,
+                "autonomy_level": plan.autonomy_level,
+            });
+            record(audit, "profile new", None, "started", &detail)?;
+            let profile = db.create_agent_profile(draft, plan.created_at)?;
+            record(audit, "profile new", None, "allowed", &detail)?;
+            created.push(profile);
+        }
+        Ok(created)
+    })
+}
+
+/// The database to validate against; `None` while it has no registry yet (the
+/// write path migrates it).
+fn existing(db: &Path) -> Result<Option<Database>, Failure> {
+    if !db.exists() {
+        return Ok(None);
+    }
+    let db = read(db)?;
+    Ok(db.schema_version().is_ok_and(|v| v >= 42).then_some(db))
+}
+
+fn read(db: &Path) -> Result<Database, Failure> {
+    Database::open_read_only(db).map_err(|_| "state database unavailable".into())
+}
+
+/// Reports the plan for a dry run; otherwise opens both databases and writes.
+fn apply<T: Serialize>(
+    target: &Target,
+    section: &str,
+    planned: &[T],
+    write: impl FnOnce(&mut Database, &AuditLog) -> Result<Vec<T>, Failure>,
+) -> Result<Value, Failure> {
+    if planned.is_empty() {
+        return Err("invalid_manifest: nothing to create".into());
+    }
+    if target.dry_run {
+        return Ok(json!({"dry_run": true, "create": {section: planned}}));
+    }
+    if std::path::absolute(&target.db)? == std::path::absolute(&target.audit_db)? {
+        return Err("audit database must differ from the state database".into());
+    }
+    let audit = AuditLog::open(&target.audit_db, Arc::new(SystemClock))
+        .map_err(|_| "audit database unavailable; nothing changed")?;
+    let mut db = Database::open_migrated(&target.db, &SystemClock, &mut SystemRandom)?;
+    let created = write(&mut db, &audit)?;
+    Ok(json!({"dry_run": false, "created": {section: created}}))
+}
+
+fn record(
+    audit: &AuditLog,
+    target: &str,
+    project: Option<&str>,
+    outcome: &str,
+    detail: &Value,
+) -> Result<(), Failure> {
+    audit
+        .append(AuditInput {
+            project_id: project.map(str::to_string),
+            actor: "operator-host".into(),
+            action: AuditAction::PolicyChange,
+            target: target.into(),
+            outcome: outcome.into(),
+            detail: detail.clone(),
+        })
+        .map(|_| ())
+        .map_err(|_| "audit write failed".into())
+}
