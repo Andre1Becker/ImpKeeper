@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Manifest version | 1 |
-| SQLite schema | 42 (`migrations/0042_project_registry.sql`) |
+| SQLite schema | 47 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`) |
 | Product API | contract 19 |
 | Owner | [WP18](../packages/WP18-conversations.md), slice 1 |
 | Decision | [ADR 0185](../adr/0185-wp18-project-registry.md) |
@@ -30,12 +30,31 @@ Records of projects and agent profiles, their CLI and their product API routes. 
 | `policy_preset` | required: `local_only`, `approved_providers`, `standard`, `restricted` (Q34) |
 | `data_class` | `confidential` (Q278); not selectable |
 | `agent_profile` | required slug of an existing agent profile; a profile may serve several projects |
+| `indexing` | optional; see Indexing filters |
 
 `custom` is refused for both presets and levels because it has no definition yet. Both records carry `created_at`.
 
 Slugs compare case-insensitively (ASCII) for projects and profiles; a project stores its profile's spelling.
 
+### Profile inheritance
+
+A project stores the slug of its agent profile and no override of a profile value. `instructions`, `preferred_model` and `autonomy_level` are inherited by reference: they are read from the profile when used, not copied into the project. Today only the chat service reads them (instructions and preferred model); nothing enforces the autonomy level. `policy_preset` and `data_class` belong to the project. The other Q296 profile defaults (routing mode, effort, budgets, workspace preset, enabled extensions) are not stored yet. Copying a profile (terminal only) copies the three fields into a new independent record.
+
+### Indexing filters
+
+Knowledge indexing is opt-in (Q304). A project without `indexing` has not opted in. `indexing` is `{include, exclude}`: two lists of at most 32 glob patterns each, both optional, default empty. A pattern is 1–256 characters without control characters, surrounding whitespace or backslash, is relative (no leading `/`, no `..` segment, no `://`) and is stored as written; otherwise `invalid_indexing`, or `secret_in_record` by the secret screen below. In a manifest:
+
+```toml
+[projects.indexing]
+include = ["src/**"]
+exclude = ["**/*.snap"]
+```
+
+The values are **stored only**. No production path indexes a project yet, so nothing reads or enforces them; the [project index](project-knowledge-contracts.md#project-source-index-and-default-exclusions) takes path prefixes from its caller and applies its default exclusions regardless.
+
 ### Root limits
+
+A root names a local directory. Before it is joined to a base directory, a value is `invalid_root` when, after leading whitespace, it starts with two slashes or backslashes (network and UNC forms) or has a `:` before its first `/` (`scheme://…`, `host:path`, `user@host:path`). Write a relative directory whose first segment contains `:` as `./name:x`. A network filesystem mounted at a local path is not detected.
 
 After canonicalization a root is `invalid_root`, and no directory is created, when it is `/`, the home directory of the creating process or a directory above it, equals, contains or lies inside a protected file, or equals, contains or lies inside another project's root. Protected files are the state database and its default session store (`<db>.sessions`), the CLI's `--audit-db`, and on the service the audit database, session and enrollment stores and files, TLS files, socket, stop file, provider route file, vault, vault passphrase file, grant store, broker audit and capability databases and CA file. The CLI and the service also protect the enrollment token, vault and vault passphrase files recorded by [`setup`](setup-contracts.md) in the state database. Neither is told of vault files that setup did not record, and the CLI is not told of a non-default session store, so keep those outside project roots. The check runs at creation only.
 
@@ -45,7 +64,7 @@ After canonicalization a root is `invalid_root`, and no directory is created, wh
 
 ### Secret screen
 
-Name, slug, instructions and preferred model are refused as `secret_in_record` when they hold a private key block, a JSON web token, or a token starting `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `AKIA` or `AIza` at that provider's usual length. Not detected: passwords, any other key format, encoded or split values. The API also refuses (`invalid_body`) drafts containing a secret registered with the service's redactor; the CLI has no registered secrets.
+Name, slug, instructions, preferred model and indexing patterns are refused as `secret_in_record` when they hold a private key block, a JSON web token, or a token starting `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `AKIA` or `AIza` at that provider's usual length. Not detected: passwords, any other key format, encoded or split values. The API also refuses (`invalid_body`) drafts containing a secret registered with the service's redactor; the CLI has no registered secrets.
 
 ## CLI
 

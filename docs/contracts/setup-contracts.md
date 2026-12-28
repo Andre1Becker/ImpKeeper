@@ -132,6 +132,10 @@ Without a `[provider]` section the result and `--dry-run` carry `no_route_reason
 
 Limits: the terminal wizard asks for neither section and cannot finish a partial setup whose `projects` step recorded one with `source` `manifest`. A row written by an interrupted run stays when the sections that needed it are then removed before the `projects` step is recorded; it only narrows. The record can then read `local_only: false` while the stored row still restricts, for example after a `local_only` run is replaced by a `[provider]` manifest, where the row denies chat replies through that provider. Rows cover only the manifest's projects: a later `project new` gets none, so neither `local_only` nor the paid fallback denial applies to it. The `local_only` default deviates from a literal reading of Q299 (see above).
 
+## Extension selection
+
+Setup installs and activates no extension. The `projects` step records the Q299 skip default `extensions: {"enabled": [], "source": "default"}`; a record written before this value existed resumes as that default. There is no extension section: an `[extensions]` table, or an extension key in a project or agent profile entry, is an unknown key (`invalid_manifest`) and writes nothing. Selecting extensions stays with WP09.
+
 ## Steps
 
 The whole manifest is validated before the first write. The steps then run in this order and each commits on its own:
