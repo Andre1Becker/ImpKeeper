@@ -187,11 +187,13 @@ Proposal under standing owner approval (Round 25 Q297/Q301): let the browser see
 
 Scope: `impkeeper-storage` setup module, `impkeeper-security` product API and remote routes with tests, version expectations (`scripts/mvp`, tests, golden fixture), the design-system live client and a notice component, product API, interface and setup contracts, this brief. Versions: product API 23 to 24, UI contract 53 to 54. Budget: one local implementation, fixture tests and CI; no live provider calls or paid product use. Acceptance: a route test for absent, partial, awaiting activation, activated, unreadable, unauthenticated and non-owner requests without step details; one UI unit test and one e2e case at phone width; `cargo fmt`, `clippy -D warnings`, targeted `cargo test`, UI format, lint, typecheck, unit and e2e.
 
-Local evidence (fixtures only): `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p impkeeper-storage -p impkeeper-security -p impkeeper-cli` 829 passed; UI format, lint, typecheck and policy check clean; Vitest 557 tests (two failures fixed and their files rerun); Playwright with system Chromium 117 tests (nine request allow-lists updated and rerun). No independent review yet.
+Local evidence (fixtures only): `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p impkeeper-storage -p impkeeper-security -p impkeeper-cli` 829 passed; UI format, lint, typecheck and policy check clean; Vitest 557 tests (two failures fixed and their files rerun); Playwright with system Chromium 117 tests (nine request allow-lists updated and rerun). Independent review required changes (bare `doctor` command in the notice, notice hidden by a failed re-check, doc comment, untested audit claim, non-JSON body); all fixed in `3b7aa17`, fixes not re-reviewed, checked by the focused route and UI tests, typecheck, lint and clippy for `impkeeper-security`.
+
+Accepted 2026-12-28 under standing owner approval: [PR #17](https://github.com/Andre1Becker/ImpKeeper/pull/17), [CI run 52325168144](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52325168144) on `3b7aa17ce2a63156f120f261c23b0544acae053f`, all four jobs passed. Fixture evidence only. The browser wizard, setup writes and first-connect trigger remain open; this slice closes no gate.
 
 ## Slice history
 
-- [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — implemented 2026-12-28 with fixture evidence; CI pending
+- [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Shared first-run progress](#slice-8--shared-first-run-progress) — accepted 2026-12-28 with fixture evidence
 - [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Activation enforcement](#slice-6--activation-enforcement) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
