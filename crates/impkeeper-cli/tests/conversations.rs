@@ -618,11 +618,45 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     assert!(progress.contains(&json!("citation_verified")), "{entry}");
     // The confirmed report citation, not the model's answer text.
     let result = &entry["result"];
-    assert_eq!(result.as_object().expect("result").len(), 3, "{entry}");
-    assert!(result["test"].is_string() && result["file"].is_string());
-    assert!(result["line"].as_u64().is_some_and(|line| line > 0));
+    assert_eq!(
+        result,
+        &serde_json::from_str::<Value>(REPORT).expect("report")
+    );
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(&detail["tasks"], &json!([entry]));
+
+    // A receipt that cannot be shown unchanged is `null`, never a failed read.
+    let journal = rusqlite::Connection::open(dir.path().join("state.sqlite")).expect("journal");
+    let receipt: String = journal
+        .query_row(
+            "SELECT receipt_json FROM journal WHERE task_id = 'task-chat'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("receipt");
+    // The service redacts its own enrollment token.
+    let secret = json!({"report": {
+        "test": "rejects_empty_name",
+        "file": format!("src/{TOKEN}-3"),
+        "line": 1,
+    }});
+    let set_receipt = |value: &str| {
+        journal
+            .execute(
+                "UPDATE journal SET receipt_json = ?1 WHERE task_id = 'task-chat'",
+                [value],
+            )
+            .expect("tamper");
+    };
+    for bad in [secret.to_string(), r#"{"report":{}}"#.to_string()] {
+        set_receipt(&bad);
+        let (status, detail) = service.call("GET", &format!("/{id}"), "");
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["tasks"][0]["result"], Value::Null, "{detail}");
+        let frames = service.events(id, &start, task_is("completed"));
+        assert_eq!(frames.last().unwrap()["task"]["result"], Value::Null);
+    }
+    set_receipt(&receipt);
 
     // The emergency stop refuses the start and nothing is written.
     let mut random = DeterministicRandom::new(4);

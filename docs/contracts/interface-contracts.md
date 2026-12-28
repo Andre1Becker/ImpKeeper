@@ -20,7 +20,7 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
 | Interface contract | `UI_CONTRACT_VERSION = 53` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 22` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 23` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
 | Latest change | Version 53, 2026-12-28: confirmed task results in the chat window |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
