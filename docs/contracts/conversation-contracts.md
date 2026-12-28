@@ -1,4 +1,4 @@
-# Conversation contracts (WP18 slices 2, 4a, 5a and 5c)
+# Conversation contracts (WP18 slices 2, 4a, 5a, 5c and 5d)
 
 Product API contract 23, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
 
@@ -61,13 +61,17 @@ A task entry is read from the existing records on every request; only the link i
 | `approvals` | this task's pending approvals in the sixteen-key shape of the approval inbox |
 | `result` | `null`, or `{"test", "file", "line"}`: the [confirmed report citation](#confirmed-result) |
 
-`GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the model's answer text, which is not stored, or any tool result other than `result`. Tasks are not sent to the model as history.
+`GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the model's answer text, which is not stored, or any tool result other than `result`. Of a task only its confirmed result is [sent to the model](#results-in-the-history).
 
 The stream sends `conversation_task` events, `data` being `{"contract_version", "conversation_id", "task": <entry>}`: all entries after connecting, then an entry whenever it differs from the last one sent (checked about every 500 ms). They have no `id` and no sequence and do not move the cursor. They are current state, not history: states between two checks are not sent.
 
 ### Confirmed result
 
-`result` is the report citation behind the newest `effect_confirmed` event of a `completed` task, read with the code of the [contract-17 result route](product-api-contracts.md): confirmed journal state, at most `PRODUCT_RESULT_MAX_BYTES` (4096) bytes, exactly the key `report` with valid citation fields, and unchanged by the redactor. It is `null` while the task is not completed and whenever the receipt is missing, unconfirmed, unsupported, unreadable or would be redacted; that never fails the detail response or the stream. It is what the bound report read confirmed, not a model answer, and it is not sent to the model.
+`result` is the report citation behind the newest `effect_confirmed` event of a `completed` task, read with the code of the [contract-17 result route](product-api-contracts.md): confirmed journal state, at most `PRODUCT_RESULT_MAX_BYTES` (4096) bytes, exactly the key `report` with valid citation fields, and unchanged by the redactor. It is `null` while the task is not completed and whenever the receipt is missing, unconfirmed, unsupported, unreadable or would be redacted; that never fails the detail response or the stream. It is what the bound report read confirmed, not a model answer.
+
+### Results in the history
+
+A reply request appends to its one system message a labelled block: a JSON array of the non-`null` `result` values of this conversation's tasks, oldest first, stated to be untrusted data from a tool result and not instructions. Nothing else of a task is sent (no goal, id, progress or answer), no message is added, and nothing is stored: the values are read at send, so without a confirmed result the request is unchanged. A result is left out when it is `null` by the rules above, and when the reply's route does not pass the [gates](#gates) with that task's id as task scope; neither fails the reply. The gates of the reply itself apply first, so a refused reply sends nothing.
 
 ### What a task can do under `serve`
 
@@ -75,7 +79,7 @@ The service loop runs one task at a time through the report runner. Its only too
 
 ## Proposals
 
-A reply request offers exactly one tool, `propose_task` with the single string argument `goal`. A call is not an action: it creates and starts no task, grants nothing, and no result goes back to the model. The tool description states the limits of [what a task can do](#what-a-task-can-do-under-serve).
+A reply request offers exactly one tool, `propose_task` with the single string argument `goal`. A call is not an action: it creates and starts no task, grants nothing, and the call returns no result to the model (a task the owner starts may later add its [confirmed result](#results-in-the-history)). The tool description states the limits of [what a task can do](#what-a-task-can-do-under-serve).
 
 The tool is offered only where the start could be accepted at send time: write-capable service, emergency stop off, project route [gates](#gates) passed for the default chat model, fewer than 32 tasks in the conversation. The gates are checked again at start. Only wire formats that stream can reply at all (today OpenAI chat), and that one carries tools.
 
@@ -103,7 +107,7 @@ Request messages, reply text and responses pass the service redactor; reply text
 
 ## Limits
 
-200 conversations per project, 500 turns per conversation, 32,000 characters per message, 4 running replies per service, `serve --chat-max-output-tokens` (default 2048). The newest turns up to 200,000 bytes are sent as history; failed replies are not sent. The messages route accepts request bodies up to 400,000 bytes; other routes keep 65,536 bytes. Cancelled replies count toward the running limit until their call has ended.
+200 conversations per project, 500 turns per conversation, 32,000 characters per message, 4 running replies per service, `serve --chat-max-output-tokens` (default 2048). The message, the [results block](#results-in-the-history) and the newest turns up to 200,000 bytes are sent as history; failed replies are not sent. The messages route accepts request bodies up to 400,000 bytes; other routes keep 65,536 bytes. Cancelled replies count toward the running limit until their call has ended.
 
 ## Not covered
 

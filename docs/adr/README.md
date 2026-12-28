@@ -192,3 +192,4 @@
 | [0188](0188-wp18-conversation-tasks.md) | A task started from a conversation is an ordinary goal task plus a link row; its state is read from the task records, not copied into the history | accepted |
 | [0190](0190-wp18-task-proposals.md) | A chat reply may only propose a task through one model tool call; the proposal is stored with the turn and the owner starts it on the existing route | proposed |
 | [0189](0189-wp18-tasks-in-chat.md) | The chat window starts tasks by a confirmed action with a client id reused until the task is known to exist, and decides approvals with the inbox controls | accepted |
+| [0191](0191-wp18-results-in-history.md) | A chat reply carries the confirmed results of its conversation's tasks as labelled untrusted data in the system message, not as a user, assistant or tool message | accepted |

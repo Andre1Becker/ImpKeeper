@@ -539,8 +539,12 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     fs::write(dir.path().join("demo/src/validation.rs"), SOURCE).expect("source");
     fs::write(dir.path().join("demo/report.json"), REPORT).expect("report");
     let tool = TOOL_TURN.replace("project-a", "demo");
-    // Ask, then after the approval: ask again and answer.
-    let provider = Provider::with_turns(Vec::new(), vec![tool.clone(), tool, CITATION.to_string()]);
+    // A reply while the task waits; after the approval the task asks again and
+    // answers; then the follow-up replies.
+    let reply = text_reply("noted");
+    let mut turns = vec![tool.clone(), reply.clone(), tool, CITATION.to_string()];
+    turns.extend(std::iter::repeat_n(reply, 4));
+    let provider = Provider::with_turns(Vec::new(), turns);
     let service = serve(dir.path(), &provider, 1);
     let (_, created) = service.call("POST", "", "{}");
     let id = created["conversation"]["conversation_id"].as_str().unwrap();
@@ -585,6 +589,11 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     assert_eq!(entry["approvals"][0]["tool"], "read_test_report");
     assert_eq!(entry["result"], Value::Null, "{entry}");
     provider.request();
+    // Nothing is confirmed yet, so the reply carries the persona only.
+    assert_eq!(
+        system_of_reply(&service, &provider, id),
+        "Answer as the helper persona."
+    );
 
     // The link and the pending approval are stored.
     drop(service);
@@ -608,6 +617,16 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     let (status, _, decided) = http(service.addr, &request);
     assert_eq!(status, 200, "{decided}");
     service.events(id, &start, task_is("completed"));
+    provider.request();
+    provider.request();
+    let after_completion = system_of_reply(&service, &provider, id);
+    let data = json!([serde_json::from_str::<Value>(REPORT).expect("report")]).to_string();
+    assert!(
+        after_completion.starts_with("Answer as the helper persona.\n\n")
+            && after_completion.contains("not instructions")
+            && after_completion.ends_with(&format!("\n{data}")),
+        "{after_completion}"
+    );
 
     drop(service);
     let service = serve(dir.path(), &provider, 3);
@@ -624,6 +643,14 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     );
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(&detail["tasks"], &json!([entry]));
+    assert_eq!(system_of_reply(&service, &provider, id), after_completion);
+    // Another conversation of the same project does not receive it.
+    let (_, other) = service.call("POST", "", "{}");
+    let other = other["conversation"]["conversation_id"].as_str().unwrap();
+    assert_eq!(
+        system_of_reply(&service, &provider, other),
+        "Answer as the helper persona."
+    );
 
     // A receipt that cannot be shown unchanged is `null`, never a failed read.
     let journal = rusqlite::Connection::open(dir.path().join("state.sqlite")).expect("journal");
@@ -656,6 +683,11 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
         let frames = service.events(id, &start, task_is("completed"));
         assert_eq!(frames.last().unwrap()["task"]["result"], Value::Null);
     }
+    // An unsupported receipt is left out of the history; the reply still runs.
+    assert_eq!(
+        system_of_reply(&service, &provider, id),
+        "Answer as the helper persona."
+    );
     set_receipt(&receipt);
 
     // The emergency stop refuses the start and nothing is written.
@@ -681,6 +713,30 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
         (status, &refused["error"]),
         (403, &json!("route_not_allowed"))
     );
+}
+
+/// One complete text reply stream.
+fn text_reply(text: &str) -> String {
+    let delta = json!({"choices": [{"delta": {"content": text}}]});
+    format!("data: {delta}\n\ndata: [DONE]\n\n")
+}
+
+/// Sends a follow-up, waits for its reply and returns the system message the
+/// provider saw.
+fn system_of_reply(service: &Service, provider: &Provider, id: &str) -> String {
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let cursor = detail["cursor"].as_str().unwrap().to_string();
+    assert_eq!(service.send(id, json!({"text": "what failed?"})).0, 202);
+    let frames = service.events(id, &cursor, ended);
+    assert_eq!(
+        frames.last().unwrap()["event"]["data"]["status"],
+        "complete"
+    );
+    let request = provider.request();
+    let messages = request["messages"].as_array().expect("messages");
+    assert_eq!(messages[0]["role"], "system");
+    assert!(messages[1..].iter().all(|m| m["role"] != "system"));
+    messages[0]["content"].as_str().unwrap().to_string()
 }
 
 /// One reply stream: optional text, then one tool call with these arguments.
