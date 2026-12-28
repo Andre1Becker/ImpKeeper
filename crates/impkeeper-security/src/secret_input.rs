@@ -70,6 +70,16 @@ pub fn open_directory_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// The path text rule of a passphrase file, also for one still to be written.
+pub fn validate_secret_path(path: &Path) -> Result<(), SecretInputError> {
+    let invalid = || SecretInputError::PassphraseFile;
+    let text = path.to_str().ok_or_else(invalid)?;
+    if text.is_empty() || text.len() > MAX_SECRET_PATH_BYTES || text.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Reads an owner-only vault passphrase file: the path text must be valid
 /// UTF-8, non-empty, at most 1024 bytes and control-free; the file is opened
 /// with `O_NOFOLLOW | O_NONBLOCK` (a symlink, FIFO or device never blocks),
@@ -78,10 +88,7 @@ pub fn open_directory_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn read_owner_only_passphrase_file(path: &Path) -> Result<Zeroizing<String>, SecretInputError> {
     const READ_LIMIT: usize = MAX_PASSPHRASE_BYTES + 2;
     let invalid = || SecretInputError::PassphraseFile;
-    let text = path.to_str().ok_or_else(invalid)?;
-    if text.is_empty() || text.len() > MAX_SECRET_PATH_BYTES || text.chars().any(char::is_control) {
-        return Err(invalid());
-    }
+    validate_secret_path(path)?;
     let mut file = open_regular_nofollow(path).map_err(|_| invalid())?;
     let metadata = file.metadata().map_err(|_| invalid())?;
     if metadata.permissions().mode() & 0o077 != 0

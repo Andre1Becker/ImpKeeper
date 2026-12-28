@@ -75,8 +75,10 @@ fn write_passphrase(path: &Path, passphrase: &str) -> Result<(), Failure> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .and_then(|mut file| {
-            file.write_all(passphrase.as_bytes())?;
-            file.sync_all()
+            file.write_all(passphrase.as_bytes())
+                .and_then(|()| file.sync_all())
+                // A partial file would later count as the passphrase.
+                .inspect_err(|_| drop(std::fs::remove_file(path)))
         })
         .map_err(|_| "invalid_path: passphrase_file".into())
 }
@@ -252,12 +254,23 @@ pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Fa
         return Ok(preview);
     }
     eprintln!("Review:\n{}", serde_json::to_string_pretty(&preview)?);
+    if typed.is_some() {
+        eprintln!(
+            "A new passphrase file is created: {}",
+            passphrase_file.display()
+        );
+    }
+    // Lines pasted earlier must not answer the confirmation.
+    // SAFETY: only discards unread terminal input.
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
     if choose("Apply and activate", &["y", "n"], "n")? != "y" {
         return Err("activation_not_confirmed".into());
     }
     let database: PathBuf = std::path::absolute(db)?;
     let _lock = lock(&database)?;
     if let Some(typed) = &typed {
+        // Another run may have changed the state while this one waited.
+        plan(Some(typed.as_str()))?;
         write_passphrase(&passphrase_file, typed)?;
     }
     plan(None)?.apply()

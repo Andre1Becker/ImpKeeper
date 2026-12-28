@@ -17,7 +17,7 @@ use impkeeper_security::audit::AuditLog;
 use impkeeper_security::enrollment::{
     generate_enrollment_token, read_enrollment_token_file, write_new_enrollment_token_file,
 };
-use impkeeper_security::secret_input::read_owner_only_passphrase_file;
+use impkeeper_security::secret_input::{read_owner_only_passphrase_file, validate_secret_path};
 use impkeeper_security::vault::{UnlockMode, VaultPath};
 use impkeeper_storage::db::Database;
 use impkeeper_storage::registry::{
@@ -285,7 +285,11 @@ impl Plan {
         .map_err(|field| format!("invalid_path: {field}"))?;
 
         let passphrase = match typed {
-            Some(typed) => Zeroizing::new(typed.to_string()),
+            Some(typed) => {
+                validate_secret_path(&passphrase_file)
+                    .map_err(|_| "invalid_path: passphrase_file")?;
+                Zeroizing::new(typed.to_string())
+            }
             None => read_owner_only_passphrase_file(&passphrase_file)
                 .map_err(|_| "invalid_path: passphrase_file")?,
         };

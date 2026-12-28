@@ -212,6 +212,21 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
 }
 
 #[test]
+fn an_invalid_passphrase_path_creates_no_file() {
+    let dir = fixture();
+    let mut session = Session::start(dir.path());
+    session.answer("Deployment mode", "");
+    session.answer("enrollment token file", "");
+    session.answer("Vault file", "");
+    session.answer("passphrase file", "vault.pas\x1b[Ds");
+    passphrase(&mut session);
+    answers_after_passphrase(&mut session);
+    let (success, ..) = session.finish("invalid_path: passphrase_file");
+    assert!(!success);
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
 fn without_a_terminal_the_wizard_is_refused() {
     let dir = fixture();
     let output = Command::new(BINARY)

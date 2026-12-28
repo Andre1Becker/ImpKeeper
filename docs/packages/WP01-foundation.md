@@ -89,6 +89,8 @@ Status: proposal; implementation starts under the standing owner approval. Revie
 - Acceptance checks (tests on a pseudo-terminal): a complete run activates; declining the review writes nothing; end of input writes nothing; no terminal is refused; an interrupted run resumes; the passphrase is not echoed and appears in no output, database or audit row; terminal echo is restored; `setup_cli` stays green; fmt and clippy.
 - Budget: one session; fixtures only; no live provider calls, no paid services.
 
+Result (2026-12-28, fixture-backed): commits `01ad562`, `23c5d9e` and the review fix. Independent review: changes required. Fixed: an invalid new passphrase path passed the review and left the passphrase in a file (Medium, regression test added); the file is now written only after revalidation under the lock and removed after a failed write; pending input is discarded before the confirmation; the review names a new passphrase file. Recorded as open: SIGTERM, SIGHUP or SIGQUIT can leave echo off; a refused answer is reported only after all questions. The fixes have not been re-reviewed. Local: `setup_cli` 10/10, `setup_wizard` 4/4, fmt and clippy for both crates clean; no local full workspace run.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
