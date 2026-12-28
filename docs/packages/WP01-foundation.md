@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; `project new`/`profile new` wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; `project new`/`profile new` wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -103,8 +103,11 @@ Recorded before implementation under the standing owner approval.
 - Acceptance checks: the four states in `doctor` tests, the data directory unchanged; the doctor tests, fmt, clippy `-D warnings` for the CLI and CI pass.
 - Budget: one session; fixtures only, no live calls.
 
+Result (2026-12-28, fixture-backed): PR #11, CI run `52279697481` with all four jobs green. Local: doctor tests 26/26, fmt and CLI clippy `-D warnings` clean. Independent review approved; its one low finding (stale contract sentence) is fixed. Open nits: a damaged schema-46 database without `setup_record` reports `not_started`; no pre-46 doctor test. Accepted under the standing owner approval.
+
 ## Slice history
 
+- [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
 - [Interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
