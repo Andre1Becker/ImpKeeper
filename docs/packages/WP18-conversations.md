@@ -117,6 +117,22 @@ Recorded before implementation under the standing owner approval. Model-initiate
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
+## Slice 5b proposal — task proposals in the chat window
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** The live chat shows a proposal with its assistant turn, live from the stream and after a reload, as not started or started. The goal is plain text, labelled as a suggestion by the model that has not run. The owner starts it through the slice 4b start-task form and confirmation; the request names the proposal (`proposal_turn_no`). A reply that holds only a proposal does not look empty.
+
+**Non-goals.** Any Rust, schema or product API change, editing or dismissing proposals, other tools, model capability checks.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md#proposals), unchanged. UI contract 52: [tasks in chat](../contracts/interface-live-contracts.md#tasks-and-approvals-in-chat). One request per confirmation; an unknown outcome is read back, never resent.
+
+**Allowed files.** `ui/` (design system, web app, tests, flake policy, `README.md`); interface contract docs, this brief, roadmap and indexes; an ADR only if a trade-off arises.
+
+**Acceptance checks.** Focused unit tests in `live-chat.test.tsx` and an e2e case in `chat.spec.ts`: a proposal appears from the stream and from the detail; nothing is sent before confirmation; the request names the proposal once; the started state is shown; refusals are readable and keep the goal; keyboard and phone width work. Format, lint, typecheck, unit and end-to-end tests pass.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
