@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461); slice 5c (confirmed task results in chat) accepted with fixture evidence (CI 52243571974); slice 5d (confirmed results in the chat history) accepted with fixture evidence (CI 52252601860); one owner-run live chat run passed (2026-12-28); H1a (chat tool request boundary) accepted with fixture evidence (CI 52339855428)
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461); slice 5c (confirmed task results in chat) accepted with fixture evidence (CI 52243571974); slice 5d (confirmed results in the chat history) accepted with fixture evidence (CI 52252601860); one owner-run live chat run passed (2026-12-28); H1a (chat tool request boundary) accepted with fixture evidence (CI 52339855428); H2 (one bound read requested by a reply) proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -180,6 +180,22 @@ Recorded under standing owner approval for [beta H1](../work-plan/beta-release-r
 **Acceptance checks.** A real `serve` offers only `propose_task`; a valid proposal is stored with no task or tool effect before the owner explicitly starts it. Unsupported calls, malformed JSON, and calls attempting to set project or resource scope do not become proposals or dispatch work. A well-formed unsolicited bound read is unavailable too. Assert no task or confirmed tool effect before the owner action. Run the focused fixture and docs-link check; record independent review and CI before acceptance.
 
 **Coverage and limits.** The fixture shows that no task, approval, journal entry or confirmed effect exists before the owner starts a task. It cannot observe a direct file read that records nothing; that the chat path has none rests on code inspection (a tool call only feeds `proposed_goal`). Refusal of unavailable or mismatched report bindings is specified in the contract but not exercised; it belongs to H2, which stays open, and H1a does not close WP18.
+
+## H2 proposal — one bound read through the task dispatcher
+
+Recorded under the standing owner approval for [beta H2](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisites: accepted slices 5a–5d and H1a.
+
+**Objective.** A chat reply may request exactly one direct read, `read_test_report` with an empty object as arguments. The service turns it into an ordinary linked goal task with a service-written goal, so the existing dispatch path (route and policy gates, approval including `serve --ask-read`, emergency stop, budget, lease, journal, confirmed effect) applies. A refused, denied, stopped, budget-exhausted or stale-approval request yields zero tool effects.
+
+**Non-goals.** UI work (H3), any other tool, a tool result sent back to the model, model-chosen goals for a started task, new routes or decision routes, failover or quota reservation for replies, closing WP18, live provider calls.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md#model-tool-request-boundary), [ADR 0192](../adr/0192-wp18-model-requested-read.md). SQLite schema 46 and product API contract 24 unchanged: the existing task link and task entry carry the result.
+
+**Allowed files.** `crates/impkeeper-orchestrator/src/chat.rs`, `crates/impkeeper-storage/src/conversations.rs` and `db.rs`, `crates/impkeeper-cli/src/serve.rs` and `tests/conversations.rs`; the conversation contracts, ADR 0192 with its index row, this brief, the package index and the roadmap.
+
+**Acceptance checks.** A real `serve` with a loopback provider: one call creates one linked task whose read is confirmed once without `--ask-read`; with `--ask-read` nothing happens before the owner approves. Denial, emergency stop or cancel during the reply, emergency stop before dispatch, an exhausted route quota, a task-scope policy refusal and a stale approval leave no confirmed effect and no journal row, also after a restart. Bad, nonempty or extra arguments, other tool names, a second call and an unavailable or mismatched report binding create no task, no proposal and no effect. Existing tests stay green. `cargo fmt --all --check`, the conversations target and clippy with `-D warnings` pass.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
 ## Acceptance tests
 

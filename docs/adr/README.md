@@ -193,3 +193,4 @@
 | [0190](0190-wp18-task-proposals.md) | A chat reply may only propose a task through one model tool call; the proposal is stored with the turn and the owner starts it on the existing route | accepted |
 | [0189](0189-wp18-tasks-in-chat.md) | The chat window starts tasks by a confirmed action with a client id reused until the task is known to exist, and decides approvals with the inbox controls | accepted |
 | [0191](0191-wp18-results-in-history.md) | A chat reply carries the confirmed results of its conversation's tasks as labelled untrusted data in the system message, not as a user, assistant or tool message | accepted |
+| [0192](0192-wp18-model-requested-read.md) | A read requested by a chat reply is dispatched as an ordinary linked task, created with the turn that completes; no second dispatch path | accepted |
