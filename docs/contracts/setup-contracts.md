@@ -69,6 +69,39 @@ agent_profile = "helper"
 
 Unknown keys are refused at every level, and at least one agent profile and one project are required. The entries follow the [registry contracts](registry-contracts.md). Relative paths are relative to the manifest. The vault passphrase is given only as a file (mode 0600); a manifest whose text or parsed string values (TOML escapes decoded) contain that passphrase, or the enrollment token of an existing file, is `secret_in_manifest`.
 
+## Provider section
+
+Optional. It seeds one `openai_compatible` primary route so that an activated installation can run a task with `run` or `serve --provider-route`.
+
+```toml
+[provider]
+base_url = "https://api.example.com/v1"
+model = "model-id"
+model_version = "1"
+account_id = "my-account"
+project = "app"                  # slug of a project of this manifest
+credential_file = "provider.key" # owner-only file with the API key
+consent = true                   # required: allows sending task content there
+# ca_certificate_file = "ca.pem" # otherwise the system trust roots
+```
+
+The API key is read only from `credential_file`: a regular file of this user with one hard link and no group or other permission bits, holding one line of visible ASCII. A manifest whose text or string values contain the key is `secret_in_manifest`; a key field is an unknown key. `consent` other than `true` is `consent_required`. `base_url`, model and ids follow the route file rules (`invalid_provider: <field>`).
+
+Writes happen at the end of the `projects` step, after the projects exist, each through the path of the operator command and its audit entry (actor `operator-host`):
+
+| Write | Path used | Where |
+|---|---|---|
+| credential `setup-provider` of `project` | `vault put` | the manifest's vault |
+| catalog entry and `enabled` consent | `provider-consent catalog` and `grant` | `<db>.provider-capability.sqlite` |
+| grant `setup-provider` (runner `generate`, the base URL's host and port, no expiry) | `broker-grant --add` | `<db>.provider-grants.sqlite` |
+| version 1 route file, mode 0600, no failover | written last, never replaced | `<db>.provider-route.json` |
+
+The broker audit database of the route is `--audit-db`. The result names the route file as `provider_route`. Setup makes no provider request, so the key, the endpoint and the model are not verified.
+
+Before the first write, stored values are compared: another credential value, a revoked or declined consent, a grant that differs or is revoked, or a route file that differs or is not an owner-only file of this user is `setup_conflict: provider ...`. Nothing is replaced or restored. The non-secret section values are recorded in the `projects` step, so adding, removing or changing the section after that step is `setup_conflict: projects`, and a recorded section whose stored parts are missing is `setup_invalid: provider`. No project root may reach the credential, CA, route, registry or grant files.
+
+Limits: the terminal wizard does not ask for a provider, so it cannot finish a partial setup whose `projects` step recorded one. An activated installation cannot add the section; use the [seeding commands](../runbooks/live-smoke.md#seed-a-live-provider-route-for-run-and-serve). Changing `base_url` or `project` after an interrupted run wrote the grant is `setup_conflict: provider grant`, and there is no reset command. A registry left half-created by a killed run is refused as `setup_conflict: provider consent` and has to be removed by the operator.
+
 ## Steps
 
 The whole manifest is validated before the first write. The steps then run in this order and each commits on its own:
@@ -105,12 +138,12 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Errors
 
-`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `data_dir_unavailable` and the registry errors.
+`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `consent_required`, `invalid_provider: <field>`, `data_dir_unavailable` and the registry errors.
 
 ## Open
 
-Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, and budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` and `setup_interactive.rs` (pseudo-terminal) and `setup_activation.rs`; `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` and `setup_interactive.rs` (pseudo-terminal) and `setup_activation.rs`; the provider section in `operator_seeding.rs` (loopback TLS provider); `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.

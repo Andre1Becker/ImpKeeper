@@ -349,6 +349,20 @@ fn run_init(args: &VaultInitArgs) -> CliResult<Value> {
 }
 
 fn run_put(args: &VaultPutArgs) -> CliResult<Value> {
+    validate_put(args)?;
+    // Read before taking the writer lock; an idle pipe cannot block other
+    // operators. Reopen and check the current snapshot only under the lock.
+    let value = read_credential_value(stdin_fd()).map_err(|_| invalid("credential_value"))?;
+    store_credential(args, &value)
+}
+
+/// `vault put` for a value the caller has already read and validated.
+pub(crate) fn put_credential(args: &VaultPutArgs, value: &[u8]) -> CliResult<Value> {
+    validate_put(args)?;
+    store_credential(args, value)
+}
+
+fn validate_put(args: &VaultPutArgs) -> CliResult<()> {
     if !valid_cli_path(&args.vault_file) {
         return Err(invalid("vault_file"));
     }
@@ -386,10 +400,11 @@ fn run_put(args: &VaultPutArgs) -> CliResult<Value> {
     {
         return Err(invalid("label"));
     }
-    // Read before taking the writer lock; an idle pipe cannot block other
-    // operators. Reopen and check the current snapshot only under the lock.
-    let value = read_credential_value(stdin_fd()).map_err(|_| invalid("credential_value"))?;
-    let value_text = std::str::from_utf8(&value).map_err(|_| invalid("credential_value"))?;
+    Ok(())
+}
+
+fn store_credential(args: &VaultPutArgs, value: &[u8]) -> CliResult<Value> {
+    let value_text = std::str::from_utf8(value).map_err(|_| invalid("credential_value"))?;
     let passphrase = read_owner_only_passphrase_file(&args.passphrase_file)
         .map_err(|_| invalid("passphrase_file"))?;
     let excluded = [passphrase.as_str(), value_text];
@@ -467,7 +482,7 @@ fn run_put(args: &VaultPutArgs) -> CliResult<Value> {
         )
         .map_err(|_| fixed("vault audit failed"))?;
     let stored = vault
-        .put_secret(&args.project, &args.credential_ref, &kind, &label, &value)
+        .put_secret(&args.project, &args.credential_ref, &kind, &label, value)
         .map_err(write_error)?;
     Ok(json!({
         "project_id": args.project,

@@ -337,8 +337,9 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
     Ok(())
 }
 
-/// The token, vault and passphrase files of the setup record, each also under
-/// its own name in case it is a link. Empty before schema 46.
+/// The token, vault, passphrase, provider credential and CA files of the setup
+/// record, each also under its own name in case it is a link. Empty before
+/// schema 46.
 fn setup_files(conn: &Connection) -> Result<Vec<PathBuf>, rusqlite::Error> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setup_steps')",
@@ -349,14 +350,19 @@ fn setup_files(conn: &Connection) -> Result<Vec<PathBuf>, rusqlite::Error> {
         return Ok(Vec::new());
     }
     let details: Vec<String> = conn
-        .prepare("SELECT detail FROM setup_steps WHERE step IN ('owner_authentication', 'vault')")?
+        .prepare("SELECT detail FROM setup_steps WHERE step IN ('owner_authentication', 'vault', 'projects')")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let mut files = Vec::new();
     for detail in details {
         let detail: serde_json::Value = serde_json::from_str(&detail).unwrap_or_default();
-        for key in ["file", "passphrase_file"] {
-            if let Some(path) = detail[key].as_str().map(Path::new) {
+        for value in [
+            &detail["file"],
+            &detail["passphrase_file"],
+            &detail["provider"]["credential_file"],
+            &detail["provider"]["ca_certificate_file"],
+        ] {
+            if let Some(path) = value.as_str().map(Path::new) {
                 if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
                     files.push(canonical_path(parent).join(name));
                 }

@@ -36,7 +36,10 @@ use crate::registry_command::{
 };
 use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
 
+mod provider;
 mod wizard;
+
+use provider::{Installation, Provider, ProviderSection};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -86,6 +89,8 @@ struct Manifest {
     agent_profiles: Vec<AgentProfileDraft>,
     #[serde(default)]
     projects: Vec<ProjectDraft>,
+    #[serde(default)]
+    provider: Option<ProviderSection>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +273,7 @@ struct Plan {
     /// The draft, its validated record and whether it is already stored.
     profiles: Vec<(AgentProfileDraft, AgentProfile, bool)>,
     projects: Vec<(ProjectDraft, PlannedProject, bool)>,
+    provider: Option<Provider>,
 }
 
 impl Plan {
@@ -345,6 +351,30 @@ impl Plan {
             None => read_owner_only_passphrase_file(&passphrase_file)
                 .map_err(|_| "invalid_path: passphrase_file")?,
         };
+        let mut provider = manifest
+            .provider
+            .map(|section| Provider::read(section, &db, file))
+            .transpose()?;
+        if let Some(provider) = &provider {
+            // Its own files beside the database, apart from every other file.
+            separate_store_paths(
+                &[
+                    ("db", &lock_file),
+                    ("enrollment_token_file", &token_file),
+                    ("vault_file", &vault_file),
+                    ("passphrase_file", &passphrase_file),
+                    ("credential_file", &provider.credential_file),
+                    ("provider route", &provider.route_file),
+                ],
+                &[
+                    ("db", &db),
+                    ("audit_db", &audit_db),
+                    ("provider capability", &provider.capability_db),
+                    ("provider grant", &provider.grant_store),
+                ],
+            )
+            .map_err(|field| format!("invalid_path: {field}"))?;
+        }
         let token_exists = std::fs::symlink_metadata(&token_file).is_ok();
         let token = token_exists
             .then(|| read_enrollment_token_file(&token_file))
@@ -356,7 +386,10 @@ impl Plan {
         // The text covers comments; the parsed values cover TOML escapes.
         let parsed = toml::Value::Table(toml::from_str(&text).map_err(|_| "invalid_manifest")?);
         let holds = |secret: &str| text.contains(secret) || any_string(&parsed, secret);
-        if holds(&passphrase) || token.is_some_and(|t| holds(&t)) {
+        if holds(&passphrase)
+            || token.is_some_and(|t| holds(&t))
+            || provider.as_ref().is_some_and(|p| holds(&p.credential))
+        {
             return Err("secret_in_manifest".into());
         }
         let vault_exists = std::fs::symlink_metadata(&vault_file).is_ok();
@@ -365,6 +398,16 @@ impl Plan {
         }
 
         let sessions = beside(&db, ".sessions");
+        let provider_files = provider.iter().flat_map(|p| {
+            [
+                p.route_file.as_path(),
+                &p.capability_db,
+                &p.grant_store,
+                &p.credential_file,
+            ]
+            .into_iter()
+            .chain(p.ca_certificate_file())
+        });
         let protected: Vec<PathBuf> = [
             &db,
             &audit_db,
@@ -375,7 +418,9 @@ impl Plan {
             &passphrase_file,
         ]
         .into_iter()
-        .flat_map(|path| locations(path))
+        .map(PathBuf::as_path)
+        .chain(provider_files)
+        .flat_map(locations)
         .collect();
         let stored = if db.exists() {
             Some(read_only(&db)?)
@@ -472,7 +517,13 @@ impl Plan {
             projects.push((draft, planned, exists));
         }
 
-        let plan = Self {
+        if let Some(provider) = &provider
+            && !projects.iter().any(|p| p.1.record.slug == provider.project)
+        {
+            return Err("invalid_provider: project".into());
+        }
+
+        let mut plan = Self {
             db,
             audit_db,
             deployment_mode: manifest.deployment_mode,
@@ -484,6 +535,7 @@ impl Plan {
             protected,
             profiles,
             projects,
+            provider: provider.take(),
         };
         if let Some(record) = &record {
             for (step, detail) in plan.details() {
@@ -497,6 +549,17 @@ impl Plan {
             }
             if record.step("vault").is_some() && !plan.vault_exists {
                 return Err("setup_invalid: vault".into());
+            }
+        }
+        if let Some(provider) = &mut plan.provider {
+            let installation = Installation {
+                vault_file: &plan.vault_file,
+                passphrase_file: &plan.passphrase_file,
+                audit_db: &plan.audit_db,
+            };
+            provider.inspect(&installation, &passphrase, plan.vault_exists)?;
+            if record.is_some_and(|r| r.step("projects").is_some()) && !provider.complete() {
+                return Err("setup_invalid: provider".into());
             }
         }
         Ok(plan)
@@ -528,7 +591,13 @@ impl Plan {
                 }),
             ),
             ("agent_profiles", json!({"slugs": profiles})),
-            ("projects", json!({"slugs": projects})),
+            (
+                "projects",
+                match &self.provider {
+                    Some(provider) => json!({"slugs": projects, "provider": provider.detail()}),
+                    None => json!({"slugs": projects}),
+                },
+            ),
         ]
     }
 
@@ -601,6 +670,13 @@ impl Plan {
                             &mut incomplete,
                         )?;
                     }
+                    if let Some(provider) = &self.provider {
+                        provider.apply(&Installation {
+                            vault_file: &self.vault_file,
+                            passphrase_file: &self.passphrase_file,
+                            audit_db: &self.audit_db,
+                        })?;
+                    }
                 }
                 _ => {}
             }
@@ -641,6 +717,9 @@ impl Plan {
             "record": recorded,
             "doctor": doctor,
         });
+        if let Some(provider) = &self.provider {
+            report["provider_route"] = json!(provider.route_file);
+        }
         if !incomplete.is_empty() {
             eprintln!(
                 "warning: done, but the audit entry after the write failed: {}",

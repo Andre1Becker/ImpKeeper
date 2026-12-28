@@ -80,13 +80,12 @@ pub fn validate_secret_path(path: &Path) -> Result<(), SecretInputError> {
     Ok(())
 }
 
-/// Reads an owner-only vault passphrase file: the path text must be valid
-/// UTF-8, non-empty, at most 1024 bytes and control-free; the file is opened
-/// with `O_NOFOLLOW | O_NONBLOCK` (a symlink, FIFO or device never blocks),
-/// must be a regular file without group or other permission bits and is read
-/// with a bound before the shared content rule applies.
-pub fn read_owner_only_passphrase_file(path: &Path) -> Result<Zeroizing<String>, SecretInputError> {
-    const READ_LIMIT: usize = MAX_PASSPHRASE_BYTES + 2;
+/// The bytes of an owner-only secret file of at most `limit` bytes: the path
+/// text must be valid UTF-8, non-empty, at most 1024 bytes and control-free;
+/// the file is opened with `O_NOFOLLOW | O_NONBLOCK` (a symlink, FIFO or device
+/// never blocks), must be a regular file of this user with one name and without
+/// group or other permission bits and is read with a bound.
+fn read_owner_only(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>, SecretInputError> {
     let invalid = || SecretInputError::PassphraseFile;
     validate_secret_path(path)?;
     let mut file = open_regular_nofollow(path).map_err(|_| invalid())?;
@@ -94,14 +93,30 @@ pub fn read_owner_only_passphrase_file(path: &Path) -> Result<Zeroizing<String>,
     if metadata.permissions().mode() & 0o077 != 0
         || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.nlink() != 1
-        || metadata.len() > READ_LIMIT as u64
+        || metadata.len() > limit as u64
     {
         return Err(invalid());
     }
-    let bytes = read_bounded(READ_LIMIT, |buf| file.read(buf)).map_err(|_| invalid())?;
+    read_bounded(limit, |buf| file.read(buf)).map_err(|_| invalid())
+}
+
+/// Reads an owner-only vault passphrase file; the shared content rule applies.
+pub fn read_owner_only_passphrase_file(path: &Path) -> Result<Zeroizing<String>, SecretInputError> {
+    let invalid = || SecretInputError::PassphraseFile;
+    let bytes = read_owner_only(path, MAX_PASSPHRASE_BYTES + 2)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
     let passphrase = validate_passphrase_text(text).ok_or_else(invalid)?;
     Ok(Zeroizing::new(passphrase.to_string()))
+}
+
+/// Reads one credential from an owner-only file, with the content rule of
+/// [`read_credential_value`].
+pub fn read_owner_only_credential_file(path: &Path) -> Result<Zeroizing<String>, SecretInputError> {
+    let invalid = || SecretInputError::CredentialValue;
+    let bytes = read_owner_only(path, MAX_CREDENTIAL_VALUE_BYTES + 2).map_err(|_| invalid())?;
+    let value = validate_credential_value(&bytes).ok_or_else(invalid)?;
+    let text = std::str::from_utf8(value).map_err(|_| invalid())?;
+    Ok(Zeroizing::new(text.to_string()))
 }
 
 /// Longest accepted terminal answer in bytes (the canonical mode line limit).

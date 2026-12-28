@@ -191,8 +191,19 @@ Local evidence (fixtures only): `cargo fmt --check` and `cargo clippy --workspac
 
 Accepted 2026-12-28 under standing owner approval: [PR #17](https://github.com/Andre1Becker/ImpKeeper/pull/17), [CI run 52325168144](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52325168144) on `3b7aa17ce2a63156f120f261c23b0544acae053f`, all four jobs passed. Fixture evidence only. The browser wizard, setup writes and first-connect trigger remain open; this slice closes no gate.
 
+## Slice 10 — provider step of the setup manifest
+
+Proposal under standing owner approval (Round 25 Q299, "providers and model activation"): an activated installation can run a task without hand-seeding vault credential, consent, broker grant and route file. Objective: an optional `[provider]` manifest section for one `openai_compatible` primary route, applied through the existing audited `vault put`, `provider-consent` and `broker-grant` paths. Contract: [setup contracts](../contracts/setup-contracts.md#provider-section); the API key comes only from an owner-only file, consent is explicit, there is no failover, paid fallback, provider call, schema migration or new mandatory step.
+
+Allowed files: `impkeeper-cli` setup, vault and broker-grant modules and tests, the credential file reader and a read-only grant store open in `impkeeper-security`, the setup file protection in `impkeeper-storage`, setup contracts and this brief. Budget: one session, local fixtures only, no live provider calls or paid services. Non-goals: wizard prompts, UI and product API, failover, subscription OAuth, budget, privacy and extension steps.
+
+Acceptance: setup with the section followed by `impkeeper serve --provider-route` completes a task against a loopback TLS fixture; missing consent, a missing or group-readable credential file, the key in the manifest and a differing route file or credential write nothing; an interrupted run resumes; `--dry-run` writes nothing; the key is in no output or database. No independent review or acceptance is claimed, and no gate or package is closed.
+
+Local evidence (fixtures only): `cargo fmt --all --check` and `cargo clippy --locked -p impkeeper-cli -p impkeeper-storage -p impkeeper-security --all-targets -- -D warnings` clean; the CLI test targets `operator_seeding` (28, including the two new ones), `setup_cli`, `setup_wizard`, `setup_interactive`, `setup_activation` and `registry_cli`, the `impkeeper-security` `secret_input` and `broker` unit tests, the `impkeeper-storage` tests and `docs_links` passed. No live provider call was made.
+
 ## Slice history
 
+- [Provider step of the setup manifest](#slice-10--provider-step-of-the-setup-manifest) — implemented 2026-12-28 with fixture evidence; not independently reviewed
 - [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Shared first-run progress](#slice-8--shared-first-run-progress) — accepted 2026-12-28 with fixture evidence
 - [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
