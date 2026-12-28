@@ -259,3 +259,70 @@ test('a task started in chat is approved by keyboard and fits a phone', async ({
   await expect(page.getByTestId('chat-approval-approve-apr-1')).toHaveCount(0);
   expect(writes).toHaveLength(2);
 });
+
+test('a suggested task is started by keyboard on a phone and stays started after reload', async ({
+  page,
+}) => {
+  const shots = process.env.CHAT_SCREENSHOT_DIR;
+  await install(page);
+  const goal = 'Cite the failing test of the release candidate and name the missing upgrade step.';
+  const writes: string[] = [];
+  let taskId: string | null = null;
+  const entry = () => ({ ...task, approvals: [], task: { ...task.task, task_id: taskId } });
+  await page.route(new RegExp(`${ID}(/tasks)?$`), async (route) => {
+    const post = route.request().method() === 'POST';
+    if (post) {
+      writes.push(route.request().postData() ?? '');
+      taskId = JSON.parse(writes.at(-1)!).task_id as string;
+    }
+    await route.fulfill({
+      status: post ? 201 : 200,
+      contentType: 'application/json',
+      body: JSON.stringify(
+        post
+          ? { contract_version: 22, task: entry() }
+          : {
+              contract_version: 22,
+              conversation,
+              tasks: taskId === null ? [] : [entry()],
+              turns: [
+                ...history.slice(0, 11),
+                { ...turn(12, ''), proposal: { goal, task_id: taskId } },
+              ],
+              cursor: 'cursor-0',
+            },
+      ),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?live=1&project=alpha');
+
+  const card = page.getByTestId('chat-proposal-12');
+  await expect(card).toContainText('Task suggested by the model');
+  await expect(card).toContainText(goal);
+  await expect(card).toContainText('Nothing has run');
+  if (shots) {
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}/chat-proposal-phone.png` });
+  }
+  await page.getByTestId('chat-proposal-start-12').press('Enter');
+  await expect(page.getByTestId('chat-task-confirm')).toBeFocused();
+  await expect(page.getByTestId('chat-task-confirm')).toBeInViewport();
+  expect(writes).toHaveLength(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveAttribute('data-state', 'started');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]!)).toEqual({ task_id: taskId, goal, proposal_turn_no: 12 });
+
+  await page.reload();
+  await expect(card).toHaveAttribute('data-state', 'started');
+  await expect(page.getByTestId('chat-proposal-start-12')).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+});

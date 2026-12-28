@@ -55,6 +55,7 @@ const REASONS: Record<string, string> = {
   consent_required: 'The provider route has no consent yet.',
   task_already_exists: 'A task with this id already exists. Nothing new was started.',
   task_limit: 'This conversation holds its limit of 32 tasks. Use a new conversation.',
+  proposal_started: 'This suggestion was already started. Nothing new was started.',
   'csrf or origin check failed': 'The service refused the request origin. Connect again.',
   interrupted: 'The reply was interrupted.',
   empty_reply: 'The model returned no text.',
@@ -81,6 +82,12 @@ const newTaskId = () =>
   `chat-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, '0'),
   ).join('')}`;
+
+interface TaskDraft {
+  goal: string;
+  proposal: number | null;
+}
+const NO_TASK_DRAFT: TaskDraft = { goal: '', proposal: null };
 
 interface PendingDecision {
   approvalId: string;
@@ -129,7 +136,8 @@ export function LiveChat({
   const [busy, setBusy] = useState(false);
   const [tasks, setTasks] = useState<LiveChatTask[]>([]);
   const [taskOpen, setTaskOpen] = useState(false);
-  const [goal, setGoal] = useState('');
+  // The goal field and, when it was filled from a suggestion, that reply.
+  const [{ goal, proposal }, setTaskDraft] = useState<TaskDraft>(NO_TASK_DRAFT);
   const [pendingGoal, setPendingGoal] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingDecision | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -169,6 +177,8 @@ export function LiveChat({
     setPendingGoal(null);
     setPending(null);
     setNotice(null);
+    // A suggested goal belongs to its conversation; typed text stays.
+    setTaskDraft((current) => (current.proposal === null ? current : NO_TASK_DRAFT));
   }, []);
 
   useEffect(() => {
@@ -255,6 +265,15 @@ export function LiveChat({
     )
   ) {
     setPending(null);
+  }
+  // A suggestion started meanwhile cannot be named again.
+  if (
+    proposal !== null &&
+    !busy &&
+    turns.some((turn) => turn.turn_no === proposal && turn.proposal?.task_id)
+  ) {
+    setTaskDraft(NO_TASK_DRAFT);
+    setPendingGoal(null);
   }
   useEffect(() => {
     if (pending !== null) {
@@ -419,6 +438,20 @@ export function LiveChat({
     setPendingGoal(goal);
   };
 
+  // Fills the start form with the suggestion; only its confirmation sends.
+  const reviewProposal = (turnNo: number, suggested: string) => {
+    if (busyRef.current) {
+      return;
+    }
+    setRefusal(null);
+    setNotice(null);
+    setTaskDraft({ goal: suggested, proposal: turnNo });
+    setTaskOpen(true);
+    setPendingGoal(suggested);
+    // Already open with this goal: the effect would not move the focus.
+    goalConfirmRef.current?.focus();
+  };
+
   const startTask = () =>
     write(async () => {
       const id = selected;
@@ -429,19 +462,27 @@ export function LiveChat({
       const key = `${id}\n${text}`;
       const taskId = taskIds.current.get(key) ?? newTaskId();
       taskIds.current.set(key, taskId);
-      const result = await startLiveChatTask(request, id, taskId, text);
+      const from = proposal;
+      const result = await startLiveChatTask(request, id, taskId, text, from);
       if (!alive.current) {
         return;
       }
       let entry = result.ok ? result.value.task : undefined;
       let unread = false;
       // Read, never resend: the conversation says whether the task is there.
-      if (!result.ok && (result.unknown || result.label === 'task_already_exists')) {
+      let read: LiveChatTurn[] = [];
+      if (
+        !result.ok &&
+        (result.unknown ||
+          result.label === 'task_already_exists' ||
+          result.label === 'proposal_started')
+      ) {
         const fresh = await fetchLiveChatDetail(request, id);
         if (!alive.current) {
           return;
         }
         unread = !fresh.ok;
+        read = fresh.ok ? fresh.value.turns : [];
         entry = fresh.ok
           ? fresh.value.tasks.find((other) => other.task.task_id === taskId)
           : undefined;
@@ -453,6 +494,20 @@ export function LiveChat({
         return;
       }
       setPendingGoal(null);
+      // The start and the mark are one transaction; a read-back says it itself.
+      if (from !== null) {
+        setTurns((current) =>
+          current.reduce((merged, turn) => {
+            if (turn.turn_no !== from) {
+              return merged;
+            }
+            const stored = result.ok
+              ? turn.proposal && { ...turn, proposal: { ...turn.proposal, task_id: taskId } }
+              : read.find((other) => other.turn_no === from);
+            return stored ? mergeLiveChatTurn(merged, stored) : merged;
+          }, current),
+        );
+      }
       if (entry === undefined) {
         if (!result.ok) {
           const missing = unread ? 'the conversation could not be read' : 'the task is not listed';
@@ -477,7 +532,7 @@ export function LiveChat({
           ? current
           : mergeLiveChatTask(current, started),
       );
-      setGoal('');
+      setTaskDraft(NO_TASK_DRAFT);
       setTaskOpen(false);
       setNotice('Task started.');
       atBottom.current = true;
@@ -648,7 +703,45 @@ export function LiveChat({
         <span className="sb-chat-who">
           {turn.role === 'user' ? 'You' : `Assistant${turn.model ? ` · ${turn.model}` : ''}`}
         </span>
-        <div className="sb-chat-text">{turn.content}</div>
+        {turn.content === '' && turn.proposal ? null : (
+          <div className="sb-chat-text">{turn.content}</div>
+        )}
+        {turn.proposal ? (
+          <div
+            className="sb-chat-proposal"
+            data-testid={`chat-proposal-${turn.turn_no}`}
+            data-state={turn.proposal.task_id === null ? 'proposed' : 'started'}
+          >
+            <span className="sb-chat-who">Task suggested by the model</span>
+            {/* Model-written: plain text, direction isolated. */}
+            <bdi className="sb-chat-text" id={`chat-proposal-goal-${turn.turn_no}`}>
+              {turn.proposal.goal}
+            </bdi>
+            {turn.proposal.task_id === null ? (
+              <>
+                <span className="sb-live-hint">
+                  Not started. Nothing has run; only you can start it.
+                </span>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid={`chat-proposal-start-${turn.turn_no}`}
+                    aria-describedby={`chat-proposal-goal-${turn.turn_no}`}
+                    aria-disabled={busy || unloaded}
+                    onClick={() => reviewProposal(turn.turn_no, turn.proposal!.goal)}
+                  >
+                    Review and start…
+                  </button>
+                </div>
+              </>
+            ) : (
+              <span className="sb-live-hint">
+                Started as task <code>{turn.proposal.task_id}</code>.
+              </span>
+            )}
+          </div>
+        ) : null}
         {turn.status === 'complete' ? null : (
           <span className="sb-chat-who">
             {turn.status === 'streaming'
@@ -827,6 +920,7 @@ export function LiveChat({
             disabled={selected === null}
             onClick={() => {
               setPendingGoal(null);
+              setTaskDraft((current) => (current.proposal === null ? current : NO_TASK_DRAFT));
               setTaskOpen((open) => !open);
             }}
           >
@@ -884,10 +978,16 @@ export function LiveChat({
             value={goal}
             readOnly={busy}
             onChange={(event) => {
-              setGoal(event.target.value);
+              const text = event.target.value;
+              setTaskDraft((current) => ({ ...current, goal: text }));
               setPendingGoal(null);
             }}
           />
+          {proposal === null ? null : (
+            <p className="sb-live-hint" data-testid="chat-task-suggested">
+              Goal suggested by the model in this conversation. It has not run; you may change it.
+            </p>
+          )}
           {pendingGoal === null ? (
             <div className="sb-live-actions">
               <button
@@ -906,7 +1006,9 @@ export function LiveChat({
             <div className="sb-live-confirm" role="group" aria-label="Confirm task start">
               <p data-testid="chat-task-confirm-text">
                 Start a task in project <code>{project}</code> from this conversation with the goal
-                “{pendingGoal}”? This sends one request to the product API.
+                “<bdi>{pendingGoal}</bdi>”?
+                {proposal === null ? '' : ' This marks the model’s suggestion as started.'} This
+                sends one request to the product API.
               </p>
               <div className="sb-live-actions">
                 <button

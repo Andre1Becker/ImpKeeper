@@ -213,6 +213,10 @@ export function mergeLiveChatTurn(turns: LiveChatTurn[], turn: LiveChatTurn): Li
   if (current.status !== 'streaming' && turn.status === 'streaming') {
     return turns;
   }
+  // Nor does a started proposal become open again through an older frame.
+  if (current.proposal?.task_id && turn.proposal?.task_id === null) {
+    return turns;
+  }
   return turns.map((entry) => (entry === current ? turn : entry));
 }
 
@@ -260,7 +264,7 @@ async function call<T>(
   rest: string,
   success: number,
   read: (value: unknown) => LiveChatResult<T>,
-  body?: Record<string, string>,
+  body?: Record<string, string | number>,
 ): Promise<LiveChatResult<T>> {
   const base = validateLiveApiBase(input.apiBase);
   if (!base.ok) {
@@ -320,6 +324,7 @@ export const startLiveChatTask = (
   conversationId: string,
   taskId: string,
   goal: string,
+  proposalTurnNo: number | null = null,
 ) =>
   call(
     input,
@@ -329,7 +334,11 @@ export const startLiveChatTask = (
       const result = parse<{ task: LiveChatTask }>(value, { task: taskOf(input.projectId) });
       return result.ok && result.value.task.task.task_id !== taskId ? invalid : result;
     },
-    { task_id: taskId, goal },
+    {
+      task_id: taskId,
+      goal,
+      ...(proposalTurnNo === null ? {} : { proposal_turn_no: proposalTurnNo }),
+    },
   );
 
 export const sendLiveChatMessage = (

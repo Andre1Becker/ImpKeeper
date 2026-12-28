@@ -3704,6 +3704,17 @@ dl.sb-live-effect-result dd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.sb-chat-proposal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-control, 6px);
+  overflow-wrap: anywhere;
+}
 .sb-chat-composer {
   display: flex;
   flex-direction: column;
