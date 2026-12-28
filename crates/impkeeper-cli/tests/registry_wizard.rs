@@ -95,6 +95,18 @@ fn a_declined_review_no_terminal_and_partial_flags_write_nothing() {
     let (success, ..) = session.finish("not_confirmed");
     assert!(!success);
 
+    // Refused before the review, so no profile is left without its project.
+    let mut session = Session::start(dir.path(), &args("project"));
+    session.answer("Project name", "App");
+    session.answer("Project root", "state.db.sessions");
+    session.answer("Policy preset", "");
+    session.answer("Agent profile name", "Helper");
+    session.answer("Instructions", "");
+    session.answer("Preferred model", "");
+    session.answer("Autonomy level", "");
+    let (success, ..) = session.finish("invalid_root");
+    assert!(!success);
+
     for (command, extra, error) in [
         ("project", None, "terminal_required"),
         ("profile", None, "terminal_required"),

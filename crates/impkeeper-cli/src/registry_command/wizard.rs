@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     Failure, LIST_LIMIT, Target, absolute, apply_report, create_profile, create_project, existing,
+    read,
 };
 use crate::prompt::{ask, choose, discard_input, line, require_terminal};
 
@@ -142,11 +143,16 @@ pub(super) fn project(target: &Target) -> Result<Value, Failure> {
         agent_profile,
         ..Default::default()
     };
-    let protected: [PathBuf; 2] = [target.db.clone(), target.audit_db.clone()];
+    // The session store is named here: the empty planner has no database path.
+    let mut sessions = std::path::absolute(&target.db)?.into_os_string();
+    sessions.push(".sessions");
+    let protected: [PathBuf; 3] = [target.db.clone(), target.audit_db.clone(), sessions.into()];
     let pending: Vec<String> = profile.iter().map(|(_, p)| p.slug.clone()).collect();
-    // An empty database stands in while there is no registry.
+    // Any stored state counts, also one without a registry; an empty
+    // database stands in only while there is none.
+    let stored_state = target.db.exists().then(|| read(&target.db)).transpose()?;
     let empty;
-    let planner = match &db {
+    let planner = match &stored_state {
         Some(db) => db,
         None => {
             empty = Database::open(":memory:")?;
