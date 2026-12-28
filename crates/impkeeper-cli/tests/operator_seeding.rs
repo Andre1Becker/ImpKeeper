@@ -2406,6 +2406,19 @@ fn a_refused_provider_section_writes_nothing() {
     fs::rename(dir.join("away"), &key).expect("move");
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("mode");
 
+    // The route reader refuses links, so setup does before the first write.
+    let ca = dir.join("ca.pem");
+    fs::rename(&ca, dir.join("real-ca.pem")).expect("move");
+    std::os::unix::fs::symlink(dir.join("real-ca.pem"), &ca).expect("link");
+    let linked = setup(dir, &[], &mut Transcript::default());
+    assert!(
+        linked.stderr.contains("invalid_path: ca_certificate_file"),
+        "{}",
+        linked.stderr
+    );
+    assert!(!dir.join("vault.bin").exists());
+    fs::rename(dir.join("real-ca.pem"), &ca).expect("restore");
+
     let route = dir.join("state.db.provider-route.json");
     write_mode(&route, "{}", 0o600);
     refused("setup_conflict: provider route", &[]);
