@@ -35,6 +35,7 @@ mod run;
 mod runtime_fixture;
 mod security_fixture;
 mod serve;
+mod setup_command;
 mod shell_fixture;
 mod subscription_auth;
 mod subscription_fixture;
@@ -137,6 +138,8 @@ enum Command {
         #[arg(long, value_enum, default_value = "citation")]
         scenario: runtime_fixture::Scenario,
     },
+    /// First-run setup from a manifest, or its recorded status.
+    Setup(setup_command::SetupArgs),
     /// Create and list projects.
     Project(registry_command::ProjectArgs),
     /// Create and list agent profiles.
@@ -339,6 +342,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::RuntimeFixture { scenario } => {
             println!("{}", runtime_fixture::run(scenario)?);
+        }
+        Command::Setup(args) => {
+            println!("{}", serde_json::to_string(&setup_command::run(args)?)?);
         }
         Command::Project(args) => {
             println!(

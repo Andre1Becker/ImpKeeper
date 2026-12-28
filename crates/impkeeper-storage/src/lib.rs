@@ -41,6 +41,7 @@ pub mod registry;
 pub mod replay_view;
 pub mod resources;
 pub mod route_policy;
+pub mod setup;
 pub mod task_telemetry;
 pub mod telemetry;
 pub mod triggers;

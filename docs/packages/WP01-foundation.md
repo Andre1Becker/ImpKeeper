@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 first-run wizard/`impkeeper setup` and `project new`/`profile new` wizards decided, not implemented (Q296–Q311; profile templates deferred, Q307). The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [implemented, awaiting independent review](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); interactive wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -59,10 +59,22 @@ Proposed 2026-12-16, pending owner acceptance before execution:
 - Environment: local repository and build/test tooling only; package-registry access for pinned dependencies only; no remote deployment, live services, telemetry or schedules.
 - Actual time, token and cost use recorded per package in the Result section; estimates labelled separately.
 
+## Slice 2026-12-28 — setup record and non-interactive `impkeeper setup` proposal
+
+Status: proposal; implementation starts under the standing owner approval. Reviewer: independent review pending.
+
+- Objective ([Q296–Q303](../round-25-decisions.md)): `impkeeper setup --manifest <file.toml> [--dry-run]` runs a version 1 manifest (unknown keys refused) through the mandatory Q299 steps (deployment mode, owner authentication, vault and unlock mode, at least one agent profile and project, activation), records each step in a durable setup record (SQLite schema 46) and activates only when all of them validate; `impkeeper setup status` reads the record. Contract: [setup contracts](../contracts/setup-contracts.md).
+- Reuse: enrollment token file, sealed vault init, the `project new`/`profile new` manifest sections and creation code, the audit log. A mechanism that does not exist (any unlock mode but `manual`) is refused.
+- Open (non-goals): interactive TTY wizard; UI and product API; refusing task execution before activation (Q300) and refusing `project new`/`profile new` before activation (Q303), so existing installations keep working; provider, budget, privacy, extension, Hermes-migration and first-task steps; the closing `doctor` run and the `setup.incomplete` check.
+- Allowed files: `migrations/0046_setup_record.sql`, `crates/impkeeper-{core,storage,cli}`, existing tests that pin the schema version, `docs/contracts/`, this brief, `docs/roadmap.md`, `docs/packages/README.md`.
+- Acceptance checks (CLI tests): complete run activates; `--dry-run` writes nothing; an interrupted run resumes; an activated installation is refused; an invalid manifest writes nothing; the passphrase appears in no output, database or audit row; full workspace tests, fmt and clippy.
+- Budget: one session; fixtures only; no live provider calls, no paid services.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
+- [Setup record and non-interactive `impkeeper setup`](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal) — implemented 2026-12-28, awaiting independent review
 - [Accepted slice — Round 23 installation doctor core checks (`impkeeper doctor`)](evidence/WP01-foundation-slices.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor)
 
 ## Result

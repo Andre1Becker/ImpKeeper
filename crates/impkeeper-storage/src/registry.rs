@@ -320,6 +320,9 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
     {
         return Err(REFUSED);
     }
+    if !has_registry(conn)? {
+        return Ok(());
+    }
     let mut statement = conn.prepare("SELECT root_path FROM projects")?;
     let others = statement.query_map([], |row| row.get::<_, String>(0))?;
     for other in others {
@@ -328,6 +331,14 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
         }
     }
     Ok(())
+}
+
+fn has_registry(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 /// Whether any table of the state database holds rows of this project id:
@@ -363,24 +374,38 @@ fn plan(
     draft: &ProjectDraft,
     created_at: i64,
     protected: &[PathBuf],
+    pending: &[String],
 ) -> Result<PlannedProject, RegistryError> {
     let mut record = draft.resolve(created_at)?;
-    record.agent_profile = conn
-        .query_row(
+    // A database before schema 42 has neither table yet.
+    let registry = has_registry(conn)?;
+    let stored = if registry {
+        conn.query_row(
             "SELECT slug FROM agent_profiles WHERE slug = ?1",
             [&record.agent_profile],
             |row| row.get(0),
         )
         .optional()?
+    } else {
+        None
+    };
+    record.agent_profile = stored
+        .or_else(|| {
+            pending
+                .iter()
+                .find(|slug| slug.eq_ignore_ascii_case(&record.agent_profile))
+                .cloned()
+        })
         .ok_or(RegistryError::UnknownAgentProfile)?;
-    if conn
-        .query_row(
-            "SELECT 1 FROM projects WHERE slug = ?1",
-            [&record.slug],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some()
+    if registry
+        && conn
+            .query_row(
+                "SELECT 1 FROM projects WHERE slug = ?1",
+                [&record.slug],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
     {
         return Err(RegistryError::AlreadyExists);
     }
@@ -463,7 +488,20 @@ impl Database {
         created_at: i64,
         protected: &[PathBuf],
     ) -> Result<PlannedProject, RegistryError> {
-        plan(&self.conn, draft, created_at, protected)
+        plan(&self.conn, draft, created_at, protected, &[])
+    }
+
+    /// Like [`Self::plan_project`], also accepting the profiles named in
+    /// `pending`, which are created before the project, and a database that
+    /// has no registry yet.
+    pub fn plan_project_with(
+        &self,
+        draft: &ProjectDraft,
+        created_at: i64,
+        protected: &[PathBuf],
+        pending: &[String],
+    ) -> Result<PlannedProject, RegistryError> {
+        plan(&self.conn, draft, created_at, protected, pending)
     }
 
     /// Records a project; a missing root directory is created (and removed
@@ -478,7 +516,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let planned = plan(&tx, draft, created_at, protected)?;
+        let planned = plan(&tx, draft, created_at, protected, &[])?;
         let project = &planned.record;
         let path = Path::new(&project.root);
         let created = !path.is_dir();

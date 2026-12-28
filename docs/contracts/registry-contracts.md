@@ -10,7 +10,7 @@
 
 ## Scope
 
-Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority: preset, autonomy level, data class, instructions and preferred model are stored for later slices. Only [conversations](conversation-contracts.md) read the preset, instructions and preferred model; nothing else enforces or reads them yet. There is no edit, delete, override, template or setup record.
+Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority: preset, autonomy level, data class, instructions and preferred model are stored for later slices. Only [conversations](conversation-contracts.md) read the preset, instructions and preferred model; nothing else enforces or reads them yet. There is no edit, delete, override or template. [First-run setup](setup-contracts.md) creates records through the same code.
 
 ## Records
 
@@ -51,7 +51,7 @@ Name, slug, instructions and preferred model are refused as `secret_in_record` w
 
 `impkeeper project|profile new --db <state> --audit-db <audit> [--dry-run]` with either field flags (`--name --slug --root --policy-preset --agent-profile --adopt`; `--name --slug --instructions --preferred-model --autonomy-level`) or `--manifest <file.toml>`. `impkeeper project|profile list --db <state>` prints JSON with at most 1000 records and `truncated`. A flag `root` is relative to the current directory, a manifest `root` to the manifest.
 
-Manifest (`setup` will reuse these sections):
+Manifest ([`setup`](setup-contracts.md) reuses these sections):
 
 ```toml
 version = 1

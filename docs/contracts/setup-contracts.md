@@ -1,0 +1,84 @@
+# ImpKeeper first-run setup contracts (WP01)
+
+| Field | Value |
+|---|---|
+| Manifest version | 1 |
+| Setup record version | 1 |
+| SQLite schema | 46 (`migrations/0046_setup_record.sql`) |
+| Owner | [WP01](../packages/WP01-foundation.md) |
+| Decision | [Round 25](../round-25-decisions.md), Q296–Q303 |
+
+## Scope
+
+The non-interactive first-run setup, its durable record and its read-only status. Nothing consumes the record yet: the service, the runtime and `project new`/`profile new` work without it.
+
+## CLI
+
+`impkeeper setup --manifest <file.toml> --db <state> --audit-db <audit> [--dry-run]` and `impkeeper setup status --db <state>`. Both print JSON.
+
+## Manifest
+
+```toml
+version = 1
+deployment_mode = "local"   # or "headless"
+activate = true             # the review and activation confirmation
+
+[owner_authentication]
+enrollment_token_file = "owner.token"
+
+[vault]
+file = "vault.bin"
+passphrase_file = "vault.pass"
+unlock_mode = "manual"
+
+[[agent_profiles]]
+name = "Helper"
+
+[[projects]]
+name = "App"
+root = "app"
+policy_preset = "standard"
+agent_profile = "helper"
+```
+
+Unknown keys are refused at every level, and at least one agent profile and one project are required. The entries follow the [registry contracts](registry-contracts.md). Relative paths are relative to the manifest. The vault passphrase is given only as a file (mode 0600); a manifest whose text contains that passphrase, or the enrollment token of an existing file, is `secret_in_manifest`.
+
+## Steps
+
+The whole manifest is validated before the first write. The steps then run in this order and each commits on its own:
+
+| Step | Action | Validated by |
+|---|---|---|
+| `deployment_mode` | records `local` or `headless`; changes no behaviour yet | the two values |
+| `owner_authentication` | issues the device enrollment token file, or takes over a valid one | the token file rules of `serve` |
+| `vault` | runs `vault init`, or takes over an existing vault | the passphrase file unlocks it; unlock mode `manual` |
+| `agent_profiles` | creates the missing profiles | registry rules; a stored profile with the same slug must match |
+| `projects` | creates the missing projects | registry rules; a stored project with the same slug must match |
+
+Activation follows when all five steps are recorded and `activate = true`. State, audit, token, vault and passphrase files must be distinct files in directories that exist, belong to the user and are not group or world writable; no project root may reach them.
+
+## Record and resume
+
+The record holds its version, `created_at`, `activated_at` and per completed step its values (paths and slugs, never secrets) and `completed_at`. A repeated run validates everything again. A recorded step is fixed: other values are `setup_conflict`, and a recorded token or vault file that is missing or no longer valid is refused, not recreated. An interrupted step leaves whatever it already wrote, which the next run takes over after the same checks. There is no reset or edit command.
+
+An activated installation refuses both the run and `--dry-run` with `already_activated`.
+
+`--dry-run` prints the planned steps, whether a token and a vault would be created and the records still to create, and writes nothing.
+
+`status` returns `{state, missing_steps, record}` with `state` `not_started`, `partial` or `activated`. It reads the state database only and does not check files.
+
+## Audit
+
+Every step not yet recorded, and the activation, has a `policy_change` entry `started` before its write and `allowed` after it (actor `operator-host`). Profile, project and vault creation also write their own entries. Without the `started` entry the step does not run; a failed `allowed` append prints a warning and lists the target in `audit_incomplete`.
+
+## Errors
+
+`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, and the registry errors.
+
+## Open
+
+Interactive wizard; UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run and the `setup.incomplete` check (Q302).
+
+## Proven by
+
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`.

@@ -1,0 +1,504 @@
+//! `impkeeper setup` and `impkeeper setup status` (WP01, setup contracts).
+//! The whole manifest is validated before the first write. Each step then
+//! commits on its own through an existing audited path, so an interrupted run
+//! resumes; completed steps are checked again.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clap::{Args, Subcommand};
+use impkeeper_core::clock::{Clock, SystemClock};
+use impkeeper_core::ids::SystemRandom;
+use impkeeper_security::audit::AuditLog;
+use impkeeper_security::enrollment::{
+    generate_enrollment_token, read_enrollment_token_file, write_new_enrollment_token_file,
+};
+use impkeeper_security::secret_input::read_owner_only_passphrase_file;
+use impkeeper_security::vault::{UnlockMode, VaultPath};
+use impkeeper_storage::db::Database;
+use impkeeper_storage::registry::{
+    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, paths_overlap,
+};
+use impkeeper_storage::setup::SetupRecord;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::registry_command::{
+    MANIFEST_VERSION, MAX_MANIFEST_BYTES, absolute, create_profile, create_project, record,
+};
+use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
+
+type Failure = Box<dyn std::error::Error>;
+
+/// More records than the registry lists at once are never needed here.
+const LIST_LIMIT: usize = 100_000;
+const ACTOR: &str = "operator-host";
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+pub struct SetupArgs {
+    #[command(subcommand)]
+    command: Option<SetupCommand>,
+    /// Version 1 setup manifest (TOML).
+    #[arg(long, required = true)]
+    manifest: Option<PathBuf>,
+    /// State database.
+    #[arg(long, required = true)]
+    db: Option<PathBuf>,
+    /// Audit database, separate from the state database.
+    #[arg(long, required = true)]
+    audit_db: Option<PathBuf>,
+    /// Validate and show the plan without writing anything.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum SetupCommand {
+    /// Show the recorded setup state (read-only; external files are not checked).
+    Status {
+        #[arg(long)]
+        db: PathBuf,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    deployment_mode: String,
+    /// The non-interactive form of the Q299 review.
+    activate: bool,
+    owner_authentication: OwnerAuthentication,
+    vault: VaultSection,
+    #[serde(default)]
+    agent_profiles: Vec<AgentProfileDraft>,
+    #[serde(default)]
+    projects: Vec<ProjectDraft>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerAuthentication {
+    enrollment_token_file: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VaultSection {
+    file: String,
+    passphrase_file: String,
+    unlock_mode: String,
+}
+
+pub fn run(args: SetupArgs) -> Result<Value, Failure> {
+    if let Some(SetupCommand::Status { db }) = args.command {
+        return status(&db);
+    }
+    let (Some(manifest), Some(db), Some(audit_db)) = (args.manifest, args.db, args.audit_db) else {
+        return Err("--manifest, --db and --audit-db are required".into());
+    };
+    let plan = Plan::validate(&manifest, &db, &audit_db)?;
+    if args.dry_run {
+        return Ok(plan.preview());
+    }
+    plan.apply()
+}
+
+fn status(db: &Path) -> Result<Value, Failure> {
+    let record = stored_record(db)?;
+    let (state, missing) = match &record {
+        None => (
+            "not_started",
+            impkeeper_storage::setup::SETUP_STEPS.to_vec(),
+        ),
+        Some(record) if record.activated_at.is_some() => ("activated", Vec::new()),
+        Some(record) => ("partial", record.missing_steps()),
+    };
+    Ok(json!({"state": state, "missing_steps": missing, "record": record}))
+}
+
+fn read_only(db: &Path) -> Result<Database, Failure> {
+    Database::open_read_only(db).map_err(|_| "state database unavailable".into())
+}
+
+fn stored_record(db: &Path) -> Result<Option<SetupRecord>, Failure> {
+    if !db.exists() {
+        return Ok(None);
+    }
+    Ok(read_only(db)?.setup_record()?)
+}
+
+/// Parse errors name the line only: the parser's message can quote a value.
+fn parse(path: &Path) -> Result<(Manifest, String), Failure> {
+    let size = std::fs::metadata(path)
+        .map_err(|_| "manifest unreadable")?
+        .len();
+    if size > MAX_MANIFEST_BYTES {
+        return Err("invalid_manifest: too large".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|_| "manifest unreadable")?;
+    let manifest: Manifest = toml::from_str(&text).map_err(|error| {
+        let start = error.span().map_or(0, |span| span.start);
+        let line = 1 + text
+            .get(..start)
+            .map_or(0, |head| head.matches('\n').count());
+        format!("invalid_manifest: line {line}")
+    })?;
+    Ok((manifest, text))
+}
+
+/// A validated manifest together with what is already stored.
+struct Plan {
+    db: PathBuf,
+    audit_db: PathBuf,
+    deployment_mode: String,
+    token_file: PathBuf,
+    token_exists: bool,
+    vault_file: PathBuf,
+    passphrase_file: PathBuf,
+    vault_exists: bool,
+    /// Files no project root may reach.
+    protected: Vec<PathBuf>,
+    /// The draft, its validated record and whether it is already stored.
+    profiles: Vec<(AgentProfileDraft, AgentProfile, bool)>,
+    projects: Vec<(ProjectDraft, PlannedProject, bool)>,
+}
+
+impl Plan {
+    fn validate(manifest_path: &Path, db: &Path, audit_db: &Path) -> Result<Self, Failure> {
+        let record = stored_record(db)?;
+        if record.as_ref().is_some_and(|r| r.activated_at.is_some()) {
+            return Err("already_activated".into());
+        }
+        let (manifest, text) = parse(manifest_path)?;
+        if manifest.version != MANIFEST_VERSION {
+            return Err("unsupported_manifest_version".into());
+        }
+        if !matches!(manifest.deployment_mode.as_str(), "local" | "headless") {
+            return Err("invalid_deployment_mode".into());
+        }
+        if manifest.vault.unlock_mode != "manual" {
+            return Err("unsupported_unlock_mode: only manual is supported".into());
+        }
+        if !manifest.activate {
+            return Err("activation_not_confirmed".into());
+        }
+        if manifest.agent_profiles.is_empty() {
+            return Err("missing_step: agent_profiles".into());
+        }
+        if manifest.projects.is_empty() {
+            return Err("missing_step: projects".into());
+        }
+
+        let base = std::path::absolute(manifest_path)?;
+        let base = base.parent().unwrap_or(Path::new("/"));
+        let file = |value: &str, field: &str| {
+            absolute(base, value)
+                .map(PathBuf::from)
+                .map_err(|_| Failure::from(format!("invalid_path: {field}")))
+        };
+        let token_file = file(
+            &manifest.owner_authentication.enrollment_token_file,
+            "enrollment_token_file",
+        )?;
+        let vault_file = file(&manifest.vault.file, "vault_file")?;
+        let passphrase_file = file(&manifest.vault.passphrase_file, "passphrase_file")?;
+        let db = std::path::absolute(db)?;
+        let audit_db = std::path::absolute(audit_db)?;
+        separate_store_paths(
+            &[
+                ("enrollment_token_file", &token_file),
+                ("vault_file", &vault_file),
+                ("passphrase_file", &passphrase_file),
+            ],
+            &[("db", &db), ("audit_db", &audit_db)],
+        )
+        .map_err(|field| format!("invalid_path: {field}"))?;
+
+        let passphrase = read_owner_only_passphrase_file(&passphrase_file)
+            .map_err(|_| "invalid_path: passphrase_file")?;
+        let token_exists = std::fs::symlink_metadata(&token_file).is_ok();
+        let token = token_exists
+            .then(|| read_enrollment_token_file(&token_file))
+            .transpose()
+            .map_err(|_| "invalid_path: enrollment_token_file")?;
+        if text.contains(passphrase.as_str()) || token.is_some_and(|t| text.contains(&t)) {
+            return Err("secret_in_manifest".into());
+        }
+        let vault_exists = std::fs::symlink_metadata(&vault_file).is_ok();
+        if vault_exists {
+            check_vault(&vault_file, &passphrase)?;
+        }
+
+        let protected = vec![
+            db.clone(),
+            audit_db.clone(),
+            token_file.clone(),
+            vault_file.clone(),
+            passphrase_file.clone(),
+        ];
+        let stored = if db.exists() {
+            Some(read_only(&db)?)
+        } else {
+            None
+        };
+        // An empty database stands in while there is none.
+        let empty = Database::open(":memory:")?;
+        let has_registry = stored
+            .as_ref()
+            .is_some_and(|d| d.schema_version().is_ok_and(|v| v >= 42));
+        let (stored_profiles, stored_projects) = match stored.as_ref().filter(|_| has_registry) {
+            Some(d) => (
+                d.list_agent_profiles(LIST_LIMIT)?,
+                d.list_projects(LIST_LIMIT)?,
+            ),
+            None => Default::default(),
+        };
+        let now = SystemClock.now_unix_seconds();
+
+        let mut slugs = HashSet::new();
+        let mut profiles = Vec::new();
+        for draft in manifest.agent_profiles {
+            let mut wanted = draft.resolve(now)?;
+            if !slugs.insert(wanted.slug.to_ascii_lowercase()) {
+                return Err("already_exists".into());
+            }
+            let found = stored_profiles
+                .iter()
+                .find(|p| p.slug.eq_ignore_ascii_case(&wanted.slug));
+            if let Some(found) = found {
+                wanted.created_at = found.created_at;
+                if *found != wanted {
+                    return Err(format!("setup_conflict: agent profile {}", wanted.slug).into());
+                }
+            }
+            profiles.push((draft, wanted, found.is_some()));
+        }
+        let pending: Vec<String> = profiles.iter().map(|(_, p, _)| p.slug.clone()).collect();
+
+        let mut slugs = HashSet::new();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut projects = Vec::new();
+        for mut draft in manifest.projects {
+            draft.root = absolute(base, &draft.root)?;
+            let resolved = draft.resolve(now)?;
+            if !slugs.insert(resolved.slug.to_ascii_lowercase()) {
+                return Err("already_exists".into());
+            }
+            let found = stored_projects
+                .iter()
+                .find(|p| p.slug.eq_ignore_ascii_case(&resolved.slug));
+            let (planned, exists) = match found {
+                Some(found) => {
+                    let same = found.slug == resolved.slug
+                        && found.name == resolved.name
+                        && found.policy_preset == resolved.policy_preset
+                        && found
+                            .agent_profile
+                            .eq_ignore_ascii_case(&resolved.agent_profile)
+                        && std::fs::canonicalize(&draft.root)
+                            .is_ok_and(|root| root == Path::new(&found.root));
+                    if !same {
+                        return Err(format!("setup_conflict: project {}", resolved.slug).into());
+                    }
+                    let planned = PlannedProject {
+                        record: found.clone(),
+                        adopted: false,
+                    };
+                    (planned, true)
+                }
+                None => {
+                    let planned = stored
+                        .as_ref()
+                        .unwrap_or(&empty)
+                        .plan_project_with(&draft, now, &protected, &pending)?;
+                    (planned, false)
+                }
+            };
+            let root = PathBuf::from(&planned.record.root);
+            if roots.iter().any(|other| paths_overlap(other, &root))
+                || protected.iter().any(|path| paths_overlap(path, &root))
+            {
+                return Err("invalid_root".into());
+            }
+            roots.push(root);
+            projects.push((draft, planned, exists));
+        }
+
+        let plan = Self {
+            db,
+            audit_db,
+            deployment_mode: manifest.deployment_mode,
+            token_file,
+            token_exists,
+            vault_file,
+            passphrase_file,
+            vault_exists,
+            protected,
+            profiles,
+            projects,
+        };
+        if let Some(record) = &record {
+            for (step, detail) in plan.details() {
+                if record.step(step).is_some_and(|done| done.detail != detail) {
+                    return Err(format!("setup_conflict: {step}").into());
+                }
+            }
+            // A recorded step whose file is gone is not silently redone.
+            if record.step("owner_authentication").is_some() && !plan.token_exists {
+                return Err("setup_invalid: owner_authentication".into());
+            }
+            if record.step("vault").is_some() && !plan.vault_exists {
+                return Err("setup_invalid: vault".into());
+            }
+        }
+        Ok(plan)
+    }
+
+    /// What each step records, in step order.
+    fn details(&self) -> [(&'static str, Value); 5] {
+        let profiles: Vec<&str> = self.profiles.iter().map(|p| p.1.slug.as_str()).collect();
+        let projects: Vec<&str> = self
+            .projects
+            .iter()
+            .map(|p| p.1.record.slug.as_str())
+            .collect();
+        [
+            ("deployment_mode", json!({"mode": self.deployment_mode})),
+            (
+                "owner_authentication",
+                json!({"method": "enrollment_token_file", "file": self.token_file}),
+            ),
+            (
+                "vault",
+                json!({
+                    "file": self.vault_file,
+                    "passphrase_file": self.passphrase_file,
+                    "unlock_mode": "manual",
+                }),
+            ),
+            ("agent_profiles", json!({"slugs": profiles})),
+            ("projects", json!({"slugs": projects})),
+        ]
+    }
+
+    fn preview(&self) -> Value {
+        let steps: Vec<Value> = self
+            .details()
+            .into_iter()
+            .map(|(step, detail)| json!({"step": step, "detail": detail}))
+            .collect();
+        let profiles: Vec<&AgentProfile> = self
+            .profiles
+            .iter()
+            .filter(|p| !p.2)
+            .map(|p| &p.1)
+            .collect();
+        let projects: Vec<&PlannedProject> = self
+            .projects
+            .iter()
+            .filter(|p| !p.2)
+            .map(|p| &p.1)
+            .collect();
+        json!({
+            "dry_run": true,
+            "steps": steps,
+            "issue_enrollment_token": !self.token_exists,
+            "init_vault": !self.vault_exists,
+            "create": {"agent_profiles": profiles, "projects": projects},
+            "activate": true,
+        })
+    }
+
+    fn apply(&self) -> Result<Value, Failure> {
+        let audit = AuditLog::open(&self.audit_db, Arc::new(SystemClock))
+            .map_err(|_| "audit database unavailable; nothing changed")?;
+        let mut db = Database::open_migrated(&self.db, &SystemClock, &mut SystemRandom)?;
+        let mut incomplete = Vec::new();
+        for (step, detail) in self.details() {
+            let done = db.setup_record()?.is_some_and(|r| r.step(step).is_some());
+            let target = format!("setup {step}");
+            if !done {
+                record(&audit, &target, None, "started", &detail)?;
+            }
+            match step {
+                "owner_authentication" if !self.token_exists => {
+                    let token = generate_enrollment_token()?;
+                    write_new_enrollment_token_file(&self.token_file, &token)?;
+                }
+                "vault" if !self.vault_exists => self.init_vault()?,
+                "agent_profiles" => {
+                    for (draft, plan, _) in self.profiles.iter().filter(|p| !p.2) {
+                        create_profile(&mut db, &audit, draft, plan, &mut incomplete)?;
+                    }
+                }
+                "projects" => {
+                    for (draft, plan, _) in self.projects.iter().filter(|p| !p.2) {
+                        create_project(
+                            &mut db,
+                            &audit,
+                            draft,
+                            plan,
+                            &self.protected,
+                            &mut incomplete,
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+            if !done {
+                db.complete_setup_step(step, &detail, SystemClock.now_unix_seconds())?;
+                if record(&audit, &target, None, "allowed", &detail).is_err() {
+                    incomplete.push(target);
+                }
+            }
+        }
+        let detail = json!({"record_version": impkeeper_storage::setup::SETUP_RECORD_VERSION});
+        record(&audit, "setup activation", None, "started", &detail)?;
+        db.activate_setup(SystemClock.now_unix_seconds())?;
+        if record(&audit, "setup activation", None, "allowed", &detail).is_err() {
+            incomplete.push("setup activation".into());
+        }
+        let mut report = json!({
+            "dry_run": false,
+            "state": "activated",
+            "record": db.setup_record()?,
+        });
+        if !incomplete.is_empty() {
+            eprintln!(
+                "warning: done, but the audit entry after the write failed: {}",
+                incomplete.join(", ")
+            );
+            report["audit_incomplete"] = json!(incomplete);
+        }
+        Ok(report)
+    }
+
+    /// The `vault init` command itself, with its audit entry.
+    fn init_vault(&self) -> Result<(), Failure> {
+        vault_command::run(&VaultArgs {
+            command: VaultCommand::Init(VaultInitArgs {
+                vault_file: self.vault_file.clone(),
+                passphrase_file: self.passphrase_file.clone(),
+                audit_db: self.audit_db.clone(),
+                actor: ACTOR.into(),
+            }),
+        })
+        .map(|_| ())
+    }
+}
+
+/// An existing vault is taken over only when the passphrase file unlocks it and
+/// it has the manual unlock mode.
+fn check_vault(file: &Path, passphrase: &str) -> Result<(), Failure> {
+    const REFUSED: &str = "setup_invalid: vault";
+    let target = VaultPath::bind(file).map_err(|_| REFUSED)?;
+    let mut vault = target.open(Arc::new(SystemClock)).map_err(|_| REFUSED)?;
+    vault.unlock(passphrase.as_bytes()).map_err(|_| REFUSED)?;
+    if vault.unlock_mode() != UnlockMode::Manual {
+        return Err(REFUSED.into());
+    }
+    Ok(())
+}

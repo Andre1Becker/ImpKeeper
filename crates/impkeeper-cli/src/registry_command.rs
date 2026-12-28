@@ -12,14 +12,16 @@ use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
 use impkeeper_storage::db::Database;
-use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft, paths_overlap};
+use impkeeper_storage::registry::{
+    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, paths_overlap,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 type Failure = Box<dyn std::error::Error>;
 
-const MANIFEST_VERSION: u32 = 1;
-const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub(crate) const MANIFEST_VERSION: u32 = 1;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const LIST_LIMIT: usize = 1000;
 
 /// Versioned manifest; the sections are shared with the later `setup` command.
@@ -142,7 +144,7 @@ fn manifest(path: &Path) -> Result<Manifest, Failure> {
 
 /// Manifest roots are relative to the manifest, flag roots to the current
 /// directory.
-fn absolute(base: &Path, root: &str) -> Result<String, Failure> {
+pub(crate) fn absolute(base: &Path, root: &str) -> Result<String, Failure> {
     if root.is_empty() {
         return Err("invalid_root".into());
     }
@@ -214,27 +216,39 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
         "projects",
         &planned,
         |db, audit, incomplete| {
-            let mut created = Vec::new();
-            for (draft, plan) in drafts.iter().zip(&planned) {
-                let record_of = &plan.record;
-                let detail = json!({
-                    "slug": record_of.slug,
-                    "root": record_of.root,
-                    "policy_preset": record_of.policy_preset,
-                    "agent_profile": record_of.agent_profile,
-                    "adopted": plan.adopted,
-                });
-                let slug = Some(record_of.slug.as_str());
-                record(audit, "project new", slug, "started", &detail)?;
-                let project = db.create_project(draft, record_of.created_at, &protected)?;
-                if record(audit, "project new", slug, "allowed", &detail).is_err() {
-                    incomplete.push(record_of.slug.clone());
-                }
-                created.push(project);
-            }
-            Ok(created)
+            drafts
+                .iter()
+                .zip(&planned)
+                .map(|(draft, plan)| create_project(db, audit, draft, plan, &protected, incomplete))
+                .collect()
         },
     )
+}
+
+/// One audited creation of a validated project.
+pub(crate) fn create_project(
+    db: &mut Database,
+    audit: &AuditLog,
+    draft: &ProjectDraft,
+    plan: &PlannedProject,
+    protected: &[PathBuf],
+    incomplete: &mut Vec<String>,
+) -> Result<PlannedProject, Failure> {
+    let record_of = &plan.record;
+    let detail = json!({
+        "slug": record_of.slug,
+        "root": record_of.root,
+        "policy_preset": record_of.policy_preset,
+        "agent_profile": record_of.agent_profile,
+        "adopted": plan.adopted,
+    });
+    let slug = Some(record_of.slug.as_str());
+    record(audit, "project new", slug, "started", &detail)?;
+    let project = db.create_project(draft, record_of.created_at, protected)?;
+    if record(audit, "project new", slug, "allowed", &detail).is_err() {
+        incomplete.push(record_of.slug.clone());
+    }
+    Ok(project)
 }
 
 pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
@@ -282,22 +296,33 @@ pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
         "agent_profiles",
         &planned,
         |db, audit, incomplete| {
-            let mut created = Vec::new();
-            for (draft, plan) in drafts.iter().zip(&planned) {
-                let detail = json!({
-                    "slug": plan.slug,
-                    "autonomy_level": plan.autonomy_level,
-                });
-                record(audit, "profile new", None, "started", &detail)?;
-                let profile = db.create_agent_profile(draft, plan.created_at)?;
-                if record(audit, "profile new", None, "allowed", &detail).is_err() {
-                    incomplete.push(plan.slug.clone());
-                }
-                created.push(profile);
-            }
-            Ok(created)
+            drafts
+                .iter()
+                .zip(&planned)
+                .map(|(draft, plan)| create_profile(db, audit, draft, plan, incomplete))
+                .collect()
         },
     )
+}
+
+/// One audited creation of a validated agent profile.
+pub(crate) fn create_profile(
+    db: &mut Database,
+    audit: &AuditLog,
+    draft: &AgentProfileDraft,
+    plan: &AgentProfile,
+    incomplete: &mut Vec<String>,
+) -> Result<AgentProfile, Failure> {
+    let detail = json!({
+        "slug": plan.slug,
+        "autonomy_level": plan.autonomy_level,
+    });
+    record(audit, "profile new", None, "started", &detail)?;
+    let profile = db.create_agent_profile(draft, plan.created_at)?;
+    if record(audit, "profile new", None, "allowed", &detail).is_err() {
+        incomplete.push(plan.slug.clone());
+    }
+    Ok(profile)
 }
 
 /// The database to validate against; `None` while it has no registry yet (the
@@ -352,7 +377,7 @@ fn listing<T: Serialize>(key: &str, mut rows: Vec<T>) -> Value {
     json!({key: rows, "truncated": truncated})
 }
 
-fn record(
+pub(crate) fn record(
     audit: &AuditLog,
     target: &str,
     project: Option<&str>,
