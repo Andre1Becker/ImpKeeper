@@ -6,7 +6,7 @@
 
 ## Context
 
-Beta H2 lets a chat reply request one read, `read_test_report`. Denial, emergency stop, exhausted budget or a stale approval must yield zero effects. The policy, approval, budget, lease, journal and receipt checks for that read live in the task runner.
+Beta H2 lets a chat reply request one read, `read_test_report`. Denial, emergency stop, exhausted budget or a stale approval must yield zero effects. The policy, approval, lease, journal and receipt checks for that read live in the task runner. `serve` configures no impact budget and the quota is not re-checked before the run, so an exhausted budget is refused at task creation only (quota stage).
 
 ## Decision
 

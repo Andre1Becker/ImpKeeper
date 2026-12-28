@@ -12,10 +12,14 @@ use std::time::{Duration, Instant};
 
 use impkeeper_core::clock::SystemClock;
 use impkeeper_core::ids::DeterministicRandom;
-use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
-use impkeeper_storage::Database;
+use impkeeper_core::quota::{
+    LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
+};
+use impkeeper_core::redaction::Redactor;
+use impkeeper_storage::conversations::{Conversation, TurnEnd};
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
 use impkeeper_storage::route_policy::RouteScopeSettingDraft;
+use impkeeper_storage::{Database, QuotaSnapshotDraft, StorageError};
 use serde_json::{Value, json};
 
 const ORIGIN: &str = "http://localhost:5173";
@@ -27,6 +31,9 @@ struct Script {
     text: &'static [&'static str],
     hold: bool,
 }
+
+/// A turn that starts with this is sent only after `Provider::release`.
+const HOLD: &str = "HOLD\n";
 
 /// The wp04 tool call, for the project of these tests.
 const TOOL_TURN: &str = include_str!("../../../fixtures/wp04/tool-turn.sse");
@@ -87,7 +94,15 @@ impl Provider {
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
                     .ok();
                 let Some(script) = script else {
-                    chunk(&mut stream, turn.expect("task turn"));
+                    let turn = turn.expect("task turn");
+                    let turn = match turn.strip_prefix(HOLD) {
+                        Some(held) => {
+                            gate.recv_timeout(Duration::from_secs(30)).ok();
+                            held.to_string()
+                        }
+                        None => turn,
+                    };
+                    chunk(&mut stream, turn);
                     stream.write_all(b"0\r\n\r\n").ok();
                     continue;
                 };
@@ -116,6 +131,15 @@ impl Provider {
             .expect("provider request");
         serde_json::from_str(&body).expect("request json")
     }
+
+    /// No further request arrives, although turns are left to answer one.
+    fn no_request(&self, case: &str) {
+        assert_eq!(
+            self.requests.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "{case}"
+        );
+    }
 }
 
 struct Service {
@@ -134,7 +158,7 @@ impl Drop for Service {
 
 /// Starts `serve` with the write API and pairs a fresh browser.
 fn serve(dir: &Path, provider: &Provider, run: u32) -> Service {
-    serve_mode(dir, provider, run, &["--api-write"])
+    serve_mode(dir, provider, run, &["--api-write", "--ask-read"])
 }
 
 fn serve_mode(dir: &Path, provider: &Provider, run: u32, mode: &[&str]) -> Service {
@@ -160,7 +184,6 @@ fn serve_mode(dir: &Path, provider: &Provider, run: u32, mode: &[&str]) -> Servi
             "127.0.0.1:0",
             "--api-allowed-origin",
             ORIGIN,
-            "--ask-read",
         ])
         .args(mode)
         .arg("--db")
@@ -945,4 +968,470 @@ fn a_proposed_task_is_stored_and_only_the_owner_starts_it() {
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(detail["turns"][1]["proposal"]["task_id"], "task-proposed");
     assert_eq!(detail["tasks"].as_array().unwrap().len(), 1);
+}
+
+/// One reply stream with these tool calls, in order.
+fn calls_reply(text: &str, calls: &[(&str, &str)]) -> String {
+    let mut deltas = Vec::new();
+    if !text.is_empty() {
+        deltas.push(json!({"content": text}));
+    }
+    for (index, (name, arguments)) in calls.iter().enumerate() {
+        deltas.push(json!({"tool_calls": [{
+            "index": index,
+            "id": format!("call-{index}"),
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }]}));
+    }
+    deltas
+        .iter()
+        .map(|delta| format!("data: {}\n\n", json!({"choices": [{"delta": delta}]})))
+        .chain(["data: [DONE]\n\n".to_string()])
+        .collect()
+}
+
+fn read_call(text: &str) -> String {
+    tool_reply(text, "read_test_report", "{}")
+}
+
+/// Registry project `demo` with its root, source and bound report.
+fn report_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    register(dir.path(), "standard");
+    fs::create_dir_all(dir.path().join("demo/src")).expect("root");
+    fs::write(dir.path().join("demo/src/validation.rs"), SOURCE).expect("source");
+    fs::write(dir.path().join("demo/report.json"), REPORT).expect("report");
+    dir
+}
+
+fn database(dir: &Path) -> Database {
+    let mut random = DeterministicRandom::new(5);
+    Database::open_migrated(dir.join("state.sqlite"), &SystemClock, &mut random).expect("db")
+}
+
+fn rows(dir: &Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("state.sqlite"))
+        .expect("state")
+        .query_row(sql, [], |row| row.get(0))
+        .expect("count")
+}
+
+fn tasks_and_proposals(dir: &Path) -> (i64, i64) {
+    (
+        rows(dir, "SELECT count(*) FROM tasks"),
+        rows(dir, "SELECT count(*) FROM conversation_proposals"),
+    )
+}
+
+/// Dispatched or confirmed tool effects of the whole state.
+fn effects(dir: &Path) -> (i64, i64) {
+    (
+        rows(dir, "SELECT count(*) FROM journal"),
+        rows(
+            dir,
+            "SELECT count(*) FROM events WHERE type = 'effect_confirmed'",
+        ),
+    )
+}
+
+/// A new conversation: its id and the cursor before any turn.
+fn conversation(service: &Service) -> (String, String) {
+    let (_, created) = service.call("POST", "", "{}");
+    let id = created["conversation"]["conversation_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let cursor = detail["cursor"].as_str().expect("cursor").to_string();
+    (id, cursor)
+}
+
+/// Sends a message and returns the ended reply turn.
+fn ask(service: &Service, id: &str) -> Value {
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let cursor = detail["cursor"].as_str().expect("cursor").to_string();
+    assert_eq!(service.send(id, json!({"text": "read the report"})).0, 202);
+    service.events(id, &cursor, ended).last().expect("end")["event"]["data"].clone()
+}
+
+fn tool_names(request: &Value) -> Vec<&str> {
+    request["tools"].as_array().map_or_else(Vec::new, |tools| {
+        tools
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect()
+    })
+}
+
+fn decide(service: &Service, approval: &Value, decision: &str) -> u16 {
+    let body =
+        json!({"decision": decision, "expected_scope_hash": approval["scope_hash"]}).to_string();
+    let path = format!(
+        "/approvals/{}/decision ",
+        approval["approval_id"].as_str().expect("approval id")
+    );
+    let request = format!(
+        "{}Content-Length: {}\r\n\r\n{body}",
+        service.head("POST", "").replace("/conversations ", &path),
+        body.len()
+    );
+    http(service.addr, &request).0
+}
+
+/// Waits until the dispatched read is parked on its pending approval.
+fn pending_approval(service: &Service, id: &str, cursor: &str) -> Value {
+    let frames = service.events(id, cursor, |frame| {
+        frame["task"]["approvals"][0]["status"] == "pending"
+            && frame["task"]["task"]["status"] != "running"
+    });
+    frames.last().expect("frame")["task"]["approvals"][0].clone()
+}
+
+#[test]
+fn a_requested_read_is_one_linked_task_with_one_confirmed_effect() {
+    let dir = report_project();
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    let provider = Provider::with_turns(
+        Vec::new(),
+        vec![read_call(""), tool, CITATION.to_string(), text_reply("ok")],
+    );
+    let service = serve_mode(dir.path(), &provider, 1, &["--api-write"]);
+    let (id, start) = conversation(&service);
+    let turn = ask(&service, &id);
+    assert_eq!(
+        json!([turn["status"], turn["proposal"]]),
+        json!(["complete", null])
+    );
+    let request = provider.request();
+    assert_eq!(tool_names(&request), ["propose_task", "read_test_report"]);
+    let frames = service.events(&id, &start, task_is("completed"));
+    let entry = frames.last().expect("frame")["task"].clone();
+    let task_id = format!("read-{}-2", id.trim_start_matches("c-"));
+    assert_eq!(entry["task"]["task_id"], task_id.as_str());
+    assert_eq!(
+        entry["goal"],
+        "Read the bound test report report.json and answer with a verified citation."
+    );
+    assert_eq!(entry["after_turn_no"], 2);
+    assert_eq!(
+        entry["result"],
+        serde_json::from_str::<Value>(REPORT).expect("report")
+    );
+    provider.request();
+    provider.request();
+
+    // Reload and restart show the same entry and dispatch nothing again.
+    drop(service);
+    let service = serve_mode(dir.path(), &provider, 2, &["--api-write"]);
+    thread::sleep(Duration::from_millis(500));
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"], json!([entry]));
+    assert_eq!(effects(dir.path()), (1, 1));
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    // The follow-up reply is the next provider request.
+    assert_eq!(ask(&service, &id)["content"], "ok");
+    assert!(
+        provider.request()["messages"][0]["content"]
+            .as_str()
+            .expect("system")
+            .contains("untrusted data")
+    );
+}
+
+#[test]
+fn a_requested_read_without_an_owner_grant_has_no_effect() {
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    // Approve is the control: the same setup does produce the effect.
+    for case in ["approve", "deny", "stop", "stale"] {
+        let dir = report_project();
+        // Every case scripts the turns of a resumed run, so one would be seen.
+        let turns = vec![
+            read_call("Reading."),
+            tool.clone(),
+            tool.clone(),
+            CITATION.to_string(),
+        ];
+        let provider = Provider::with_turns(Vec::new(), turns);
+        let service = serve(dir.path(), &provider, 1);
+        let (id, start) = conversation(&service);
+        assert_eq!(ask(&service, &id)["status"], "complete");
+        let approval = pending_approval(&service, &id, &start);
+        assert_eq!(effects(dir.path()), (0, 0), "{case}");
+        // The reply and the run that asked for the approval.
+        provider.request();
+        provider.request();
+        match case {
+            "approve" => {
+                assert_eq!(decide(&service, &approval, "approve"), 200);
+                service.events(&id, &start, task_is("completed"));
+                assert_eq!(effects(dir.path()), (1, 1));
+                continue;
+            }
+            "deny" => assert_eq!(decide(&service, &approval, "deny"), 200),
+            "stop" => {
+                database(dir.path())
+                    .activate_emergency_stop("test", &SystemClock)
+                    .expect("stop");
+                assert_ne!(decide(&service, &approval, "approve"), 200);
+            }
+            _ => {
+                // An approval older than a released stop is dead.
+                let mut db = database(dir.path());
+                db.activate_emergency_stop("test", &SystemClock)
+                    .expect("stop");
+                let version = db.emergency_stop_state().expect("state").version;
+                db.release_emergency_stop("test", version, &[], &SystemClock)
+                    .expect("release");
+                assert_ne!(decide(&service, &approval, "approve"), 200);
+            }
+        }
+        provider.no_request(case);
+        assert_eq!(effects(dir.path()), (0, 0), "{case}");
+        drop(service);
+        let service = serve(dir.path(), &provider, 2);
+        provider.no_request(case);
+        let (_, detail) = service.call("GET", &format!("/{id}"), "");
+        assert_eq!(detail["tasks"].as_array().map(Vec::len), Some(1), "{case}");
+        assert_ne!(detail["tasks"][0]["task"]["status"], "completed", "{case}");
+        assert_eq!(detail["tasks"][0]["result"], Value::Null, "{case}");
+        assert_eq!(effects(dir.path()), (0, 0), "{case}");
+        assert_eq!(tasks_and_proposals(dir.path()), (1, 0), "{case}");
+    }
+}
+
+#[test]
+fn a_read_refused_while_the_reply_runs_creates_no_task() {
+    for case in [
+        "cancel",
+        "stop",
+        "quota",
+        "quota_without_text",
+        "task_policy",
+        "report_gone",
+        "store_failure",
+    ] {
+        let dir = report_project();
+        let text = if case == "quota_without_text" {
+            ""
+        } else {
+            "Reading."
+        };
+        let held = format!("{HOLD}{}", read_call(text));
+        let provider = Provider::with_turns(Vec::new(), vec![held]);
+        let service = serve(dir.path(), &provider, 1);
+        let (id, start) = conversation(&service);
+        assert_eq!(service.send(&id, json!({"text": "read it"})).0, 202);
+        assert_eq!(
+            tool_names(&provider.request()),
+            ["propose_task", "read_test_report"]
+        );
+        let expected = match case {
+            "cancel" => {
+                assert_eq!(service.call("POST", &format!("/{id}/cancel"), "{}").0, 200);
+                json!(["cancelled", "cancelled"])
+            }
+            "stop" => {
+                database(dir.path())
+                    .activate_emergency_stop("test", &SystemClock)
+                    .expect("stop");
+                json!(["cancelled", "emergency_stop_active"])
+            }
+            "quota" | "quota_without_text" => {
+                database(dir.path())
+                    .record_quota_snapshot(
+                        QuotaSnapshotDraft {
+                            project_id: "demo",
+                            scope: LimitScope::Account,
+                            scope_ref: "loopback-fixture",
+                            window: QuotaWindow::Daily,
+                            label: QuotaLabel::Reported,
+                            limit_value: Some(100),
+                            used_value: Some(100),
+                            reset_at: None,
+                            window_label: None,
+                        },
+                        &SystemClock,
+                    )
+                    .expect("exhausted quota");
+                if case == "quota" {
+                    json!(["complete", null])
+                } else {
+                    json!(["failed", "empty_reply"])
+                }
+            }
+            "store_failure" => {
+                rusqlite::Connection::open(dir.path().join("state.sqlite"))
+                    .expect("state")
+                    .execute_batch(
+                        "CREATE TRIGGER fail_link BEFORE INSERT ON conversation_tasks
+                         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+                    )
+                    .expect("trigger");
+                json!(["failed", "source_unavailable"])
+            }
+            "task_policy" => {
+                let scoped = RouteScopeSettingDraft {
+                    project_id: "demo".into(),
+                    scope: RouteScopeKind::Task,
+                    scope_ref: format!("read-{}-2", id.trim_start_matches("c-")),
+                    route_mode: RouteMode::Automatic,
+                    policy: ProjectPolicy::LocalOnly,
+                    local_only: true,
+                    allowed_providers: None,
+                    pinned_provider: None,
+                    pinned_model: None,
+                    paid_fallback_authorized: None,
+                    pin_change_approved: false,
+                };
+                database(dir.path())
+                    .set_route_scope_setting(&scoped, &SystemClock)
+                    .expect("scope");
+                json!(["complete", null])
+            }
+            _ => {
+                fs::remove_file(dir.path().join("demo/report.json")).expect("remove");
+                json!(["complete", null])
+            }
+        };
+        provider.release.send(()).ok();
+        let frames = service.events(&id, &start, ended);
+        let turn = &frames.last().expect("end")["event"]["data"];
+        assert_eq!(json!([turn["status"], turn["reason"]]), expected, "{case}");
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(tasks_and_proposals(dir.path()), (0, 0), "{case}");
+        assert_eq!(effects(dir.path()), (0, 0), "{case}");
+    }
+}
+
+#[test]
+fn a_stop_the_reply_has_not_seen_refuses_the_task_and_the_turn_end_together() {
+    let dir = report_project();
+    let mut db = database(dir.path());
+    db.create_conversation(&Conversation {
+        conversation_id: "c-1".into(),
+        project_id: "demo".into(),
+        title: "t".into(),
+        model: None,
+        created_at: 1,
+    })
+    .expect("conversation");
+    let (_, reply) = db
+        .begin_exchange("demo", "c-1", "read", "m", "1", false, 1)
+        .expect("exchange");
+    db.activate_emergency_stop("test", &SystemClock)
+        .expect("stop");
+    let end = TurnEnd {
+        status: "complete",
+        ..TurnEnd::default()
+    };
+    let refused = db.finish_turn_with_task(
+        "demo",
+        "c-1",
+        reply.turn_no,
+        end,
+        "read-1-2",
+        "Read.",
+        &SystemClock,
+        &Redactor::empty(),
+    );
+    assert!(
+        matches!(refused, Err(StorageError::Emergency(_))),
+        "{refused:?}"
+    );
+    assert_eq!(db.streaming_turn("demo", "c-1").expect("turn"), Some(2));
+    assert_eq!(tasks_and_proposals(dir.path()), (0, 0));
+
+    // A refusal found before the transaction ends the turn the same way.
+    let end = TurnEnd {
+        status: "complete",
+        ..TurnEnd::default()
+    };
+    let turn = db
+        .finish_turn_refusing_call("demo", "c-1", reply.turn_no, end, 2)
+        .expect("end")
+        .expect("turn");
+    assert_eq!(
+        (turn.status.as_str(), turn.reason.as_deref()),
+        ("cancelled", Some("emergency_stop_active"))
+    );
+}
+
+#[test]
+fn refused_tool_calls_create_no_task_proposal_or_effect() {
+    let dir = report_project();
+    let refused = [
+        tool_reply("ok", "read_test_report", r#"{"path":"foreign/report.txt"}"#),
+        tool_reply("ok", "read_test_report", "[]"),
+        tool_reply("ok", "read_test_report", "null"),
+        tool_reply("ok", "read_test_report", "{"),
+        tool_reply("ok", "run_shell", "{}"),
+        tool_reply("", "read_file", "{}"),
+    ];
+    let provider = Provider::with_turns(Vec::new(), refused.to_vec());
+    let service = serve(dir.path(), &provider, 1);
+    let (id, _) = conversation(&service);
+    for index in 0..refused.len() {
+        let turn = ask(&service, &id);
+        let expected = match index {
+            3 => json!(["failed", "malformed"]),
+            5 => json!(["failed", "empty_reply"]),
+            _ => json!(["complete", null]),
+        };
+        assert_eq!(json!([turn["status"], turn["reason"]]), expected, "{index}");
+        assert!(!turn.to_string().contains("foreign"));
+        provider.request();
+    }
+    assert_eq!(tasks_and_proposals(dir.path()), (0, 0));
+    assert_eq!(effects(dir.path()), (0, 0));
+}
+
+#[test]
+fn an_unusable_report_binding_offers_and_accepts_no_read() {
+    for case in ["missing", "other_root"] {
+        let dir = report_project();
+        if case == "missing" {
+            fs::remove_file(dir.path().join("demo/report.json")).expect("remove");
+        } else {
+            rusqlite::Connection::open(dir.path().join("state.sqlite"))
+                .expect("state")
+                .execute(
+                    "UPDATE projects SET root_path = ?1",
+                    [dir.path().display().to_string()],
+                )
+                .expect("other root");
+        }
+        let provider = Provider::with_turns(Vec::new(), vec![read_call("ok")]);
+        let service = serve(dir.path(), &provider, 1);
+        let (id, _) = conversation(&service);
+        assert_eq!(ask(&service, &id)["status"], "complete");
+        assert_eq!(tool_names(&provider.request()), ["propose_task"], "{case}");
+        assert_eq!(tasks_and_proposals(dir.path()), (0, 0), "{case}");
+        assert_eq!(effects(dir.path()), (0, 0), "{case}");
+    }
+}
+
+#[test]
+fn only_the_first_tool_call_of_a_reply_is_used() {
+    let goal = r#"{"goal":"Cite."}"#;
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    for (calls, expected) in [
+        ([("propose_task", goal), ("read_test_report", "{}")], (0, 1)),
+        ([("read_test_report", "{}"), ("propose_task", goal)], (1, 0)),
+        (
+            [("read_test_report", "{}"), ("read_test_report", "{}")],
+            (1, 0),
+        ),
+    ] {
+        let dir = report_project();
+        let provider =
+            Provider::with_turns(Vec::new(), vec![calls_reply("ok", &calls), tool.clone()]);
+        let service = serve(dir.path(), &provider, 1);
+        let (id, start) = conversation(&service);
+        assert_eq!(ask(&service, &id)["status"], "complete");
+        if expected.0 == 1 {
+            pending_approval(&service, &id, &start);
+        }
+        assert_eq!(tasks_and_proposals(dir.path()), expected, "{calls:?}");
+    }
 }

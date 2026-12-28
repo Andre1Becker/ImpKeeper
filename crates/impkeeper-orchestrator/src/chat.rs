@@ -1,12 +1,13 @@
 //! Conversation replies (WP18 slice 2, conversation contracts).
 //!
 //! A reply uses the service's provider route, credential source, consent gate
-//! and stored route policy, exactly as the runner does. It creates no task and
-//! grants nothing. The one offered tool, `propose_task`, only stores a proposal
-//! (slice 5a). The owner may start a task from a conversation (slice 4a); that
-//! is the ordinary goal submission plus a link.
+//! and stored route policy, exactly as the runner does, and grants nothing.
+//! `propose_task` only stores a proposal (slice 5a). `read_test_report` (H2)
+//! submits one ordinary linked goal task for the bound report; the reply thread
+//! reads and runs nothing. The owner may start a task from a conversation
+//! (slice 4a); that is the same goal submission plus a link.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -64,6 +65,47 @@ const PROPOSE_TASK_DESCRIPTION: &str = "Propose a task for the project owner. Th
     can only read the one test report the service is bound to and answer about it with a verified \
     citation. It cannot change files, run commands or a shell, browse, delegate or choose another \
     file. Propose only when the owner asks for work within these limits, and also answer in text.";
+
+const READ_REPORT: &str = "read_test_report";
+const READ_REPORT_DESCRIPTION: &str = "Read the one test report the service is bound to. The read \
+    runs as a task of this conversation under the normal approval, budget and emergency stop checks, \
+    and this call returns no result to you. Takes no arguments. Call it only when the owner asks \
+    for the report to be read, and also answer in text.";
+
+fn read_report_tool() -> ToolSpec {
+    ToolSpec {
+        name: READ_REPORT.to_string(),
+        description: READ_REPORT_DESCRIPTION.to_string(),
+        schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+    }
+}
+
+/// The report `serve` is bound to.
+#[derive(Clone)]
+struct ReportBinding {
+    project_root: PathBuf,
+    report: String,
+}
+
+impl ReportBinding {
+    /// Whether the registry project's root is the served one and the report is
+    /// a file inside it.
+    fn usable_for(&self, project: &Project) -> bool {
+        let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+        let Some(root) = canonical(&self.project_root) else {
+            return false;
+        };
+        canonical(Path::new(&project.root)).as_ref() == Some(&root)
+            && canonical(&root.join(&self.report))
+                .is_some_and(|report| report.starts_with(&root) && report.is_file())
+    }
+}
+
+/// The task one accepted `read_test_report` call of this turn creates.
+fn read_task_id(conversation_id: &str, turn_no: i64) -> String {
+    let conversation = conversation_id.trim_start_matches("c-");
+    format!("read-{conversation}-{turn_no}")
+}
 
 fn propose_task_tool() -> ToolSpec {
     ToolSpec {
@@ -127,6 +169,99 @@ impl Shared {
     fn now(&self) -> i64 {
         self.clock.now_unix_seconds()
     }
+
+    /// Refuses a route the project preset, the stored route policy, a breaker,
+    /// a fault or the quota state excludes. Nothing is written.
+    fn admit_route(
+        &self,
+        project: &Project,
+        scope_id: &str,
+        account_id: &str,
+        model: &ChatModel,
+        chosen: bool,
+    ) -> Result<(), ProductChatError> {
+        const DENIED: ProductChatError = ProductChatError {
+            status: 403,
+            label: "provider_policy_denied",
+        };
+        // `restricted` has no rules of its own yet, so it is at least as
+        // narrow as `approved_providers`.
+        let approved_only = matches!(
+            project.policy_preset.as_str(),
+            "approved_providers" | "restricted"
+        );
+        let request = RouteRequirements {
+            // Approved providers come from the stored route-scope lists.
+            policy: match project.policy_preset.as_str() {
+                "standard" | "approved_providers" | "restricted" => ProjectPolicy::Standard,
+                "local_only" => ProjectPolicy::LocalOnly,
+                _ => return Err(DENIED),
+            },
+            local_only: project.policy_preset == "local_only",
+            ..RouteRequirements::default()
+        };
+        let db = self.db();
+        let requirements =
+            effective_route_requirements(&db, &project.slug, scope_id, &request, false)
+                .map_err(|_| DENIED)?;
+        if approved_only && requirements.allowed_providers.is_empty() {
+            return Err(DENIED);
+        }
+        let provider = ProviderKind::OpenAiCompatible;
+        let candidate = RouteCandidate {
+            provider,
+            account_id: account_id.to_string(),
+            model: model.id.clone(),
+            model_version: model.version.clone(),
+            effort: None,
+            route_class: RouteClass::Official,
+            experimental_opted_in: false,
+            external: !provider.is_local(),
+            // The provider client asks the consent gate itself.
+            consented: true,
+            manual_selected: chosen,
+            supports_tools: false,
+            supports_structured: false,
+            context_tokens: u64::MAX,
+            quality_tier: 1,
+            subscription: false,
+            available: true,
+            breaker_open: false,
+            persistent_fault: false,
+            quota: QuotaState::unknown(),
+            cost_micros: 0,
+            fallback_billed: false,
+        };
+        let now = gate_now(&db, self.clock.as_ref()).map_err(storage)?;
+        let prepared =
+            overlay_candidates(&db, &project.slug, &[candidate], now).map_err(storage)?;
+        let decision = evaluate_routes(&prepared, &requirements);
+        let policy_excluded = decision
+            .evaluations
+            .iter()
+            .flat_map(|evaluation| &evaluation.reasons)
+            .any(|reason| {
+                [
+                    ExclusionReason::PolicyLocalOnly,
+                    ExclusionReason::ProviderNotAllowed,
+                ]
+                .iter()
+                .any(|policy| reason == policy.as_str())
+            });
+        match decision.selected {
+            Some(selected)
+                if !matches!(
+                    selected.quota_stage,
+                    ThresholdStage::MoveNewWork | ThresholdStage::Exhausted
+                ) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(fail(409, "new_work_moved")),
+            None if policy_excluded => Err(DENIED),
+            None => Err(fail(409, "no_eligible_route")),
+        }
+    }
 }
 
 /// Reply threads that have not finished, cancelled ones included.
@@ -142,6 +277,7 @@ pub struct ChatService {
     cursor_secret: Vec<u8>,
     running: Mutex<Running>,
     approvals: Option<Arc<dyn ProductApprovalSource>>,
+    report: Option<ReportBinding>,
 }
 
 fn fail(status: u16, label: &'static str) -> ProductChatError {
@@ -189,6 +325,7 @@ impl ChatService {
             cursor_secret,
             running: Mutex::new(Running::default()),
             approvals: None,
+            report: None,
         })
     }
 
@@ -196,6 +333,15 @@ impl ChatService {
     /// stays with the approval decision route.
     pub fn with_approvals(mut self, approvals: Arc<dyn ProductApprovalSource>) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    /// The report binding of the service. Without it the read is not offered.
+    pub fn with_report(mut self, project_root: &Path, report: &str) -> Self {
+        self.report = Some(ReportBinding {
+            project_root: project_root.to_path_buf(),
+            report: report.to_string(),
+        });
         self
     }
 
@@ -237,7 +383,8 @@ impl ChatService {
         results
             .into_iter()
             .filter(|(task_id, _)| {
-                self.admit_route(project, task_id, account_id, model, chosen)
+                self.shared
+                    .admit_route(project, task_id, account_id, model, chosen)
                     .is_ok()
             })
             .map(|(_, result)| result)
@@ -350,99 +497,6 @@ impl ChatService {
         .map_err(|_| UNAVAILABLE)
     }
 
-    /// Refuses a route the project preset, the stored route policy, a breaker,
-    /// a fault or the quota state excludes. Nothing is written.
-    fn admit_route(
-        &self,
-        project: &Project,
-        scope_id: &str,
-        account_id: &str,
-        model: &ChatModel,
-        chosen: bool,
-    ) -> Result<(), ProductChatError> {
-        const DENIED: ProductChatError = ProductChatError {
-            status: 403,
-            label: "provider_policy_denied",
-        };
-        // `restricted` has no rules of its own yet, so it is at least as
-        // narrow as `approved_providers`.
-        let approved_only = matches!(
-            project.policy_preset.as_str(),
-            "approved_providers" | "restricted"
-        );
-        let request = RouteRequirements {
-            // Approved providers come from the stored route-scope lists.
-            policy: match project.policy_preset.as_str() {
-                "standard" | "approved_providers" | "restricted" => ProjectPolicy::Standard,
-                "local_only" => ProjectPolicy::LocalOnly,
-                _ => return Err(DENIED),
-            },
-            local_only: project.policy_preset == "local_only",
-            ..RouteRequirements::default()
-        };
-        let db = self.shared.db();
-        let requirements =
-            effective_route_requirements(&db, &project.slug, scope_id, &request, false)
-                .map_err(|_| DENIED)?;
-        if approved_only && requirements.allowed_providers.is_empty() {
-            return Err(DENIED);
-        }
-        let provider = ProviderKind::OpenAiCompatible;
-        let candidate = RouteCandidate {
-            provider,
-            account_id: account_id.to_string(),
-            model: model.id.clone(),
-            model_version: model.version.clone(),
-            effort: None,
-            route_class: RouteClass::Official,
-            experimental_opted_in: false,
-            external: !provider.is_local(),
-            // The provider client asks the consent gate itself.
-            consented: true,
-            manual_selected: chosen,
-            supports_tools: false,
-            supports_structured: false,
-            context_tokens: u64::MAX,
-            quality_tier: 1,
-            subscription: false,
-            available: true,
-            breaker_open: false,
-            persistent_fault: false,
-            quota: QuotaState::unknown(),
-            cost_micros: 0,
-            fallback_billed: false,
-        };
-        let now = gate_now(&db, self.shared.clock.as_ref()).map_err(storage)?;
-        let prepared =
-            overlay_candidates(&db, &project.slug, &[candidate], now).map_err(storage)?;
-        let decision = evaluate_routes(&prepared, &requirements);
-        let policy_excluded = decision
-            .evaluations
-            .iter()
-            .flat_map(|evaluation| &evaluation.reasons)
-            .any(|reason| {
-                [
-                    ExclusionReason::PolicyLocalOnly,
-                    ExclusionReason::ProviderNotAllowed,
-                ]
-                .iter()
-                .any(|policy| reason == policy.as_str())
-            });
-        match decision.selected {
-            Some(selected)
-                if !matches!(
-                    selected.quota_stage,
-                    ThresholdStage::MoveNewWork | ThresholdStage::Exhausted
-                ) =>
-            {
-                Ok(())
-            }
-            Some(_) => Err(fail(409, "new_work_moved")),
-            None if policy_excluded => Err(DENIED),
-            None => Err(fail(409, "no_eligible_route")),
-        }
-    }
-
     /// Whether the owner could start a task from this conversation now; only
     /// then is the model offered to propose one.
     fn may_start_task(
@@ -469,6 +523,7 @@ impl ChatService {
         Ok(
             usize::try_from(MAX_TASKS_PER_CONVERSATION).is_ok_and(|max| linked < max)
                 && self
+                    .shared
                     .admit_route(project, conversation_id, &active.account_id, model, false)
                     .is_ok(),
         )
@@ -631,7 +686,7 @@ impl ProductChatSource for ChatService {
             &selected.id,
             &selected.version,
         );
-        self.admit_route(
+        self.shared.admit_route(
             &project,
             conversation_id,
             &active.account_id,
@@ -639,6 +694,10 @@ impl ProductChatSource for ChatService {
             chosen.is_some(),
         )?;
         let offer_proposal = self.may_start_task(&project, conversation_id)?;
+        let read = self
+            .report
+            .clone()
+            .filter(|binding| offer_proposal && binding.usable_for(&project));
         let results = self.history_results(
             &project,
             conversation_id,
@@ -684,6 +743,7 @@ impl ProductChatSource for ChatService {
             active,
             messages,
             offer_proposal,
+            read: read.map(|binding| (binding, project)),
             stop: Arc::clone(&stop),
         };
         running.replies.push((
@@ -744,7 +804,8 @@ impl ProductChatSource for ChatService {
             &model.id,
             &model.version,
         );
-        self.admit_route(&project, task_id, &active.account_id, model, false)?;
+        self.shared
+            .admit_route(&project, task_id, &active.account_id, model, false)?;
         self.shared
             .db()
             .create_conversation_task(
@@ -841,6 +902,8 @@ struct Reply {
     active: ActiveRoute,
     messages: Vec<Message>,
     offer_proposal: bool,
+    /// Set when `read_test_report` is offered.
+    read: Option<(ReportBinding, Project)>,
     stop: Arc<AtomicBool>,
 }
 
@@ -862,6 +925,66 @@ impl Reply {
         }
     }
 
+    /// Re-checks the binding and the route, then ends the turn and submits the
+    /// read task in one transaction. `false` leaves the turn streaming: the
+    /// call is refused, or the turn was ended elsewhere. An error is the
+    /// emergency stop or a failed store, never a refusal.
+    fn submit_read(&self, end: TurnEnd<'_>) -> Result<bool, StorageError> {
+        let Some((binding, project)) = &self.read else {
+            return Ok(false);
+        };
+        let config = &self.shared.config;
+        let Some(model) = config.models.first() else {
+            return Ok(false);
+        };
+        let task_id = read_task_id(&self.conversation_id, self.turn_no);
+        let active = active_route(
+            &config.provider_auth,
+            &config.base_url,
+            &model.id,
+            &model.version,
+        );
+        if !binding.usable_for(project) {
+            return Ok(false);
+        }
+        if let Err(refused) =
+            self.shared
+                .admit_route(project, &task_id, &active.account_id, model, false)
+        {
+            // An unreadable store is no policy refusal.
+            return if refused.label == UNAVAILABLE.label {
+                Err(StorageError::Conversation(UNAVAILABLE.label))
+            } else {
+                Ok(false)
+            };
+        }
+        let goal = format!(
+            "Read the bound test report {} and answer with a verified citation.",
+            binding.report
+        );
+        let submitted = self.shared.db().finish_turn_with_task(
+            &config.project_id,
+            &self.conversation_id,
+            self.turn_no,
+            end,
+            &task_id,
+            &goal,
+            self.shared.clock.as_ref(),
+            &self.shared.redactor,
+        );
+        match submitted {
+            Ok(()) => Ok(true),
+            // The task limit, an ended turn, a taken task id or a goal the
+            // redactor or the length rule refuses.
+            Err(
+                StorageError::Conversation(_)
+                | StorageError::TaskAlreadyExists { .. }
+                | StorageError::InvalidInput(_),
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn run(mut self) {
         let project_id = self.shared.config.project_id.clone();
         let (client, context) = provider_client(
@@ -876,11 +999,13 @@ impl Reply {
             model_id: self.active.model_id.clone(),
             model_version: self.active.model_version.clone(),
             messages: std::mem::take(&mut self.messages),
-            tools: if self.offer_proposal {
-                vec![propose_task_tool()]
-            } else {
-                Vec::new()
-            },
+            tools: [
+                self.offer_proposal.then(propose_task_tool),
+                self.read.is_some().then(read_report_tool),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             response_format: ResponseFormat::Text,
             modalities: Vec::new(),
             max_output_tokens: Some(self.shared.config.max_output_tokens),
@@ -919,8 +1044,10 @@ impl Reply {
         let mut replied = false;
         let (mut input_tokens, mut output_tokens) = (None, None);
         let mut error = None;
-        // The first valid proposal of the reply; any other tool call is ignored.
+        // The first valid tool call of the reply, a proposal or the bound
+        // read; every other call is ignored.
         let mut proposal = None;
+        let mut read = false;
         if let Ok(events) = &result {
             for event in events {
                 match event {
@@ -929,9 +1056,15 @@ impl Reply {
                         name,
                         arguments_json,
                         ..
-                    } if !request.tools.is_empty() => {
-                        proposal = proposal
-                            .or_else(|| proposed_goal(name, arguments_json, &shared.redactor));
+                    } if proposal.is_none() && !read => {
+                        if self.offer_proposal {
+                            proposal = proposed_goal(name, arguments_json, &shared.redactor);
+                        }
+                        read = self.read.is_some()
+                            && name == READ_REPORT
+                            && arguments_json
+                                .as_object()
+                                .is_some_and(|args| args.is_empty());
                     }
                     NormalizedEvent::Usage {
                         input_tokens: input,
@@ -946,30 +1079,55 @@ impl Reply {
                 }
             }
         }
-        let (status, reason) = match (&result, error) {
+        let (mut status, mut reason) = match (&result, error) {
             _ if emergency.get() => ("cancelled", Some("emergency_stop_active")),
             _ if self.stop.load(Ordering::SeqCst) => ("failed", Some("interrupted")),
             (Err(err), _) => ("failed", Some(crate::runner::provider_failure(err).1)),
             (Ok(_), Some(ErrorKind::Cancelled)) => ("failed", Some("interrupted")),
             (Ok(_), Some(kind)) => ("failed", Some(kind.as_str())),
-            (Ok(_), None) if !replied && proposal.is_none() => ("failed", Some("empty_reply")),
+            (Ok(_), None) if !replied && proposal.is_none() && !read => {
+                ("failed", Some("empty_reply"))
+            }
             (Ok(_), None) => ("complete", None),
         };
         // The stored text is what was streamed: only that passed the
         // credential's own redaction. A cancelled turn takes nothing more.
         self.append(&filter.finish());
-        let _ = shared.db().finish_turn(
-            &project_id,
-            &self.conversation_id,
-            self.turn_no,
-            TurnEnd {
+        let mut refused = false;
+        if read && status == "complete" {
+            let end = TurnEnd {
                 status,
-                reason,
                 input_tokens,
                 output_tokens,
-                proposal,
-            },
-            shared.now(),
-        );
+                ..TurnEnd::default()
+            };
+            match self.submit_read(end) {
+                Ok(true) => return,
+                Ok(false) => {
+                    refused = true;
+                    if !replied {
+                        (status, reason) = ("failed", Some("empty_reply"));
+                    }
+                }
+                Err(StorageError::Emergency(_)) => {
+                    (status, reason) = ("cancelled", Some("emergency_stop_active"));
+                }
+                Err(_) => (status, reason) = ("failed", Some(UNAVAILABLE.label)),
+            }
+        }
+        let end = TurnEnd {
+            status,
+            reason,
+            input_tokens,
+            output_tokens,
+            proposal,
+        };
+        let now = shared.now();
+        let mut db = shared.db();
+        let _ = if refused {
+            db.finish_turn_refusing_call(&project_id, &self.conversation_id, self.turn_no, end, now)
+        } else {
+            db.finish_turn(&project_id, &self.conversation_id, self.turn_no, end, now)
+        };
     }
 }

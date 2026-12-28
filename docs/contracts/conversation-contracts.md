@@ -95,7 +95,11 @@ The tool is offered as a second tool of a reply only when `propose_task` is offe
 
 An accepted call creates one ordinary [task](#tasks), as if the owner had started it, when the reply ends `complete`: `task_id` is `read-<32 hex digits of the conversation id>-<turn number>` and the goal is written by the service from the bound report name. The binding and the reply [gates](#gates) for the default chat model, with that task id as task scope, are checked again at that moment. The turn's end, the task, its link and the emergency-stop check are one transaction; a reply that ends while the stop is active is `cancelled` with `emergency_stop_active` and creates nothing, and a cancelled or failed reply creates nothing. A call grants nothing: the task passes the same policy, approval, budget, emergency-stop and lease checks as any task, and its read happens only if the task run's own model asks for it. The call returns no result to the model.
 
-At most one tool call of a reply is used, the first valid one of either tool. Refused, without creating a task or proposal and without any text of the call: a call that was not offered, another tool name, arguments other than `{}`, an unusable binding, a later call. Arguments that are not JSON fail the turn with `malformed`. A reply with an accepted call and no text is `complete`.
+At most one tool call of a reply is used, the first valid one of either tool. Refused, without creating a task or proposal and without any text of the call: a call that was not offered, another tool name, arguments other than `{}`, an unusable binding, a later call. Arguments that are not JSON fail the turn with `malformed`. A reply with an accepted call and no text is `complete`. Empty or whitespace arguments are read as `{}`.
+
+An accepted `read_test_report` call can still be refused when the reply ends: an unusable binding, a route or quota gate of the new task, the task limit, a taken task id or a goal the redactor or length rule refuses. No task is created; a reply with text stays `complete`, one without is `failed` with `empty_reply`. An active emergency stop wins over such a refusal (`cancelled`, `emergency_stop_active`). A store failure while creating the task ends the turn `failed` with `source_unavailable`, with or without text.
+
+The quota and route gates above are checked when the task is created; this feature adds no later re-check before the task runs, and no test covers a quota or policy that changes afterwards. `serve` configures no impact budget.
 
 ## Gates
 

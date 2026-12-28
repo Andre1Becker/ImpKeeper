@@ -160,6 +160,86 @@ fn append_event(
     Ok(())
 }
 
+/// Links a task to the conversation; refused at the task limit.
+fn link_task_tx(
+    conn: &Connection,
+    project_id: &str,
+    conversation_id: &str,
+    task_id: &str,
+    now: i64,
+) -> Result<(), StorageError> {
+    let inserted = conn.execute(
+        "INSERT INTO conversation_tasks
+             (project_id, conversation_id, task_id, after_turn_no, created_at)
+         SELECT ?1, ?2, ?3,
+             (SELECT COUNT(*) FROM conversation_turns
+              WHERE project_id = ?1 AND conversation_id = ?2), ?4
+         WHERE (SELECT COUNT(*) FROM conversation_tasks
+                WHERE project_id = ?1 AND conversation_id = ?2) < ?5",
+        params![
+            project_id,
+            conversation_id,
+            task_id,
+            now,
+            MAX_TASKS_PER_CONVERSATION
+        ],
+    )?;
+    if inserted == 0 {
+        return Err(StorageError::Conversation("task_limit"));
+    }
+    Ok(())
+}
+
+/// Ends a streaming turn with its proposal and event; `None` when the turn
+/// does not stream.
+fn finish_turn_tx(
+    conn: &Connection,
+    project_id: &str,
+    conversation_id: &str,
+    turn_no: i64,
+    end: &TurnEnd<'_>,
+    now: i64,
+) -> Result<Option<Turn>, StorageError> {
+    let updated = conn.execute(
+        "UPDATE conversation_turns SET status = ?4, reason = ?5,
+             input_tokens = ?6, output_tokens = ?7, updated_at = ?8
+         WHERE project_id = ?1 AND conversation_id = ?2 AND turn_no = ?3
+             AND status = 'streaming'",
+        params![
+            project_id,
+            conversation_id,
+            turn_no,
+            end.status,
+            end.reason,
+            end.input_tokens,
+            end.output_tokens,
+            now
+        ],
+    )?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    if let (Some(goal), "complete") = (end.proposal, end.status) {
+        conn.execute(
+            "INSERT INTO conversation_proposals
+                 (project_id, conversation_id, turn_no, goal, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, conversation_id, turn_no, goal, now],
+        )?;
+    }
+    let turn = load_turn(conn, project_id, conversation_id, turn_no)?;
+    append_event(
+        conn,
+        project_id,
+        conversation_id,
+        turn_no,
+        "turn",
+        &json!(turn),
+        now,
+    )?;
+    Ok(Some(turn))
+}
+
 impl Database {
     /// `Ok(false)` when the project already holds the maximum.
     pub fn create_conversation(&mut self, record: &Conversation) -> Result<bool, StorageError> {
@@ -246,25 +326,7 @@ impl Database {
     ) -> Result<(), StorageError> {
         self.submit_goal_task(project_id, task_id, goal, clock, redactor, |tx, now| {
             require_emergency_not_active(tx)?;
-            let inserted = tx.execute(
-                "INSERT INTO conversation_tasks
-                     (project_id, conversation_id, task_id, after_turn_no, created_at)
-                 SELECT ?1, ?2, ?3,
-                     (SELECT COUNT(*) FROM conversation_turns
-                      WHERE project_id = ?1 AND conversation_id = ?2), ?4
-                 WHERE (SELECT COUNT(*) FROM conversation_tasks
-                        WHERE project_id = ?1 AND conversation_id = ?2) < ?5",
-                params![
-                    project_id,
-                    conversation_id,
-                    task_id,
-                    now,
-                    MAX_TASKS_PER_CONVERSATION
-                ],
-            )?;
-            if inserted == 0 {
-                return Err(StorageError::Conversation("task_limit"));
-            }
+            link_task_tx(tx, project_id, conversation_id, task_id, now)?;
             let Some(turn_no) = proposal_turn_no else {
                 return Ok(());
             };
@@ -433,7 +495,33 @@ impl Database {
         project_id: &str,
         conversation_id: &str,
         turn_no: i64,
+        end: TurnEnd<'_>,
+        now: i64,
+    ) -> Result<Option<Turn>, StorageError> {
+        let stop_wins = end.proposal.is_some();
+        self.end_turn(project_id, conversation_id, turn_no, end, stop_wins, now)
+    }
+
+    /// [`Database::finish_turn`] for a turn whose tool call was refused: an
+    /// active emergency stop wins over that outcome.
+    pub fn finish_turn_refusing_call(
+        &mut self,
+        project_id: &str,
+        conversation_id: &str,
+        turn_no: i64,
+        end: TurnEnd<'_>,
+        now: i64,
+    ) -> Result<Option<Turn>, StorageError> {
+        self.end_turn(project_id, conversation_id, turn_no, end, true, now)
+    }
+
+    fn end_turn(
+        &mut self,
+        project_id: &str,
+        conversation_id: &str,
+        turn_no: i64,
         mut end: TurnEnd<'_>,
+        stop_wins: bool,
         now: i64,
     ) -> Result<Option<Turn>, StorageError> {
         let tx = self
@@ -441,50 +529,41 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // The caller's stop check is throttled: a stop it has not seen yet
         // must not leave a proposal that is startable after release.
-        if end.proposal.is_some() && require_emergency_not_active(&tx).is_err() {
+        if stop_wins && require_emergency_not_active(&tx).is_err() {
             end.status = "cancelled";
             end.reason = Some("emergency_stop_active");
             end.proposal = None;
         }
-        let updated = tx.execute(
-            "UPDATE conversation_turns SET status = ?4, reason = ?5,
-                 input_tokens = ?6, output_tokens = ?7, updated_at = ?8
-             WHERE project_id = ?1 AND conversation_id = ?2 AND turn_no = ?3
-                 AND status = 'streaming'",
-            params![
-                project_id,
-                conversation_id,
-                turn_no,
-                end.status,
-                end.reason,
-                end.input_tokens,
-                end.output_tokens,
-                now
-            ],
-        )?;
-        if updated == 0 {
-            return Ok(None);
+        let turn = finish_turn_tx(&tx, project_id, conversation_id, turn_no, &end, now)?;
+        if turn.is_some() {
+            tx.commit()?;
         }
-        if let (Some(goal), "complete") = (end.proposal, end.status) {
-            tx.execute(
-                "INSERT INTO conversation_proposals
-                     (project_id, conversation_id, turn_no, goal, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![project_id, conversation_id, turn_no, goal, now],
-            )?;
-        }
-        let turn = load_turn(&tx, project_id, conversation_id, turn_no)?;
-        append_event(
-            &tx,
-            project_id,
-            conversation_id,
-            turn_no,
-            "turn",
-            &json!(turn),
-            now,
-        )?;
-        tx.commit()?;
-        Ok(Some(turn))
+        Ok(turn)
+    }
+
+    /// Ends the streaming turn and submits the goal task its tool call asked
+    /// for, with the conversation link, in one transaction. Refused, writing
+    /// nothing, while the emergency stop is active, when the turn no longer
+    /// streams, and at the task limit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_turn_with_task(
+        &mut self,
+        project_id: &str,
+        conversation_id: &str,
+        turn_no: i64,
+        end: TurnEnd<'_>,
+        task_id: &str,
+        goal: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(), StorageError> {
+        self.submit_goal_task(project_id, task_id, goal, clock, redactor, |tx, now| {
+            require_emergency_not_active(tx)?;
+            finish_turn_tx(tx, project_id, conversation_id, turn_no, &end, now)?
+                .ok_or(StorageError::Conversation("no_reply_running"))?;
+            link_task_tx(tx, project_id, conversation_id, task_id, now)
+        })?;
+        Ok(())
     }
 
     /// The turn number of the reply running in this conversation.

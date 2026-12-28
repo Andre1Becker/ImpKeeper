@@ -987,7 +987,8 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                         models: chat_models.clone(),
                         max_output_tokens: args.chat_max_output_tokens,
                     },
-                )?;
+                )?
+                .with_report(&project_root, &args.report);
                 if let Some(store) = approvals.as_ref() {
                     chat =
                         chat.with_approvals(Arc::new(ApprovalStoreSource::new(Arc::clone(store))));
