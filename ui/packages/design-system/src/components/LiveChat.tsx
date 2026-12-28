@@ -68,6 +68,8 @@ const UNKNOWN_OUTCOME =
   ' The outcome is unknown: check the history before sending again. Nothing is resent.';
 const GOAL_RULE = `Enter a goal of 1-${LIVE_GOAL_MAX_CHARS} characters without control characters.`;
 const GOAL_REFUSED = `The goal was refused: it must be 1-${LIVE_GOAL_MAX_CHARS} characters without control characters or configured secrets.`;
+const OWN_GOAL_KEPT =
+  'The goal field holds your own text, which is kept. Empty it to review this suggestion.';
 const SAME_GOAL_RULE =
   ' Nothing is resent; starting the identical goal again in this conversation cannot create a second task, until a reload or project change.';
 /** Decision failures after which the decision may have taken effect. */
@@ -272,8 +274,13 @@ export function LiveChat({
     !busy &&
     turns.some((turn) => turn.turn_no === proposal && turn.proposal?.task_id)
   ) {
-    setTaskDraft(NO_TASK_DRAFT);
+    // The goal stays with the owner; only the link and the confirmation go.
+    setTaskDraft({ goal, proposal: null });
     setPendingGoal(null);
+    const startedAs = turns.find((turn) => turn.turn_no === proposal)!.proposal!.task_id;
+    setRefusal(
+      `This suggestion was already started as task ${startedAs}. Your goal is kept and no longer linked to it.`,
+    );
   }
   useEffect(() => {
     if (pending !== null) {
@@ -443,10 +450,22 @@ export function LiveChat({
     if (busyRef.current) {
       return;
     }
-    setRefusal(null);
-    setNotice(null);
-    setTaskDraft({ goal: suggested, proposal: turnNo });
     setTaskOpen(true);
+    // Reviewing the linked suggestion again keeps the owner's edits.
+    if (turnNo === proposal) {
+      reviewTask();
+      goalConfirmRef.current?.focus();
+      return;
+    }
+    setNotice(null);
+    const linked = turns.find((turn) => turn.turn_no === proposal)?.proposal?.goal;
+    if (goal.trim() !== '' && goal !== suggested && goal !== linked) {
+      setRefusal(OWN_GOAL_KEPT);
+      goalRef.current?.focus();
+      return;
+    }
+    setRefusal(null);
+    setTaskDraft({ goal: suggested, proposal: turnNo });
     setPendingGoal(suggested);
     // Already open with this goal: the effect would not move the focus.
     goalConfirmRef.current?.focus();
@@ -918,7 +937,11 @@ export function LiveChat({
             data-testid="chat-task-open"
             aria-expanded={taskOpen}
             disabled={selected === null}
+            aria-disabled={busy}
             onClick={() => {
+              if (busyRef.current) {
+                return;
+              }
               setPendingGoal(null);
               setTaskDraft((current) => (current.proposal === null ? current : NO_TASK_DRAFT));
               setTaskOpen((open) => !open);
@@ -979,7 +1002,11 @@ export function LiveChat({
             readOnly={busy}
             onChange={(event) => {
               const text = event.target.value;
-              setTaskDraft((current) => ({ ...current, goal: text }));
+              // An emptied field is no longer the suggestion.
+              setTaskDraft((current) => ({
+                goal: text,
+                proposal: text.trim() === '' ? null : current.proposal,
+              }));
               setPendingGoal(null);
             }}
           />

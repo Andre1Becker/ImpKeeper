@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   applyLiveChatEvent,
+  mergeLiveChatTurn,
   LiveChat,
   LiveChatCentre,
   LiveWorkspace,
@@ -549,8 +550,132 @@ describe('task proposals', () => {
     await click('chat-task-confirm');
     expect(screen.getByTestId('chat-refusal').textContent).toContain('already started');
     expect(screen.getByTestId('chat-proposal-2').textContent).toContain('task-9');
-    expect(goalInput().value).toBe('');
+    expect(goalInput().value).toBe(goal);
+    expect(screen.queryByTestId('chat-task-suggested')).toBeNull();
+    expect(screen.queryByTestId('chat-task-confirm')).toBeNull();
     await startTask('Typed.');
     expect(body(posts(api.calls)[1]!)).not.toHaveProperty('proposal_turn_no');
+  });
+
+  const served = ({ url }: Call) =>
+    url.endsWith(ID) ? reply(200, { ...detail, turns: [proposing()] }) : undefined;
+  const edit = (value: string) => fireEvent.change(goalInput(), { target: { value } });
+  const suggested = () => screen.queryByTestId('chat-task-suggested');
+
+  it('drops the link when the goal field is emptied', async () => {
+    const api = await open((call) =>
+      call.init.method === 'POST' ? reply(403, { error: 'provider_policy_denied' }) : served(call),
+    );
+    await click('chat-proposal-start-2');
+    edit('');
+    expect(suggested()).toBeNull();
+    await startTask('Typed.');
+    expect(body(posts(api.calls)[0]!)).not.toHaveProperty('proposal_turn_no');
+  });
+
+  it('names the proposal for an edited goal and keeps the edit on another review', async () => {
+    const api = await open((call) =>
+      call.init.method === 'POST' ? reply(403, { error: 'provider_policy_denied' }) : served(call),
+    );
+    await click('chat-proposal-start-2');
+    edit('Edited.');
+    await click('chat-proposal-start-2');
+    expect(goalInput().value).toBe('Edited.');
+    await click('chat-task-confirm');
+    expect(body(posts(api.calls)[0]!)).toMatchObject({ goal: 'Edited.', proposal_turn_no: 2 });
+  });
+
+  it('does not overwrite a typed goal with a suggestion', async () => {
+    await open(served);
+    await click('chat-task-open');
+    edit('Mine.');
+    await click('chat-proposal-start-2');
+    expect(goalInput().value).toBe('Mine.');
+    expect(suggested()).toBeNull();
+    expect(screen.queryByTestId('chat-task-confirm')).toBeNull();
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('your own text');
+  });
+
+  it('keeps the form while a start is in flight', async () => {
+    await open((call) => (call.init.method === 'POST' ? new Promise(() => {}) : served(call)));
+    await click('chat-proposal-start-2');
+    await click('chat-task-confirm');
+    for (const id of ['chat-task-open', 'chat-proposal-start-2']) {
+      expect(screen.getByTestId(id).getAttribute('aria-disabled')).toBe('true');
+      await click(id);
+    }
+    expect(goalInput().value).toBe(goal);
+    expect(screen.getByTestId('chat-task-confirm')).toBeTruthy();
+  });
+
+  it('drops the link on a conversation switch', async () => {
+    const other = `c-${'2'.repeat(32)}`;
+    const second = { ...conversation, conversation_id: other, title: 'Second' };
+    await open((call) => {
+      if (call.url.endsWith('/conversations')) {
+        return reply(200, { ...list, conversations: [conversation, second] });
+      }
+      return call.url.endsWith(other)
+        ? reply(200, { ...detail, conversation: second, turns: [] })
+        : served(call);
+    });
+    await click('chat-proposal-start-2');
+    fireEvent.change(screen.getByTestId('chat-conversation'), { target: { value: other } });
+    await settle();
+    expect(goalInput().value).toBe('');
+    expect(suggested()).toBeNull();
+    expect(screen.queryByTestId('chat-task-confirm')).toBeNull();
+  });
+
+  it('keeps the goal when a turn frame says the proposal was started', async () => {
+    let push = () => {};
+    const later = new Promise<void>((resolve) => {
+      push = resolve;
+    });
+    await open((call) => {
+      if (!call.url.includes('/events')) {
+        return served(call);
+      }
+      const frames = stream([frame(1, 2, 'turn', proposing('task-9'))], true);
+      const reader = frames.body.getReader();
+      return {
+        ...frames,
+        body: { getReader: () => ({ read: () => later.then(() => reader.read()) }) },
+      };
+    });
+    await click('chat-proposal-start-2');
+    edit('Edited.');
+    await click('chat-task-review');
+    push();
+    await settle();
+    expect(stateOf()).toBe('started');
+    expect(goalInput().value).toBe('Edited.');
+    expect(suggested()).toBeNull();
+    expect(screen.queryByTestId('chat-task-confirm')).toBeNull();
+    expect(screen.getByTestId('chat-refusal').textContent).toContain(
+      'already started as task task-9',
+    );
+  });
+
+  it('does not reopen a started proposal through an older frame', () => {
+    const started = [proposing('task-9')];
+    expect(mergeLiveChatTurn(started, proposing())).toBe(started);
+  });
+
+  it('reports a lost answer for a proposal as unknown and does not resend', async () => {
+    const api = await open((call) => {
+      if (call.init.method === 'POST') {
+        throw new TypeError('offline');
+      }
+      return served(call);
+    });
+    await click('chat-proposal-start-2');
+    await click('chat-task-confirm');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('not reachable');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('outcome is unknown');
+    expect(stateOf()).toBe('proposed');
+    expect(goalInput().value).toBe(goal);
+    expect(suggested()).not.toBeNull();
+    expect(posts(api.calls)).toHaveLength(1);
   });
 });
