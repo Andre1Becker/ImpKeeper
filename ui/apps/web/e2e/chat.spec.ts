@@ -145,3 +145,116 @@ test('live chat shows history, sends by keyboard, cancels a reply and fits a pho
     await page.screenshot({ path: `${shots}/chat-phone.png` });
   }
 });
+
+const HASH = 'a'.repeat(64);
+const approval = {
+  approval_id: 'apr-1',
+  project_id: 'alpha',
+  task_id: 'task-1',
+  tool: 'read_test_report',
+  operation: 'read',
+  target: 'report.xml',
+  parameters: { path: 'report.xml' },
+  credential_scope: [],
+  risk: 'R1_low',
+  scope_hash: HASH,
+  status: 'pending',
+  created_at: 1_767_225_600,
+  expires_at: null,
+  one_time: true,
+  decided_at: null,
+  decided_by: null,
+};
+const task = {
+  after_turn_no: 12,
+  created_at: 1_767_225_600,
+  goal: 'Cite the failing test.',
+  task: {
+    task_id: 'task-1',
+    status: 'waiting_for_approval',
+    step: 0,
+    version: 1,
+    attempt: 1,
+    wait_reason: null,
+    resume_policy: 'manual',
+    next_eligible_at: null,
+    updated_at: 1_767_225_600,
+  },
+  progress: [],
+  next_step: 'execute the bound goal',
+  approvals: [approval],
+};
+
+test('a task started in chat is approved by keyboard and fits a phone', async ({ page }) => {
+  const shots = process.env.CHAT_SCREENSHOT_DIR;
+  await install(page);
+  const writes: string[] = [];
+  await page.route(/\/(tasks|decision)$/, async (route) => {
+    if (route.request().method() !== 'POST') {
+      return route.fallback();
+    }
+    const decision = route.request().url().endsWith('/decision');
+    writes.push(route.request().postData() ?? '');
+    const taskId = decision ? '' : JSON.parse(writes[0]!).task_id;
+    await route.fulfill({
+      status: decision ? 200 : 201,
+      contentType: 'application/json',
+      body: JSON.stringify(
+        decision
+          ? {
+              contract_version: 21,
+              approval: {
+                ...approval,
+                task_id: JSON.parse(writes[0]!).task_id,
+                status: 'approved',
+                decided_at: 1_767_225_600,
+                decided_by: 'owner',
+              },
+            }
+          : {
+              contract_version: 21,
+              task: {
+                ...task,
+                task: { ...task.task, task_id: taskId },
+                approvals: [{ ...approval, task_id: taskId }],
+              },
+            },
+      ),
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?live=1&project=alpha');
+  await expect(page.getByTestId('chat-turn-12')).toBeVisible();
+
+  await page.getByTestId('chat-task-open').press('Enter');
+  await expect(page.getByTestId('chat-task-goal')).toBeFocused();
+  await page.keyboard.type('Cite the failing test.');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chat-task-confirm')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chat-notice')).toHaveText('Task started.');
+  await expect(page.getByTestId('chat-approval-waiting')).toContainText('1 approval is waiting');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('chat-approval-approve-apr-1').press('Enter');
+  await expect(page.getByTestId('chat-approval-confirm')).toBeFocused();
+  await expect(page.getByTestId('chat-approval-confirm')).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  if (shots) {
+    await page.screenshot({ path: `${shots}/chat-task-phone.png` });
+  }
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  if (shots) {
+    await page.screenshot({ path: `${shots}/chat-task-desktop.png` });
+  }
+  await page.getByTestId('chat-approval-confirm').press('Enter');
+  await expect(page.getByTestId('chat-notice')).toContainText('approved');
+  await expect(page.getByTestId('chat-approval-approve-apr-1')).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+});

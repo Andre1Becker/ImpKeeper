@@ -70,6 +70,14 @@ The layout changes presentation only: it adds no request, route, stored data or 
 - **Display:** message text is plain text. The history follows new output only while at the bottom.
 - **Data:** nothing is stored in the browser. Disconnect, session end and project change drop the chat, and late answers are ignored.
 
+### Tasks and approvals in chat
+
+- **Start:** `Start a task…` opens its own goal field, separate from the message. `Review task` checks the goal (the task submit rules) and shows a confirmation; only `Confirm start task` sends `POST /{id}/tasks`. The note states that such a task can only read the bound test report.
+- **Task id:** `chat-` and 32 hex characters, kept per conversation and goal until the task is known to exist. After an unknown outcome or `task_already_exists` the client reads the conversation once and never repeats the write; a failed read is reported as such, not as a missing task. Only the identical goal text in the same conversation reuses the id, so only that cannot create a second task, and only until a reload or project change drops the ids; the conversation then shows what was committed.
+- **Refusals** (`provider_policy_denied`, `emergency_stop_active`, `task_already_exists`, `task_limit`, gate refusals) show readable text and keep the goal.
+- **Display:** a task stands after the turns that existed at its start, with goal, status, wait reason, step, attempt, progress and next step; the task's answer is not shown. `conversation_task` frames replace the entry of the same task. Entries are parsed strictly; an approval that is not pending or belongs to another project or task fails the response, as does a start response naming another task id.
+- **Approvals:** the card and confirmation of the approval inbox, the same decision route bound to the scope hash, one request per confirmation. A waiting count with `Show approval` stays visible above the composer. A failed decision reloads the conversation; `network_error`, `source_unavailable`, `interface_live_payload` (garbled or unmapped answer) and `interface_live_contract_version` say that the outcome is unknown.
+
 ## Live write-enabled composer (task submission)
 
 - **Write client:** `ui/packages/design-system/src/live.ts` mirrors the product API contract and adds fail-closed parsers for the product API task-submission response (`LIVE_WRITE_RESPONSE_KEYS = ['contract_version', 'task']`, the nine-key task summary and a task id echo that must equal the submitted id, `interface_live_contract_version` on a wrong `contract_version`) and for the owner reauthentication response (`LIVE_REAUTH_KEYS = ['reauthenticated']`, only `true`).

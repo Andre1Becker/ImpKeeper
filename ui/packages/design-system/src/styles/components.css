@@ -3634,6 +3634,7 @@ dl.sb-live-effect-result dd {
   min-width: 0;
 }
 .sb-chat select,
+.sb-chat input,
 .sb-chat textarea {
   font: inherit;
   font-size: 12.5px;
@@ -3654,6 +3655,8 @@ dl.sb-live-effect-result dd {
   max-height: 40vh;
 }
 .sb-chat select:focus-visible,
+.sb-chat input:focus-visible,
+.sb-chat-task:focus-visible,
 .sb-chat textarea:focus-visible,
 .sb-chat-log:focus-visible {
   outline: 2px solid var(--accent);
@@ -3661,7 +3664,7 @@ dl.sb-live-effect-result dd {
 }
 .sb-chat-log {
   flex: 1;
-  min-height: 0;
+  min-height: 120px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -3670,6 +3673,16 @@ dl.sb-live-effect-result dd {
   border: 1px solid var(--line);
   border-radius: var(--r-panel, 10px);
   background: var(--panel);
+}
+.sb-chat-task {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control, 6px);
+  overflow-wrap: anywhere;
 }
 .sb-chat-turn {
   flex: none;

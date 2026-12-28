@@ -7,8 +7,11 @@ import {
   isLiveCursorToken,
   LIVE_PRODUCT_API_CONTRACT_VERSION,
   liveStreamRetryDelayMs,
+  parseLiveApprovalSummary,
+  parseLiveTaskSummary,
   validateLiveApiBase,
 } from './live';
+import type { LiveApprovalSummary, LiveTaskSummary } from './live';
 
 export const LIVE_CHAT_MESSAGE_MAX_CHARS = 32_000;
 /** A turn frame holds a whole reply; anything larger is not this service. */
@@ -45,15 +48,15 @@ export interface LiveChatList {
   profile_model: string | null;
 }
 
-/** A task started from the conversation; the chat window does not show it yet. */
+/** A task started from the conversation, read from the current records. */
 export interface LiveChatTask {
   after_turn_no: number;
   created_at: number;
   goal: string | null;
-  task: Record<string, unknown>;
-  progress: unknown[];
+  task: LiveTaskSummary;
+  progress: string[];
   next_step: string | null;
-  approvals: unknown[];
+  approvals: LiveApprovalSummary[];
 }
 
 export interface LiveChatDetail {
@@ -124,18 +127,33 @@ const TURN: Record<keyof LiveChatTurn, Check> = {
   updated_at: isInteger,
 };
 const isTurn: Check = (value) => exact(value, TURN) !== null;
-const isRecord: Check = (value) =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 const TASK_ENTRY: Record<keyof LiveChatTask, Check> = {
   after_turn_no: isInteger,
   created_at: isInteger,
   goal: optional(isString),
-  task: isRecord,
-  progress: Array.isArray,
+  task: (value) => parseLiveTaskSummary(value).ok,
+  progress: listOf(isString),
   next_step: optional(isString),
   approvals: Array.isArray,
 };
-const isTask: Check = (value) => exact(value, TASK_ENTRY) !== null;
+/** A task entry whose approvals are all of this project and this task. */
+const taskOf =
+  (project: string): Check =>
+  (value) => {
+    const entry = exact(value, TASK_ENTRY) as unknown as LiveChatTask | null;
+    return (
+      entry !== null &&
+      entry.approvals.every((raw) => {
+        const parsed = parseLiveApprovalSummary(raw);
+        return (
+          parsed.ok &&
+          parsed.value.status === 'pending' &&
+          parsed.value.project_id === project &&
+          parsed.value.task_id === entry.task.task_id
+        );
+      })
+    );
+  };
 const conversationOf =
   (project: string): Check =>
   (value) =>
@@ -169,7 +187,7 @@ export function parseLiveChatDetail(
 ): LiveChatResult<LiveChatDetail> {
   const result = parse<LiveChatDetail>(value, {
     conversation: conversationOf(project),
-    tasks: listOf(isTask),
+    tasks: listOf(taskOf(project)),
     turns: listOf(isTurn),
     cursor: (cursor) => typeof cursor === 'string' && isLiveCursorToken(cursor),
   });
@@ -191,6 +209,13 @@ export function mergeLiveChatTurn(turns: LiveChatTurn[], turn: LiveChatTurn): Li
     return turns;
   }
   return turns.map((entry) => (entry === current ? turn : entry));
+}
+
+/** Replaces the entry of the same task, or adds it at its place in the history. */
+export function mergeLiveChatTask(tasks: LiveChatTask[], entry: LiveChatTask): LiveChatTask[] {
+  return tasks.some((other) => other.task.task_id === entry.task.task_id)
+    ? tasks.map((other) => (other.task.task_id === entry.task.task_id ? entry : other))
+    : [...tasks, entry].sort((a, b) => a.after_turn_no - b.after_turn_no);
 }
 
 /**
@@ -285,6 +310,23 @@ export const createLiveConversation = (input: LiveChatRequest) =>
     {},
   );
 
+export const startLiveChatTask = (
+  input: LiveChatRequest,
+  conversationId: string,
+  taskId: string,
+  goal: string,
+) =>
+  call(
+    input,
+    `/${conversationId}/tasks`,
+    201,
+    (value) => {
+      const result = parse<{ task: LiveChatTask }>(value, { task: taskOf(input.projectId) });
+      return result.ok && result.value.task.task.task_id !== taskId ? invalid : result;
+    },
+    { task_id: taskId, goal },
+  );
+
 export const sendLiveChatMessage = (
   input: LiveChatRequest,
   conversationId: string,
@@ -312,11 +354,12 @@ export const cancelLiveChatReply = (input: LiveChatRequest, conversationId: stri
     {},
   );
 
-/** One SSE block; `null` for a comment such as the stream's ping or a task. */
+/** One SSE block; `null` for a comment such as the stream's ping. */
 function parseFrame(
   block: string,
+  project: string,
   conversationId: string,
-): { cursor: string; event: LiveChatEvent } | null | 'invalid' {
+): { cursor: string; event: LiveChatEvent } | { task: LiveChatTask } | null | 'invalid' {
   const fields: Record<string, string> = {};
   for (const line of block.split('\n')) {
     if (line.startsWith(':')) {
@@ -342,9 +385,9 @@ function parseFrame(
     const found = exact(value, {
       contract_version: version,
       conversation_id: (id) => id === conversationId,
-      task: isTask,
+      task: taskOf(project),
     });
-    return found === null ? 'invalid' : null;
+    return found === null ? 'invalid' : { task: found.task as LiveChatTask };
   }
   const frame = exact(value, {
     contract_version: version,
@@ -389,6 +432,8 @@ export interface LiveChatStreamOptions extends LiveChatRequest {
   retryDelayMs?: (attempt: number) => number;
   signal: AbortSignal;
   onEvent: (event: LiveChatEvent) => void;
+  /** Current state of one linked task; it has no sequence and moves no cursor. */
+  onTask: (entry: LiveChatTask) => void;
   onState: (state: LiveChatStreamState) => void;
 }
 
@@ -464,11 +509,13 @@ export async function runLiveChatStream(options: LiveChatStreamOptions): Promise
         const blocks = buffer.split('\n\n');
         buffer = blocks.pop()!;
         for (const block of blocks) {
-          const frame = parseFrame(block, conversationId);
+          const frame = parseFrame(block, options.projectId, conversationId);
           if (frame === 'invalid') {
             return fail('payload_invalid');
           }
-          if (frame !== null && frame.event.seq > lastSeq) {
+          if (frame !== null && 'task' in frame) {
+            options.onTask(frame.task);
+          } else if (frame !== null && frame.event.seq > lastSeq) {
             lastSeq = frame.event.seq;
             cursor = frame.cursor;
             options.onEvent(frame.event);

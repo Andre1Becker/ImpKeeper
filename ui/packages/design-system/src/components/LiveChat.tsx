@@ -7,16 +7,28 @@ import {
   fetchLiveChatDetail,
   fetchLiveChatList,
   LIVE_CHAT_MESSAGE_MAX_CHARS,
+  mergeLiveChatTask,
   mergeLiveChatTurn,
   runLiveChatStream,
   sendLiveChatMessage,
+  startLiveChatTask,
 } from '../live-chat';
 import type {
   LiveChatList,
   LiveChatStreamState,
+  LiveChatTask,
   LiveChatTurn,
   LiveConversation,
 } from '../live-chat';
+import {
+  decideLiveApproval,
+  isLiveGoal,
+  LIVE_CONTRACT_VERSION,
+  LIVE_GOAL_MAX_CHARS,
+  LIVE_PAYLOAD_INVALID,
+} from '../live';
+import type { LiveApprovalDecision, LiveApprovalSummary } from '../live';
+import { approvalErrorText, LiveApprovalCard, LiveApprovalConfirm } from './LiveApproval';
 
 const REASONS: Record<string, string> = {
   unknown_project:
@@ -41,6 +53,9 @@ const REASONS: Record<string, string> = {
   new_work_moved: 'The quota threshold moved new work away from this route.',
   emergency_stop_active: 'The emergency stop is active.',
   consent_required: 'The provider route has no consent yet.',
+  task_already_exists: 'A task with this id already exists. Nothing new was started.',
+  task_limit: 'This conversation holds its limit of 32 tasks. Use a new conversation.',
+  'csrf or origin check failed': 'The service refused the request origin. Connect again.',
   interrupted: 'The reply was interrupted.',
   empty_reply: 'The model returned no text.',
   cancelled: 'Cancelled.',
@@ -50,6 +65,28 @@ const REASONS: Record<string, string> = {
 const reasonText = (label: string) => REASONS[label] ?? label;
 const UNKNOWN_OUTCOME =
   ' The outcome is unknown: check the history before sending again. Nothing is resent.';
+const GOAL_RULE = `Enter a goal of 1-${LIVE_GOAL_MAX_CHARS} characters without control characters.`;
+const GOAL_REFUSED = `The goal was refused: it must be 1-${LIVE_GOAL_MAX_CHARS} characters without control characters or configured secrets.`;
+const SAME_GOAL_RULE =
+  ' Nothing is resent; starting the identical goal again in this conversation cannot create a second task, until a reload or project change.';
+/** Decision failures after which the decision may have taken effect. */
+const UNKNOWN_DECISION = [
+  'network_error',
+  'source_unavailable',
+  LIVE_PAYLOAD_INVALID,
+  LIVE_CONTRACT_VERSION,
+];
+
+const newTaskId = () =>
+  `chat-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')}`;
+
+interface PendingDecision {
+  approvalId: string;
+  decision: LiveApprovalDecision;
+  scopeHash: string;
+}
 
 export interface LiveChatProps {
   apiBase: string;
@@ -90,6 +127,19 @@ export function LiveChat({
   const [model, setModel] = useState('');
   const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tasks, setTasks] = useState<LiveChatTask[]>([]);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [goal, setGoal] = useState('');
+  const [pendingGoal, setPendingGoal] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingDecision | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // One id per conversation and goal until it is known to be started, so that
+  // starting again after an unknown outcome cannot create a second task.
+  const taskIds = useRef(new Map<string, string>());
+  const goalRef = useRef<HTMLInputElement>(null);
+  const goalConfirmRef = useRef<HTMLButtonElement>(null);
+  const decisionConfirmRef = useRef<HTMLButtonElement>(null);
+  const decisionReturn = useRef<{ trigger: HTMLElement; card: HTMLElement | null } | null>(null);
   const busyRef = useRef(false);
   const alive = useRef(true);
   const selectedRef = useRef<string | null>(null);
@@ -115,6 +165,10 @@ export function LiveChat({
     setLoaded(null);
     setStream(null);
     setRefusal(null);
+    setTasks([]);
+    setPendingGoal(null);
+    setPending(null);
+    setNotice(null);
   }, []);
 
   useEffect(() => {
@@ -154,6 +208,7 @@ export function LiveChat({
         return;
       }
       setTurns(result.value.turns);
+      setTasks(result.value.tasks);
       setLoaded(selected);
       await runLiveChatStream({
         ...request,
@@ -165,6 +220,11 @@ export function LiveChat({
         onEvent: (event) => {
           if (!signal.aborted) {
             setTurns((current) => applyLiveChatEvent(current, event));
+          }
+        },
+        onTask: (entry) => {
+          if (!signal.aborted) {
+            setTasks((current) => mergeLiveChatTask(current, entry));
           }
         },
         onState: (next) => {
@@ -186,6 +246,37 @@ export function LiveChat({
     }
   });
 
+  // A confirmation ends with the approval it names.
+  if (
+    pending !== null &&
+    !busy &&
+    !tasks.some((entry) =>
+      entry.approvals.some((approval) => approval.approval_id === pending.approvalId),
+    )
+  ) {
+    setPending(null);
+  }
+  useEffect(() => {
+    if (pending !== null) {
+      decisionConfirmRef.current?.focus();
+      return;
+    }
+    const back = decisionReturn.current;
+    decisionReturn.current = null;
+    // A decided approval takes its buttons with it: stay at its task.
+    (back?.trigger.isConnected ? back.trigger : back?.card)?.focus();
+  }, [pending]);
+  useEffect(() => {
+    if (taskOpen) {
+      goalRef.current?.focus();
+    }
+  }, [taskOpen]);
+  useEffect(() => {
+    if (pendingGoal !== null) {
+      goalConfirmRef.current?.focus();
+    }
+  }, [pendingGoal]);
+
   const running = turns.some((turn) => turn.status === 'streaming');
   const conversation = list?.conversations.find((entry) => entry.conversation_id === selected);
   const unloaded = selected !== null && loaded !== selected;
@@ -199,6 +290,7 @@ export function LiveChat({
     busyRef.current = true;
     setBusy(true);
     setRefusal(null);
+    setNotice(null);
     await work();
     busyRef.current = false;
     if (alive.current) {
@@ -317,6 +409,206 @@ export function LiveChat({
       setTurns((current) => mergeLiveChatTurn(current, result.value.turn));
     });
 
+  const reviewTask = () => {
+    setNotice(null);
+    if (!isLiveGoal(goal)) {
+      setRefusal(GOAL_RULE);
+      return;
+    }
+    setRefusal(null);
+    setPendingGoal(goal);
+  };
+
+  const startTask = () =>
+    write(async () => {
+      const id = selected;
+      const text = pendingGoal;
+      if (id === null || text === null || unloaded) {
+        return;
+      }
+      const key = `${id}\n${text}`;
+      const taskId = taskIds.current.get(key) ?? newTaskId();
+      taskIds.current.set(key, taskId);
+      const result = await startLiveChatTask(request, id, taskId, text);
+      if (!alive.current) {
+        return;
+      }
+      let entry = result.ok ? result.value.task : undefined;
+      let unread = false;
+      // Read, never resend: the conversation says whether the task is there.
+      if (!result.ok && (result.unknown || result.label === 'task_already_exists')) {
+        const fresh = await fetchLiveChatDetail(request, id);
+        if (!alive.current) {
+          return;
+        }
+        unread = !fresh.ok;
+        entry = fresh.ok
+          ? fresh.value.tasks.find((other) => other.task.task_id === taskId)
+          : undefined;
+      }
+      if (entry !== undefined) {
+        taskIds.current.delete(key);
+      }
+      if (selectedRef.current !== id) {
+        return;
+      }
+      setPendingGoal(null);
+      if (entry === undefined) {
+        if (!result.ok) {
+          const missing = unread ? 'the conversation could not be read' : 'the task is not listed';
+          setRefusal(
+            (result.label === 'invalid_body' ? GOAL_REFUSED : reasonText(result.label)) +
+              (result.unknown
+                ? ` The outcome is unknown and ${missing}.${SAME_GOAL_RULE}`
+                : unread
+                  ? ' The conversation could not be read.'
+                  : ''),
+          );
+          if (result.unknown) {
+            setRun((value) => value + 1);
+          }
+        }
+        return;
+      }
+      const started = entry;
+      // The stream may have delivered a newer state already.
+      setTasks((current) =>
+        current.some((other) => other.task.task_id === taskId)
+          ? current
+          : mergeLiveChatTask(current, started),
+      );
+      setGoal('');
+      setTaskOpen(false);
+      setNotice('Task started.');
+      atBottom.current = true;
+      if (stream?.phase === 'failed') {
+        setStream(null);
+        setRun((value) => value + 1);
+      }
+    });
+
+  const review = (
+    approval: LiveApprovalSummary,
+    decision: LiveApprovalDecision,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (busyRef.current) {
+      return;
+    }
+    setRefusal(null);
+    setNotice(null);
+    decisionReturn.current = { trigger, card: trigger.closest<HTMLElement>('.sb-chat-task') };
+    setPending({
+      approvalId: approval.approval_id,
+      decision,
+      scopeHash: approval.scope_hash,
+    });
+  };
+
+  const decide = () =>
+    write(async () => {
+      const id = selected;
+      if (id === null || pending === null) {
+        return;
+      }
+      const { approvalId, decision, scopeHash } = pending;
+      const result = await decideLiveApproval({
+        apiBase,
+        projectId: project,
+        approvalId,
+        decision,
+        expectedScopeHash: scopeHash,
+        csrfToken,
+        fetchImpl,
+      });
+      if (!alive.current || selectedRef.current !== id) {
+        return;
+      }
+      setPending(null);
+      if (!result.ok) {
+        const unknown = UNKNOWN_DECISION.includes(result.label);
+        setRefusal(
+          approvalErrorText(result.label) +
+            (unknown ? ' Whether the decision was recorded is unknown. Nothing is resent.' : ''),
+        );
+        setRun((value) => value + 1);
+        return;
+      }
+      setTasks((current) =>
+        current.map((entry) => ({
+          ...entry,
+          approvals: entry.approvals.filter((other) => other.approval_id !== approvalId),
+        })),
+      );
+      setNotice(`Approval ${result.value.approval_id} ${result.value.status}.`);
+    });
+
+  const waiting = tasks.reduce((count, entry) => count + entry.approvals.length, 0);
+
+  const taskCard = (entry: LiveChatTask) => {
+    const { task } = entry;
+    return (
+      <article
+        key={task.task_id}
+        className="sb-chat-task"
+        data-testid={`chat-task-${task.task_id}`}
+        data-status={task.status}
+        aria-label={`Task: ${entry.goal ?? task.task_id}`}
+        tabIndex={-1}
+      >
+        <span className="sb-chat-who">
+          Task <code>{task.task_id}</code>
+        </span>
+        <div className="sb-chat-text">{entry.goal ?? 'No goal recorded.'}</div>
+        <span className="sb-live-task-meta">
+          Status {task.status}
+          {task.wait_reason === null ? '' : ` (${task.wait_reason})`} · Step {task.step} · Attempt{' '}
+          {task.attempt}
+        </span>
+        <span className="sb-live-task-meta">
+          Progress: {entry.progress.length === 0 ? 'none yet' : entry.progress.join('; ')}
+          {entry.next_step === null ? '' : ` · Next: ${entry.next_step}`}
+        </span>
+        {entry.approvals.map((approval) => (
+          <div key={approval.approval_id} className="sb-live-approval">
+            <LiveApprovalCard
+              approval={approval}
+              testIdPrefix="chat-approval"
+              disabled={busy}
+              onReview={(trigger, decision) => review(approval, decision, trigger)}
+            />
+            {pending?.approvalId === approval.approval_id ? (
+              <LiveApprovalConfirm
+                testIdPrefix="chat-approval"
+                pending={pending}
+                project={project}
+                busy={busy}
+                confirmRef={decisionConfirmRef}
+                onConfirm={() => {
+                  void decide();
+                }}
+                onClose={() => {
+                  if (!busyRef.current) {
+                    setPending(null);
+                  }
+                }}
+              />
+            ) : null}
+          </div>
+        ))}
+      </article>
+    );
+  };
+
+  // Each task stands after the turns that existed when it was started.
+  const history: ReactNode[] = [];
+  let placed = 0;
+  const placeTasks = (before: number) => {
+    while (placed < tasks.length && tasks[placed]!.after_turn_no < before) {
+      history.push(taskCard(tasks[placed++]!));
+    }
+  };
+
   if (unavailable !== null) {
     return (
       <section className="sb-live-card" aria-label="Chat">
@@ -343,6 +635,35 @@ export function LiveChat({
       </p>
     );
   }
+
+  for (const turn of turns) {
+    placeTasks(turn.turn_no);
+    history.push(
+      <article
+        key={turn.turn_no}
+        className={`sb-chat-turn sb-chat-turn--${turn.role}`}
+        data-testid={`chat-turn-${turn.turn_no}`}
+        data-status={turn.status}
+      >
+        <span className="sb-chat-who">
+          {turn.role === 'user' ? 'You' : `Assistant${turn.model ? ` · ${turn.model}` : ''}`}
+        </span>
+        <div className="sb-chat-text">{turn.content}</div>
+        {turn.status === 'complete' ? null : (
+          <span className="sb-chat-who">
+            {turn.status === 'streaming'
+              ? 'Replying…'
+              : turn.status === 'cancelled'
+                ? turn.reason === null || turn.reason === 'cancelled'
+                  ? 'Cancelled'
+                  : `Cancelled: ${reasonText(turn.reason)}`
+                : `Failed: ${reasonText(turn.reason ?? 'interrupted')}`}
+          </span>
+        )}
+      </article>,
+    );
+  }
+  placeTasks(Infinity);
 
   return (
     <section className="sb-chat" aria-label="Chat">
@@ -391,7 +712,7 @@ export function LiveChat({
           atBottom.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
         }}
       >
-        {turns.length === 0 ? (
+        {turns.length === 0 && tasks.length === 0 ? (
           <p className="sb-live-empty">
             {!unloaded
               ? 'No messages yet. Write one below.'
@@ -400,34 +721,36 @@ export function LiveChat({
                 : 'Loading history…'}
           </p>
         ) : null}
-        {turns.map((turn) => (
-          <article
-            key={turn.turn_no}
-            className={`sb-chat-turn sb-chat-turn--${turn.role}`}
-            data-testid={`chat-turn-${turn.turn_no}`}
-            data-status={turn.status}
-          >
-            <span className="sb-chat-who">
-              {turn.role === 'user' ? 'You' : `Assistant${turn.model ? ` · ${turn.model}` : ''}`}
-            </span>
-            <div className="sb-chat-text">{turn.content}</div>
-            {turn.status === 'complete' ? null : (
-              <span className="sb-chat-who">
-                {turn.status === 'streaming'
-                  ? 'Replying…'
-                  : turn.status === 'cancelled'
-                    ? turn.reason === null || turn.reason === 'cancelled'
-                      ? 'Cancelled'
-                      : `Cancelled: ${reasonText(turn.reason)}`
-                    : `Failed: ${reasonText(turn.reason ?? 'interrupted')}`}
-              </span>
-            )}
-          </article>
-        ))}
+        {history}
       </div>
       <div className="sb-sr-only" role="status">
-        {running ? 'Reply running' : turns.length > 0 ? 'No reply running' : ''}
+        {[
+          running ? 'Reply running' : turns.length > 0 ? 'No reply running' : '',
+          ...tasks.map((entry) => `Task ${entry.task.task_id} ${entry.task.status}`),
+        ]
+          .filter(Boolean)
+          .join('. ')}
       </div>
+      {waiting > 0 ? (
+        <div className="sb-chat-bar" data-testid="chat-approval-waiting">
+          <span className="sb-live-hint" role="status">
+            {waiting === 1 ? '1 approval is' : `${waiting} approvals are`} waiting for your
+            decision.
+          </span>
+          <button
+            type="button"
+            className="sb-live-button"
+            onClick={() => {
+              logRef.current
+                ?.querySelector('.sb-live-approval')
+                ?.closest<HTMLElement>('.sb-chat-task')
+                ?.focus();
+            }}
+          >
+            Show approval
+          </button>
+        </div>
+      ) : null}
       {stream?.phase === 'reconnecting' ? (
         <p className="sb-live-hint" role="status">
           Reconnecting to the reply stream…
@@ -453,6 +776,11 @@ export function LiveChat({
           <span className="ph ph-warning-circle" aria-hidden="true" />
           <span>{refusal}</span>
         </div>
+      ) : null}
+      {notice !== null ? (
+        <p className="sb-live-status" role="status" data-testid="chat-notice">
+          {notice}
+        </p>
       ) : null}
       <form
         className="sb-chat-composer"
@@ -491,6 +819,19 @@ export function LiveChat({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            className="sb-live-button"
+            data-testid="chat-task-open"
+            aria-expanded={taskOpen}
+            disabled={selected === null}
+            onClick={() => {
+              setPendingGoal(null);
+              setTaskOpen((open) => !open);
+            }}
+          >
+            Start a task…
+          </button>
           {running ? (
             <button
               key="cancel"
@@ -517,6 +858,87 @@ export function LiveChat({
           )}
         </div>
       </form>
+      {taskOpen && selected !== null ? (
+        <form
+          className="sb-chat-composer"
+          aria-label="Start a task"
+          onSubmit={(event) => {
+            event.preventDefault();
+            reviewTask();
+          }}
+        >
+          <p className="sb-live-hint" id="chat-task-note" data-testid="chat-task-note">
+            A task runs separately from the chat. Today it can do one thing: read the test report
+            the service was started with and answer the goal with a citation of it, or fail. It
+            cannot choose another file or tool, edit files, run commands or browse. Its answer is
+            not shown here.
+          </p>
+          <input
+            type="text"
+            aria-label="Task goal"
+            aria-describedby="chat-task-note"
+            data-testid="chat-task-goal"
+            placeholder="Goal of the task"
+            maxLength={LIVE_GOAL_MAX_CHARS}
+            ref={goalRef}
+            value={goal}
+            readOnly={busy}
+            onChange={(event) => {
+              setGoal(event.target.value);
+              setPendingGoal(null);
+            }}
+          />
+          {pendingGoal === null ? (
+            <div className="sb-live-actions">
+              <button
+                type="submit"
+                className="sb-live-button"
+                data-testid="chat-task-review"
+                aria-disabled={busy || unloaded}
+              >
+                Review task
+              </button>
+              <button type="button" className="sb-live-button" onClick={() => setTaskOpen(false)}>
+                Close
+              </button>
+            </div>
+          ) : (
+            <div className="sb-live-confirm" role="group" aria-label="Confirm task start">
+              <p data-testid="chat-task-confirm-text">
+                Start a task in project <code>{project}</code> from this conversation with the goal
+                “{pendingGoal}”? This sends one request to the product API.
+              </p>
+              <div className="sb-live-actions">
+                <button
+                  type="button"
+                  className="sb-live-primary"
+                  data-testid="chat-task-confirm"
+                  ref={goalConfirmRef}
+                  aria-disabled={busy || unloaded}
+                  onClick={() => {
+                    void startTask();
+                  }}
+                >
+                  Confirm start task
+                </button>
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  aria-disabled={busy}
+                  onClick={() => {
+                    if (!busyRef.current) {
+                      setPendingGoal(null);
+                      goalRef.current?.focus();
+                    }
+                  }}
+                >
+                  Close confirmation
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+      ) : null}
     </section>
   );
 }

@@ -113,7 +113,8 @@
     "optimization view passes automated accessibility in every palette and appearance",
     "optimization view stays read-only and preserved across layout presets and scenario changes",
     "optimization view honours reduced motion with no active animations",
-    "live chat shows history, sends by keyboard, cancels a reply and fits a phone"
+    "live chat shows history, sends by keyboard, cancels a reply and fits a phone",
+    "a task started in chat is approved by keyboard and fits a phone"
   ],
   "quarantined": []
 }

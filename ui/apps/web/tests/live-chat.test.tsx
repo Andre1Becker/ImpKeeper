@@ -48,19 +48,51 @@ const detail = {
   cursor: 'cursor-0',
 };
 
-const taskFrame = `event: conversation_task\ndata: ${JSON.stringify({
-  contract_version: 21,
-  conversation_id: ID,
+const APPROVAL = 'apr-1';
+const HASH = 'a'.repeat(64);
+const approval = {
+  approval_id: APPROVAL,
+  project_id: 'alpha',
+  task_id: 'task-1',
+  tool: 'read_test_report',
+  operation: 'read',
+  target: 'report.xml',
+  parameters: {},
+  credential_scope: [],
+  risk: 'R1_low',
+  scope_hash: HASH,
+  status: 'pending',
+  created_at: 1_767_225_600,
+  expires_at: null,
+  one_time: true,
+  decided_at: null,
+  decided_by: null,
+};
+const entry = (taskId: string, status: string, approvals: unknown[] = []) => ({
+  after_turn_no: 1,
+  created_at: 1_767_225_600,
+  goal: 'Cite the failing test.',
   task: {
-    after_turn_no: 0,
-    created_at: 1,
-    goal: 'Cite the failing test.',
-    task: { task_id: 'task-1' },
-    progress: [],
-    next_step: null,
-    approvals: [],
+    task_id: taskId,
+    status,
+    step: 0,
+    version: 1,
+    attempt: 1,
+    wait_reason: null,
+    resume_policy: 'manual',
+    next_eligible_at: null,
+    updated_at: 1_767_225_600,
   },
-})}\n\n`;
+  progress: status === 'completed' ? ['report read'] : [],
+  next_step: null,
+  approvals,
+});
+const taskFrame = (task: unknown) =>
+  `event: conversation_task\ndata: ${JSON.stringify({
+    contract_version: 21,
+    conversation_id: ID,
+    task,
+  })}\n\n`;
 
 const frame = (seq: number, turn_no: number, kind: 'turn' | 'delta', data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
@@ -196,7 +228,7 @@ describe('live chat client', () => {
       streams += 1;
       // The second connection repeats one frame; it must not apply twice.
       return streams === 1
-        ? stream([': ping\n\n', taskFrame, first, second])
+        ? stream([': ping\n\n', taskFrame(entry('task-1', 'queued')), first, second])
         : stream([': pi', 'ng\n\n', second + frame(3, 2, 'delta', { text: 'there' })], true);
     });
     const urls = api.calls.filter((call) => call.url.includes('/events')).map((call) => call.url);
@@ -333,5 +365,119 @@ describe('live chat client', () => {
     expect(screen.queryByTestId('chat-input')).toBeNull();
     expect(document.body.textContent).not.toContain('secret plan');
     expect(document.body.textContent).not.toContain('hello');
+  });
+});
+
+const click = async (testId: string) => {
+  fireEvent.click(screen.getByTestId(testId));
+  await settle();
+};
+const goalInput = () => screen.getByTestId('chat-task-goal') as HTMLInputElement;
+const startTask = async (goal: string) => {
+  if (screen.queryByTestId('chat-task-goal') === null) {
+    await click('chat-task-open');
+  }
+  fireEvent.change(goalInput(), { target: { value: goal } });
+  await click('chat-task-review');
+  await click('chat-task-confirm');
+};
+const posts = (calls: Call[]) => calls.filter((call) => call.init.method === 'POST');
+
+describe('tasks in chat', () => {
+  it('starts only on confirmation, keeps a refused goal and never resends', async () => {
+    let answer: () => unknown = () => reply(403, { error: 'provider_policy_denied' });
+    const api = await open(({ init }) => (init.method === 'POST' ? answer() : undefined));
+    await click('chat-task-open');
+    fireEvent.change(goalInput(), { target: { value: 'Cite it.' } });
+    await click('chat-task-review');
+    expect(posts(api.calls)).toHaveLength(0);
+    await click('chat-task-confirm');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('does not allow');
+    expect(goalInput().value).toBe('Cite it.');
+
+    answer = () => reply(503, { error: 'source_unavailable' });
+    await startTask('Cite it.');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('outcome is unknown');
+    expect(goalInput().value).toBe('Cite it.');
+    expect(posts(api.calls)).toHaveLength(2);
+
+    await startTask('Cite it.');
+    const ids = posts(api.calls).map((call) => JSON.parse(String(call.init.body)).task_id);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it('finds a task whose start answer was lost, without a second write', async () => {
+    let started = '';
+    const api = await open(({ url, init }) => {
+      if (init.method === 'POST') {
+        started = JSON.parse(String(init.body)).task_id;
+        return reply(503, { error: 'source_unavailable' });
+      }
+      return url.endsWith(ID) && started !== ''
+        ? reply(200, { ...detail, tasks: [entry(started, 'queued')] })
+        : undefined;
+    });
+    await startTask('Cite it.');
+    expect(screen.getByTestId(`chat-task-${started}`).getAttribute('data-status')).toBe('queued');
+    expect(screen.getByTestId('chat-notice').textContent).toBe('Task started.');
+    expect(posts(api.calls)).toHaveLength(1);
+  });
+
+  it('follows the stream and decides an approval after confirmation', async () => {
+    const api = await open(({ url, init }) => {
+      if (init.method === 'POST') {
+        return reply(200, {
+          contract_version: 21,
+          approval: { ...approval, status: 'approved', decided_at: 1, decided_by: 'owner' },
+        });
+      }
+      if (url.endsWith(ID)) {
+        return reply(200, { ...detail, tasks: [entry('task-1', 'queued')] });
+      }
+      return url.includes('/events')
+        ? stream([taskFrame(entry('task-1', 'waiting_for_approval', [approval]))], true)
+        : undefined;
+    });
+    expect(screen.getByTestId('chat-task-task-1').getAttribute('data-status')).toBe(
+      'waiting_for_approval',
+    );
+    await click(`chat-approval-approve-${APPROVAL}`);
+    expect(screen.getByTestId('chat-approval-confirm-text').textContent).toContain(HASH);
+    expect(posts(api.calls)).toHaveLength(0);
+    await click('chat-approval-confirm');
+    expect(posts(api.calls)).toHaveLength(1);
+    expect(posts(api.calls)[0]!.url).toContain(`/approvals/${APPROVAL}/decision`);
+    expect(JSON.parse(String(posts(api.calls)[0]!.init.body))).toEqual({
+      decision: 'approve',
+      expected_scope_hash: HASH,
+    });
+    expect(screen.queryByTestId(`chat-approval-approve-${APPROVAL}`)).toBeNull();
+    expect(screen.getByTestId('chat-notice').textContent).toContain('approved');
+  });
+
+  it('calls a garbled decision answer an unknown outcome', async () => {
+    const api = await open(({ url, init }) => {
+      if (init.method === 'POST') {
+        return { ok: true, status: 200, text: async () => '<html>' };
+      }
+      return url.endsWith(ID)
+        ? reply(200, {
+            ...detail,
+            tasks: [entry('task-1', 'waiting_for_approval', [approval])],
+          })
+        : undefined;
+    });
+    await click(`chat-approval-approve-${APPROVAL}`);
+    await click('chat-approval-confirm');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain(
+      'Whether the decision was recorded is unknown',
+    );
+    expect(posts(api.calls)).toHaveLength(1);
+  });
+
+  it('refuses a task entry that carries another task\u2019s approval', () => {
+    const foreign = entry('task-2', 'waiting_for_approval', [approval]);
+    expect(parseLiveChatDetail({ ...detail, tasks: [foreign] }, 'alpha', ID).ok).toBe(false);
   });
 });

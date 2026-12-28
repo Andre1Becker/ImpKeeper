@@ -71,7 +71,6 @@ import {
   listLiveApprovals,
   listLiveExtensions,
   listLiveRouteScope,
-  liveApprovalDecisionErrorLabel,
   liveErrorLabel,
   mergeLiveRouteScopeSetting,
   mergeLiveTask,
@@ -106,6 +105,7 @@ import {
 } from '../live';
 import { groupActivity, liveEntries, groupAnnouncement } from '../activity';
 import { LiveEventList } from './LiveEventList';
+import { approvalErrorText, LiveApprovalCard, LiveApprovalConfirm } from './LiveApproval';
 import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
 import { LiveRegistry } from './LiveRegistry';
@@ -211,35 +211,6 @@ function writeErrorText(label: string): string {
     return label;
   }
   return liveErrorLabel(label);
-}
-
-function approvalErrorText(label: string): string {
-  if (label === 'network_error') {
-    return 'The product API is not reachable.';
-  }
-  if (label === LIVE_PAYLOAD_INVALID) {
-    return 'Unexpected product API response.';
-  }
-  if (label === LIVE_CONTRACT_VERSION || label === LIVE_API_BASE_INVALID) {
-    return label;
-  }
-  return liveApprovalDecisionErrorLabel(label);
-}
-
-const APPROVAL_PARAMETERS_RENDER_MAX_CHARS = 2000;
-
-/** Read-only bounded rendering of an approval's parameters object (escaped). */
-function formatApprovalParameters(parameters: Record<string, unknown>): string {
-  let text: string;
-  try {
-    text = JSON.stringify(parameters, null, 2) ?? '{}';
-  } catch {
-    return 'Unreadable parameters';
-  }
-  if (text.length > APPROVAL_PARAMETERS_RENDER_MAX_CHARS) {
-    return `${text.slice(0, APPROVAL_PARAMETERS_RENDER_MAX_CHARS)}… (truncated)`;
-  }
-  return text;
 }
 
 const CONTROL_BUTTON_LABELS: Record<LiveControlAction, string> = {
@@ -3322,69 +3293,15 @@ export function LiveWorkspace({
                         className="sb-live-approval"
                         data-testid={`live-approval-${approval.approval_id}`}
                       >
-                        <span className="sb-live-task-head">
-                          <code className="sb-live-task-id">{approval.approval_id}</code>
-                          <span className="sb-live-conn-state">
-                            <span className="ph ph-shield-check" aria-hidden="true" />
-                            {approval.status}
-                          </span>
-                        </span>
-                        <span className="sb-live-task-meta">
-                          Project {approval.project_id} · Task{' '}
-                          {approval.task_id.length > 0 ? approval.task_id : 'project scope'} · Tool{' '}
-                          {approval.tool} · Operation {approval.operation} · Target{' '}
-                          {approval.target} · Risk {approval.risk}
-                        </span>
-                        <span className="sb-live-task-meta">
-                          Credential scope:{' '}
-                          {approval.credential_scope.length === 0
-                            ? 'none'
-                            : approval.credential_scope.join(', ')}{' '}
-                          · One-time: {approval.one_time ? 'yes' : 'no'} · Created{' '}
-                          {formatLiveTimestamp(approval.created_at)} ·{' '}
-                          {approval.expires_at === null
-                            ? 'No expiry'
-                            : `Expires ${formatLiveTimestamp(approval.expires_at)}`}
-                        </span>
-                        <span className="sb-live-task-meta">
-                          Scope hash <code>{approval.scope_hash}</code> · Decided{' '}
-                          {approval.decided_at === null
-                            ? 'None'
-                            : formatLiveTimestamp(approval.decided_at)}{' '}
-                          · Decided by {approval.decided_by === null ? 'None' : approval.decided_by}
-                        </span>
-                        <pre
-                          className="sb-live-approval-parameters"
-                          data-testid={`live-approval-parameters-${approval.approval_id}`}
-                        >
-                          {formatApprovalParameters(approval.parameters)}
-                        </pre>
-                        <div className="sb-live-actions">
-                          <button
-                            type="button"
-                            className="sb-live-button"
-                            data-testid={`live-approval-approve-${approval.approval_id}`}
-                            disabled={approvalBusy}
-                            onClick={(event) => {
-                              approvalTriggerRef.current = event.currentTarget;
-                              reviewApproval(approval, 'approve');
-                            }}
-                          >
-                            Approve approval
-                          </button>
-                          <button
-                            type="button"
-                            className="sb-live-button"
-                            data-testid={`live-approval-deny-${approval.approval_id}`}
-                            disabled={approvalBusy}
-                            onClick={(event) => {
-                              approvalTriggerRef.current = event.currentTarget;
-                              reviewApproval(approval, 'deny');
-                            }}
-                          >
-                            Deny approval
-                          </button>
-                        </div>
+                        <LiveApprovalCard
+                          approval={approval}
+                          testIdPrefix="live-approval"
+                          disabled={approvalBusy}
+                          onReview={(trigger, decision) => {
+                            approvalTriggerRef.current = trigger;
+                            reviewApproval(approval, decision);
+                          }}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -3396,43 +3313,17 @@ export function LiveWorkspace({
                   </p>
                 ) : null}
                 {pendingApproval !== null ? (
-                  <div
-                    className="sb-live-confirm"
-                    role="group"
-                    aria-label="Confirm approval decision"
-                    data-testid="live-approval-confirm-panel"
-                  >
-                    <p data-testid="live-approval-confirm-text">
-                      {pendingApproval.decision === 'approve' ? 'Approve' : 'Deny'} approval{' '}
-                      <code>{pendingApproval.approvalId}</code> in project{' '}
-                      <code>{connectedProject}</code> with expected scope hash{' '}
-                      <code>{pendingApproval.scopeHash}</code>? This sends one decision request to
-                      the product API.
-                    </p>
-                    <div className="sb-live-actions">
-                      <button
-                        type="button"
-                        className="sb-live-primary"
-                        data-testid="live-approval-confirm"
-                        ref={approvalConfirmRef}
-                        aria-disabled={approvalBusy}
-                        onClick={() => {
-                          void confirmApproval();
-                        }}
-                      >
-                        Confirm approval decision
-                      </button>
-                      <button
-                        type="button"
-                        className="sb-live-button"
-                        data-testid="live-approval-close"
-                        aria-disabled={approvalBusy}
-                        onClick={closeApprovalConfirm}
-                      >
-                        Close confirmation
-                      </button>
-                    </div>
-                  </div>
+                  <LiveApprovalConfirm
+                    testIdPrefix="live-approval"
+                    pending={pendingApproval}
+                    project={connectedProject ?? ''}
+                    busy={approvalBusy}
+                    confirmRef={approvalConfirmRef}
+                    onConfirm={() => {
+                      void confirmApproval();
+                    }}
+                    onClose={closeApprovalConfirm}
+                  />
                 ) : null}
                 {approvalError !== null ? (
                   <div className="sb-live-banner" role="alert" data-testid="live-approval-error">
