@@ -203,9 +203,11 @@ Local evidence (fixtures only): `cargo fmt --all --check` and `cargo clippy --lo
 
 Independent review of `cf4438b`: changes required. Fixed: a symlinked `ca_certificate_file` passed validation and dry-run and failed after all writes (now `invalid_path: ca_certificate_file` before the first write, with a test); publishing the route file could remove a staging file it had not created; the contract named the wrong audit actor for the grant. The fixes were not re-reviewed.
 
+Accepted 2026-12-28 under the standing owner approval: [CI run 52336034579](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52336034579) on `82d02a1`, all four jobs green. Fixture evidence only, no live provider call; open: wizard prompts, UI, failover, budget, privacy and extension steps, adding a provider to an activated installation. No gate or package is closed.
+
 ## Slice history
 
-- [Provider step of the setup manifest](#slice-10--provider-step-of-the-setup-manifest) — implemented 2026-12-28 with fixture evidence; review fixes not re-reviewed
+- [Provider step of the setup manifest](#slice-10--provider-step-of-the-setup-manifest) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Shared first-run progress](#slice-8--shared-first-run-progress) — accepted 2026-12-28 with fixture evidence
 - [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
