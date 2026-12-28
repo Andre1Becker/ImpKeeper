@@ -1,6 +1,6 @@
 # A reply may propose a task; only the owner starts it
 
-Status: implemented, awaiting independent review (2026-12-28), [WP18](../packages/WP18-conversations.md) slice 5a.
+Status: accepted (2026-12-28), [WP18](../packages/WP18-conversations.md) slice 5a, accepted with fixture evidence (CI 52235184374).
 
 A reply request offers one tool, `propose_task(goal)`. A model call has no authority: it is stored with its assistant turn (schema 45) and shown to the owner, who starts it with the existing `POST /{id}/tasks`. There is no second execution path, so gates, approvals, budgets and the emergency stop apply unchanged. Rules are in the [conversation contracts](../contracts/conversation-contracts.md#proposals).
 
