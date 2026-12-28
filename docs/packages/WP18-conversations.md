@@ -83,6 +83,24 @@ Recorded before implementation under the standing owner approval. Scope item 4 i
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
+## Slice 4b proposal — tasks and approvals in the chat window
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** In the live chat view the owner starts a task from the current conversation by an explicit, confirmed action separate from sending a message, sees the linked tasks in the history with status and progress, live and after a reload, and decides their pending approvals there through the existing decision route with the existing approval controls.
+
+**Non-goals.** Model-initiated tool calls, any change to Rust code, schema or product API, a new decision route, the task's answer or tool results in chat, task controls (pause, stop, resume) in chat.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md), unchanged: the client parses task entries and `conversation_task` frames strictly and never resends a write whose outcome is unknown.
+
+**Allowed files.** `ui/` (design system, web app tests, flake policy, `README.md`); interface contract docs if the UI contract version moves, an ADR if a trade-off arises, this brief and indexes.
+
+**Acceptance checks.** A started task appears linked with status and progress, updates from the stream and survives a reload; approving or denying needs a confirmation that names the scope hash and sends one request; refusals show readable text and keep the typed goal; an unknown outcome is not resent; the UI says that such a task can only read the bound test report; keyboard and phone width work.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+**Open point from slice 4a CI (no code here).** A service killed between creating an approval and parking the task leaves it `running` until the lease expires (about 60 s).
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
