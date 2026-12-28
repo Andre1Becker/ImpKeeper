@@ -199,11 +199,13 @@ Allowed files: `impkeeper-cli` setup, vault and broker-grant modules and tests, 
 
 Acceptance: setup with the section followed by `impkeeper serve --provider-route` completes a task against a loopback TLS fixture; missing consent, a missing or group-readable credential file, the key in the manifest and a differing route file or credential write nothing; an interrupted run resumes; `--dry-run` writes nothing; the key is in no output or database. No independent review or acceptance is claimed, and no gate or package is closed.
 
-Local evidence (fixtures only): `cargo fmt --all --check` and `cargo clippy --locked -p impkeeper-cli -p impkeeper-storage -p impkeeper-security --all-targets -- -D warnings` clean; the CLI test targets `operator_seeding` (28, including the two new ones), `setup_cli`, `setup_wizard`, `setup_interactive`, `setup_activation` and `registry_cli`, the `impkeeper-security` `secret_input` and `broker` unit tests, the `impkeeper-storage` tests and `docs_links` passed. No live provider call was made.
+Local evidence (fixtures only): `cargo fmt --all --check` and `cargo clippy --locked -p impkeeper-cli -p impkeeper-storage -p impkeeper-security --all-targets -- -D warnings` clean; the CLI test targets `operator_seeding` (28, including the two new ones), `setup_cli`, `setup_wizard`, `setup_interactive`, `setup_activation` and `registry_cli`, the `impkeeper-security` `secret_input` and `broker` unit tests, the `impkeeper-storage` tests and `docs_links` passed. No live provider call was made. CI [run 52331559252](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52331559252) passed all four jobs on `cf4438b` ([PR #18](https://github.com/Andre1Becker/ImpKeeper/pull/18)).
+
+Independent review of `cf4438b`: changes required. Fixed: a symlinked `ca_certificate_file` passed validation and dry-run and failed after all writes (now `invalid_path: ca_certificate_file` before the first write, with a test); publishing the route file could remove a staging file it had not created; the contract named the wrong audit actor for the grant. The fixes were not re-reviewed.
 
 ## Slice history
 
-- [Provider step of the setup manifest](#slice-10--provider-step-of-the-setup-manifest) — implemented 2026-12-28 with fixture evidence; not independently reviewed
+- [Provider step of the setup manifest](#slice-10--provider-step-of-the-setup-manifest) — implemented 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Shared first-run progress](#slice-8--shared-first-run-progress) — accepted 2026-12-28 with fixture evidence
 - [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed

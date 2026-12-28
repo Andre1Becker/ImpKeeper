@@ -87,7 +87,7 @@ consent = true                   # required: allows sending task content there
 
 The API key is read only from `credential_file`: a regular file of this user with one hard link and no group or other permission bits, holding one line of visible ASCII. A manifest whose text or string values contain the key is `secret_in_manifest`; a key field is an unknown key. `consent` other than `true` is `consent_required`. `base_url`, model and ids follow the route file rules (`invalid_provider: <field>`).
 
-Writes happen at the end of the `projects` step, after the projects exist, each through the path of the operator command and its audit entry (actor `operator-host`):
+Writes happen at the end of the `projects` step, after the projects exist, each through the path of the operator command and its audit entry (actor `operator-host`; the broker records the grant's `GrantCreated` entry as `owner`):
 
 | Write | Path used | Where |
 |---|---|---|

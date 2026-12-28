@@ -27,7 +27,7 @@ use crate::broker_grant;
 use crate::provider_consent::{
     self, ConsentChangeArgs, ProviderConsentArgs, ProviderConsentCommand,
 };
-use crate::provider_route::load_provider_route;
+use crate::provider_route::{load_provider_route, readable_regular_file};
 use crate::vault_command::{self, VaultPutArgs, valid_token};
 
 /// The vault credential and broker grant this section owns.
@@ -114,8 +114,13 @@ impl Provider {
             .map(|path| file(&path, "ca_certificate_file"))
             .transpose()?;
         if let Some(ca) = &ca_certificate_file {
-            LiveHttpsTransport::from_pem_file(ca, 1, MAX_RESPONSE_BYTES)
-                .map_err(|_| "invalid_path: ca_certificate_file")?;
+            // The rule `load_provider_route` applies, checked before any write;
+            // it also keeps a FIFO from blocking the read.
+            if !readable_regular_file(ca)
+                || LiveHttpsTransport::from_pem_file(ca, 1, MAX_RESPONSE_BYTES).is_err()
+            {
+                return Err("invalid_path: ca_certificate_file".into());
+            }
         }
         Ok(Self {
             base_url: section.base_url,
@@ -363,9 +368,15 @@ fn publish(path: &Path, content: &[u8]) -> Result<(), Failure> {
         .create_new(true)
         .mode(0o600)
         .open(&staged)
-        .and_then(|mut file| file.write_all(content).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::hard_link(&staged, path));
-    let _ = std::fs::remove_file(&staged);
+        .and_then(|mut file| {
+            // Only a file created here is removed again.
+            let written = file
+                .write_all(content)
+                .and_then(|()| file.sync_all())
+                .and_then(|()| std::fs::hard_link(&staged, path));
+            let _ = std::fs::remove_file(&staged);
+            written
+        });
     written
         .and_then(|()| {
             let parent = path.parent().unwrap_or(Path::new("/"));
