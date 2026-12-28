@@ -47,6 +47,84 @@ impl SetupRecord {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupPhase {
+    NotStarted,
+    Partial,
+    AwaitingActivation,
+    Activated,
+}
+
+/// First-run progress without setup details, file paths or timestamps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupProgress {
+    phase: SetupPhase,
+    missing_steps: Vec<&'static str>,
+}
+
+impl SetupProgress {
+    pub fn phase(&self) -> SetupPhase {
+        self.phase
+    }
+
+    /// Mandatory steps in setup order; the first is the next incomplete step.
+    pub fn missing_steps(&self) -> &[&'static str] {
+        &self.missing_steps
+    }
+}
+
+/// Read progress from a consistent SQLite snapshot, including on read-only
+/// connections. Legacy databases with no setup table count as not started.
+/// A query failure is not an invitation to start setup.
+pub fn read_setup_progress(conn: &Connection) -> rusqlite::Result<SetupProgress> {
+    let tx = conn.unchecked_transaction()?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'setup_record')",
+        [],
+        |row| row.get(0),
+    )?;
+    let activated = if exists {
+        tx.query_row(
+            "SELECT activated_at IS NOT NULL FROM setup_record",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let (phase, missing_steps) = match activated {
+        None => (SetupPhase::NotStarted, SETUP_STEPS.to_vec()),
+        Some(activated) => {
+            // Validate that recorded step names can be read even after activation.
+            let done = tx
+                .prepare("SELECT step FROM setup_steps")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if activated {
+                (SetupPhase::Activated, Vec::new())
+            } else {
+                let missing: Vec<_> = SETUP_STEPS
+                    .into_iter()
+                    .filter(|name| !done.iter().any(|step| step == name))
+                    .collect();
+                let phase = if missing.is_empty() {
+                    SetupPhase::AwaitingActivation
+                } else {
+                    SetupPhase::Partial
+                };
+                (phase, missing)
+            }
+        }
+    };
+    tx.commit()?;
+    Ok(SetupProgress {
+        phase,
+        missing_steps,
+    })
+}
+
 #[derive(Debug, Error)]
 pub enum SetupError {
     #[error("already_activated")]
@@ -197,5 +275,67 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn first_run_progress_exposes_only_ordered_step_names_and_phase() {
+        let conn = Connection::open_in_memory().unwrap();
+        let initial = read_setup_progress(&conn).unwrap();
+        assert_eq!(initial.phase(), SetupPhase::NotStarted);
+        assert_eq!(initial.missing_steps(), &SETUP_STEPS);
+
+        // Deliberately have no detail column: progress must not query it.
+        conn.execute_batch(
+            "CREATE TABLE setup_record (activated_at INTEGER);
+             CREATE TABLE setup_steps (step TEXT);
+             PRAGMA query_only = ON;",
+        )
+        .unwrap();
+        assert_eq!(read_setup_progress(&conn).unwrap(), initial);
+        conn.execute_batch(
+            "PRAGMA query_only = OFF;
+             INSERT INTO setup_record VALUES (NULL);
+             INSERT INTO setup_steps VALUES ('projects'), ('owner_authentication');
+             PRAGMA query_only = ON;",
+        )
+        .unwrap();
+        let partial = read_setup_progress(&conn).unwrap();
+        assert_eq!(partial.phase(), SetupPhase::Partial);
+        assert_eq!(
+            partial.missing_steps(),
+            &["deployment_mode", "vault", "agent_profiles"]
+        );
+
+        conn.execute_batch(
+            "PRAGMA query_only = OFF;
+             INSERT INTO setup_steps VALUES ('vault'), ('deployment_mode'), ('agent_profiles');
+             PRAGMA query_only = ON;",
+        )
+        .unwrap();
+        let ready = read_setup_progress(&conn).unwrap();
+        assert_eq!(ready.phase(), SetupPhase::AwaitingActivation);
+        assert!(ready.missing_steps().is_empty());
+
+        conn.execute_batch("PRAGMA query_only = OFF; UPDATE setup_record SET activated_at = 1; PRAGMA query_only = ON;")
+            .unwrap();
+        let active = read_setup_progress(&conn).unwrap();
+        assert_eq!(active.phase(), SetupPhase::Activated);
+        assert!(active.missing_steps().is_empty());
+    }
+
+    #[test]
+    fn unreadable_progress_is_not_an_unstarted_record() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE setup_record (activated_at INTEGER);
+             INSERT INTO setup_record VALUES (NULL);",
+        )
+        .unwrap();
+        assert!(read_setup_progress(&conn).is_err());
     }
 }

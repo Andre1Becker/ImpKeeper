@@ -12,6 +12,10 @@
 
 The non-interactive first-run setup, its durable record, its read-only status and the activation enforcement below. [`doctor`](doctor-contracts.md) reports the record.
 
+## Shared read-only setup progress
+
+The storage helper `read_setup_progress` reads a single SQLite snapshot. A missing table or record is `NotStarted`, with all mandatory steps missing; an unactivated record is `Partial` while steps are missing and `AwaitingActivation` when all mandatory steps are recorded. An activated record is `Activated`, with no missing steps. Missing step names follow `SETUP_STEPS` order. The helper does not read step details, paths, or timestamps (it checks only whether activation is present), and propagates SQLite query failures rather than treating them as a missing record. `doctor.setup` uses this view and still reports `AwaitingActivation` as `partial` with an empty `missing_steps` list. No browser endpoint or setup write is provided by this helper.
+
 ## Activation enforcement
 
 While a setup record exists with no activation (Q300, Q303), the refusal label is `setup.incomplete`:

@@ -17,7 +17,7 @@ use impkeeper_core::live::LiveCallPolicy;
 use impkeeper_security::audit::{AuditError, GENESIS_HASH, verify_chain_read_only};
 use impkeeper_security::scanner::SecretScanner;
 use impkeeper_storage::migrations;
-use impkeeper_storage::setup::SETUP_STEPS;
+use impkeeper_storage::setup::{SetupPhase, read_setup_progress};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -814,63 +814,41 @@ fn check_canary_scan(data_dir: &Path, canaries: &[String]) -> DoctorCheck {
 }
 
 /// Recorded steps and activation; `None` while no step has been recorded.
-fn setup_progress(conn: &Connection) -> Result<Option<(Vec<String>, bool)>, rusqlite::Error> {
-    if !table_exists(conn, "setup_record")? {
-        return Ok(None);
-    }
-    let mut record = conn.prepare("SELECT activated_at IS NOT NULL FROM setup_record")?;
-    let Some(activated) = record
-        .query_map([], |row| row.get::<_, bool>(0))?
-        .next()
-        .transpose()?
-    else {
-        return Ok(None);
-    };
-    let steps = conn
-        .prepare("SELECT step FROM setup_steps")?
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok(Some((steps, activated)))
-}
-
 /// First-run setup state (Q300). The recorded files are not checked.
 fn check_setup(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
     let progress = match database.connection() {
-        Some(conn) => setup_progress(conn).map_err(|err| classify_sqlite_error(&err)),
+        Some(conn) => read_setup_progress(conn).map_err(|err| classify_sqlite_error(&err)),
         None => Err(database.reason().unwrap_or("unreadable")),
     };
     let resume = format!(
         "run `impkeeper setup --db {} --audit-db <audit>`",
         db.display()
     );
-    match progress {
-        Ok(None) => check(
+    match progress
+        .as_ref()
+        .map(|progress| (progress.phase(), progress.missing_steps()))
+    {
+        Ok((SetupPhase::NotStarted, missing)) => check(
             CHECK_SETUP,
             Severity::Info,
             "first-run setup has not been started",
-            json!({"state": "not_started", "missing_steps": SETUP_STEPS}),
+            json!({"state": "not_started", "missing_steps": missing}),
         ),
-        Ok(Some((_, true))) => check(
+        Ok((SetupPhase::Activated, missing)) => check(
             CHECK_SETUP,
             Severity::Ok,
             "first-run setup is activated",
-            json!({"state": "activated", "missing_steps": []}),
+            json!({"state": "activated", "missing_steps": missing}),
         ),
-        Ok(Some((done, false))) => {
-            let missing: Vec<&str> = SETUP_STEPS
-                .into_iter()
-                .filter(|step| !done.iter().any(|name| name == step))
-                .collect();
-            with_remediation(
-                check(
-                    CHECK_SETUP,
-                    Severity::Warn,
-                    "setup.incomplete: first-run setup is not activated",
-                    json!({"state": "partial", "missing_steps": missing}),
-                ),
-                resume,
-            )
-        }
+        Ok((SetupPhase::Partial | SetupPhase::AwaitingActivation, missing)) => with_remediation(
+            check(
+                CHECK_SETUP,
+                Severity::Warn,
+                "setup.incomplete: first-run setup is not activated",
+                json!({"state": "partial", "missing_steps": missing}),
+            ),
+            resume,
+        ),
         Err(reason) => with_remediation(
             check(
                 CHECK_SETUP,
