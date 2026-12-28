@@ -1,13 +1,15 @@
-//! `impkeeper setup` and `impkeeper setup status` (WP01, setup contracts).
-//! The whole manifest is validated before the first write. Each step then
-//! commits on its own through an existing audited path, so an interrupted run
-//! resumes; completed steps are checked again. Without a manifest the
-//! [`wizard`] asks for the same values on a terminal.
+//! `impkeeper setup`, `impkeeper setup status` and the bare interactive start
+//! (WP01, setup contracts). The whole manifest is validated before the first
+//! write. Each step then commits on its own through an existing audited path,
+//! so an interrupted run resumes; completed steps are checked again. Without a
+//! manifest the [`wizard`] asks for the same values on a terminal; `impkeeper`
+//! without a subcommand on a terminal is the interactive start (Q297).
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
@@ -118,6 +120,51 @@ pub fn run(args: SetupArgs) -> Result<Value, Failure> {
     // The plan that is applied is validated again while the lock is held.
     let _lock = lock(&db)?;
     Plan::from_file(&manifest, &db, &audit_db)?.apply()
+}
+
+/// The default data directory of a bare interactive start: `$XDG_DATA_HOME/impkeeper`
+/// when `XDG_DATA_HOME` is an absolute path, otherwise `$HOME/.local/share/impkeeper`.
+fn default_data_dir() -> Result<PathBuf, Failure> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        let path = PathBuf::from(xdg);
+        if path.is_absolute() {
+            return Ok(path.join("impkeeper"));
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or("data_dir_unavailable")?;
+    Ok(home.join(".local").join("share").join("impkeeper"))
+}
+
+/// Q297: an interactive start without a subcommand runs the first-run wizard on
+/// `service.sqlite` and `audit.db` in the default data directory when its setup
+/// record is missing or partial, and prints the setup state when it is activated.
+/// The caller has already checked that standard input and standard error are
+/// terminals.
+pub fn interactive_start() -> Result<ExitCode, Failure> {
+    let directory = default_data_dir()?;
+    let db = directory.join("service.sqlite");
+    let audit_db = directory.join("audit.db");
+    if stored_record(&db)?
+        .as_ref()
+        .is_some_and(|record| record.activated_at.is_some())
+    {
+        println!("{}", serde_json::to_string(&status(&db)?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    match std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+    {
+        Ok(()) => (),
+        Err(_) => return Err("data_dir_unavailable".into()),
+    }
+    let report = wizard::run(&db, &audit_db, false)?;
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn lock_path(db: &Path) -> PathBuf {

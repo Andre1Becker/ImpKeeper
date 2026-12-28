@@ -28,6 +28,10 @@ An installation with no setup record is not restricted. This deviates from Q297/
 
 `impkeeper setup --manifest <file.toml> --db <state> --audit-db <audit> [--dry-run]` and `impkeeper setup status --db <state>`. Both print JSON.
 
+## Interactive start
+
+`impkeeper` without a subcommand on a terminal (standard input and standard error are terminals) reads the setup record at the default data directory: `$XDG_DATA_HOME/impkeeper` when `XDG_DATA_HOME` is an absolute path, else `$HOME/.local/share/impkeeper`. The state database is `service.sqlite` and the audit database `audit.db` there. When the record is missing or partial the command runs the [terminal wizard](#terminal-wizard) on those files, starting at the first missing step; validation, steps and output are the same. When the record is activated it prints the `setup status` JSON and exits 0 without asking. A missing data directory is created (mode 0700, parents included, after the terminal check and before the first question); nothing else is written before the review is confirmed. Without a terminal the invocation stays an argument error (exit 2) and writes nothing. `data_dir_unavailable` when neither variable names an absolute directory or the directory cannot be created.
+
 ## Terminal wizard
 
 Without `--manifest` the same command asks on the terminal: deployment mode, enrollment token file, vault file, passphrase file, agent profile name, project name, root and policy preset. File defaults lie beside the state database; relative answers are relative to the working directory, and `~` is not expanded. Standard input and standard error must be terminals (`terminal_required`); standard output carries only the JSON result.
@@ -97,12 +101,12 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Errors
 
-`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, and the registry errors.
+`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `data_dir_unavailable` and the registry errors.
 
 ## Open
 
-Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` (pseudo-terminal) and `setup_activation.rs`; `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` and `setup_interactive.rs` (pseudo-terminal) and `setup_activation.rs`; `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.

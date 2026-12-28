@@ -1,7 +1,8 @@
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use impkeeper_core::clock::SystemClock;
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_core::live::LiveCallPolicy;
@@ -50,7 +51,7 @@ mod worker;
 #[command(name = "impkeeper", version, about = "ImpKeeper foundation CLI")]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -236,7 +237,21 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        // Q297: an interactive start without a subcommand runs the first-run
+        // setup wizard on a terminal. Without a terminal it stays an argument
+        // error and writes nothing.
+        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            let mut command = Cli::command();
+            eprint!(
+                "error: a subcommand is required without a terminal\n\n{}",
+                command.render_help()
+            );
+            return Ok(ExitCode::from(2));
+        }
+        return setup_command::interactive_start();
+    };
+    match command {
         Command::Migrate { db } => {
             let clock = SystemClock;
             let mut database = Database::open(&db)?;
