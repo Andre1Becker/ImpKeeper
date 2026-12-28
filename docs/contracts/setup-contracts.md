@@ -114,6 +114,8 @@ The whole manifest is validated before the first write. The steps then run in th
 | `agent_profiles` | creates the missing profiles | registry rules; a stored profile with the same slug must match |
 | `projects` | creates the missing projects | registry rules; a stored project with the same slug must match |
 
+The unlock mode has no step or command of its own: it is a value of the `vault` step. The passphrase file unlocks a vault only within one process; nothing stays unlocked after `setup`.
+
 Activation follows when all five steps are recorded and `activate = true`. State, audit, token, vault and passphrase files must be distinct files in directories that exist, belong to the user and are not group or world writable; no project root may reach them, the default session store (`<db>.sessions`) or the lock file (`<db>.setup-lock`). Links in these paths are resolved, and every stored project root is checked against them, whether the manifest lists it or not (`invalid_root`).
 
 A run that writes holds an exclusive lock on `<db>.setup-lock` (mode 0600, left in place); a second run is `setup_in_progress`. The manifest is validated once before the lock, so a refused manifest writes nothing, and again under it. Recorded steps are compared before the first side effect. The lock covers runs on one state database only, not `project new`, `profile new`, `vault` or the service.
