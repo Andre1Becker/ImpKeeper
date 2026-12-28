@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; the [`project new`/`profile new` wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) accepted likewise; the [closing `doctor` run](#slice-5--closing-doctor-run-of-impkeeper-setup) accepted likewise; UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; the [`project new`/`profile new` wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) accepted likewise; the [closing `doctor` run](#slice-5--closing-doctor-run-of-impkeeper-setup) accepted likewise; [activation enforcement](#slice-6--activation-enforcement) accepted likewise; the [interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) implemented, awaiting independent review; UI open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -151,8 +151,25 @@ Result (2026-12-28, fixture-backed): PR #14, commits `73802ba` and `3300a50`, CI
 
 Accepted under the standing owner approval. This closes neither the Round 25 remainder nor a gate.
 
+## Slice 7 — interactive start of the first-run wizard
+
+Recorded before implementation under the standing owner approval.
+
+**Objective ([Q297](../round-25-decisions.md)).** `impkeeper` without a subcommand on a terminal is an interactive start: it reads the setup record at the default data directory and, when the record is missing or partial, runs the same terminal wizard, resuming at the first missing step; when it is activated it prints the `setup status` JSON and exits 0. Without a terminal the invocation stays an argument error (exit 2) and writes nothing. [Contract](../contracts/setup-contracts.md#interactive-start).
+
+**Defaults (coordinator's choice, open).** Default data directory `$XDG_DATA_HOME/impkeeper` when `XDG_DATA_HOME` is an absolute path, else `$HOME/.local/share/impkeeper`; state database `service.sqlite`, audit database `audit.db`; a missing directory is created mode 0700, parents included, after the terminal check and before the first question. No CLI flag overrides it in this slice.
+
+**Non-goals.** Starting the wizard from `serve` or the first UI connect (Q297), UI and product API, skippable steps (Q299), `doctor` changes, schema, manifest, record or contract version changes, new CLI flags.
+
+**Allowed files.** `crates/impkeeper-cli/src/main.rs`, `crates/impkeeper-cli/src/setup_command.rs`, `crates/impkeeper-cli/tests/support/pty.rs`, `crates/impkeeper-cli/tests/setup_interactive.rs`, `docs/contracts/setup-contracts.md`, this brief and the status indexes.
+
+**Acceptance checks.** `crates/impkeeper-cli/tests/setup_interactive.rs` (pseudo-terminal): a bare start runs the wizard and activates; an activated installation prints the status and asks nothing; a partial record in the default data directory resumes at the first missing step; without a terminal the start is refused (exit 2) and writes nothing; a relative `XDG_DATA_HOME` falls back to `$HOME/.local/share`; without `HOME` or `XDG_DATA_HOME` it is `data_dir_unavailable` and writes nothing. Existing `setup_wizard`, `setup_cli` and `setup_activation` tests, fmt and CLI clippy `-D warnings`.
+
+**Budget.** One implementation session and one independent review; fixtures only, no live provider calls, no paid services.
+
 ## Slice history
 
+- [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — implemented, awaiting independent review
 - [Activation enforcement](#slice-6--activation-enforcement) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Closing `doctor` run of `setup`](#slice-5--closing-doctor-run-of-impkeeper-setup) — 2026-12-28, fixture evidence
 

@@ -20,6 +20,16 @@ pub struct Session {
 
 impl Session {
     pub fn start(dir: &Path, args: &[&str]) -> Self {
+        Self::start_with_env(dir, args, &[], &[])
+    }
+
+    /// Like [`start`], with extra environment variables set and others removed.
+    pub fn start_with_env(
+        dir: &Path,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        removed: &[&str],
+    ) -> Self {
         let (mut master, mut slave) = (-1, -1);
         // SAFETY: both descriptors are writable; the other arguments are optional.
         let opened = unsafe {
@@ -34,14 +44,20 @@ impl Session {
         assert_eq!(opened, 0, "openpty");
         // SAFETY: openpty returned two descriptors that nothing else owns.
         let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        let child = Command::new(BINARY)
+        let mut command = Command::new(BINARY);
+        command
             .current_dir(dir)
             .args(args)
             .stdin(slave.try_clone().expect("stdin"))
             .stderr(slave.try_clone().expect("stderr"))
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn");
+            .stdout(Stdio::piped());
+        for (name, value) in envs {
+            command.env(name, value);
+        }
+        for name in removed {
+            command.env_remove(name);
+        }
+        let child = command.spawn().expect("spawn");
         Self {
             child,
             master,
