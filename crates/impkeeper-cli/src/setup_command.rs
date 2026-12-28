@@ -4,6 +4,8 @@
 //! resumes; completed steps are checked again.
 
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ use impkeeper_security::secret_input::read_owner_only_passphrase_file;
 use impkeeper_security::vault::{UnlockMode, VaultPath};
 use impkeeper_storage::db::Database;
 use impkeeper_storage::registry::{
-    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, paths_overlap,
+    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, canonical_path, paths_overlap,
 };
 use impkeeper_storage::setup::SetupRecord;
 use serde::Deserialize;
@@ -103,7 +105,47 @@ pub fn run(args: SetupArgs) -> Result<Value, Failure> {
     if args.dry_run {
         return Ok(plan.preview());
     }
-    plan.apply()
+    // The first pass keeps a refused manifest from writing even the lock file.
+    // The plan that is applied is validated again while the lock is held.
+    let _lock = lock(&db)?;
+    Plan::validate(&manifest, &db, &audit_db)?.apply()
+}
+
+fn lock_path(db: &Path) -> PathBuf {
+    beside(db, ".setup-lock")
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_os_string();
+    path.push(suffix);
+    path.into()
+}
+
+/// One setup run per state database. The lock ends with the returned file.
+fn lock(db: &Path) -> Result<File, Failure> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(lock_path(db))
+        .map_err(|_| "setup lock unavailable")?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => "setup_in_progress",
+        TryLockError::Error(_) => "setup lock unavailable",
+    })?;
+    Ok(file)
+}
+
+/// The path with its links resolved, and its own name in the resolved parent,
+/// so that neither a link nor its target lies inside a project root.
+fn locations(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![canonical_path(path)];
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        found.push(canonical_path(parent).join(name));
+    }
+    found
 }
 
 fn status(db: &Path) -> Result<Value, Failure> {
@@ -207,8 +249,10 @@ impl Plan {
         let passphrase_file = file(&manifest.vault.passphrase_file, "passphrase_file")?;
         let db = std::path::absolute(db)?;
         let audit_db = std::path::absolute(audit_db)?;
+        let lock_file = lock_path(&db);
         separate_store_paths(
             &[
+                ("db", &lock_file),
                 ("enrollment_token_file", &token_file),
                 ("vault_file", &vault_file),
                 ("passphrase_file", &passphrase_file),
@@ -224,7 +268,13 @@ impl Plan {
             .then(|| read_enrollment_token_file(&token_file))
             .transpose()
             .map_err(|_| "invalid_path: enrollment_token_file")?;
-        if text.contains(passphrase.as_str()) || token.is_some_and(|t| text.contains(&t)) {
+        if token_exists && !owner_only(&token_file) {
+            return Err("invalid_path: enrollment_token_file".into());
+        }
+        // The text covers comments; the parsed values cover TOML escapes.
+        let parsed = toml::Value::Table(toml::from_str(&text).map_err(|_| "invalid_manifest")?);
+        let holds = |secret: &str| text.contains(secret) || any_string(&parsed, secret);
+        if holds(&passphrase) || token.is_some_and(|t| holds(&t)) {
             return Err("secret_in_manifest".into());
         }
         let vault_exists = std::fs::symlink_metadata(&vault_file).is_ok();
@@ -232,13 +282,19 @@ impl Plan {
             check_vault(&vault_file, &passphrase)?;
         }
 
-        let protected = vec![
-            db.clone(),
-            audit_db.clone(),
-            token_file.clone(),
-            vault_file.clone(),
-            passphrase_file.clone(),
-        ];
+        let sessions = beside(&db, ".sessions");
+        let protected: Vec<PathBuf> = [
+            &db,
+            &audit_db,
+            &sessions,
+            &lock_file,
+            &token_file,
+            &vault_file,
+            &passphrase_file,
+        ]
+        .into_iter()
+        .flat_map(|path| locations(path))
+        .collect();
         let stored = if db.exists() {
             Some(read_only(&db)?)
         } else {
@@ -256,6 +312,13 @@ impl Plan {
             ),
             None => Default::default(),
         };
+        // Also the projects this manifest does not list.
+        if stored_projects.iter().any(|project| {
+            let root = canonical_path(Path::new(&project.root));
+            protected.iter().any(|path| paths_overlap(path, &root))
+        }) {
+            return Err("invalid_root".into());
+        }
         let now = SystemClock.now_unix_seconds();
 
         let mut slugs = HashSet::new();
@@ -359,12 +422,15 @@ impl Plan {
 
     /// What each step records, in step order.
     fn details(&self) -> [(&'static str, Value); 5] {
-        let profiles: Vec<&str> = self.profiles.iter().map(|p| p.1.slug.as_str()).collect();
-        let projects: Vec<&str> = self
+        // Sorted: reordering the manifest entries is not another value.
+        let mut profiles: Vec<&str> = self.profiles.iter().map(|p| p.1.slug.as_str()).collect();
+        let mut projects: Vec<&str> = self
             .projects
             .iter()
             .map(|p| p.1.record.slug.as_str())
             .collect();
+        profiles.sort_unstable();
+        projects.sort_unstable();
         [
             ("deployment_mode", json!({"mode": self.deployment_mode})),
             (
@@ -416,6 +482,14 @@ impl Plan {
         let audit = AuditLog::open(&self.audit_db, Arc::new(SystemClock))
             .map_err(|_| "audit database unavailable; nothing changed")?;
         let mut db = Database::open_migrated(&self.db, &SystemClock, &mut SystemRandom)?;
+        // Every recorded step is compared before the first side effect.
+        if let Some(recorded) = db.setup_record()? {
+            for (step, detail) in self.details() {
+                if recorded.step(step).is_some_and(|d| d.detail != detail) {
+                    return Err(format!("setup_conflict: {step}").into());
+                }
+            }
+        }
         let mut incomplete = Vec::new();
         for (step, detail) in self.details() {
             let done = db.setup_record()?.is_some_and(|r| r.step(step).is_some());
@@ -487,6 +561,24 @@ impl Plan {
             }),
         })
         .map(|_| ())
+    }
+}
+
+/// No group or other bits, owned by this user and without a second name.
+fn owner_only(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let user = unsafe { libc::geteuid() };
+        meta.mode() & 0o077 == 0 && meta.uid() == user && meta.nlink() == 1
+    })
+}
+
+fn any_string(value: &toml::Value, needle: &str) -> bool {
+    match value {
+        toml::Value::String(text) => text.contains(needle),
+        toml::Value::Array(items) => items.iter().any(|item| any_string(item, needle)),
+        toml::Value::Table(table) => table.values().any(|item| any_string(item, needle)),
+        _ => false,
     }
 }
 

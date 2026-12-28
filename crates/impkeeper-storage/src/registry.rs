@@ -277,13 +277,13 @@ impl ProjectDraft {
 }
 
 /// Canonical form of a path that may not exist yet.
-fn canonical(path: &Path) -> PathBuf {
+pub fn canonical_path(path: &Path) -> PathBuf {
     if let Ok(found) = std::fs::canonicalize(path) {
         return found;
     }
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => canonical(parent).join(name),
+        (Some(parent), Some(name)) => canonical_path(parent).join(name),
         _ => path,
     }
 }
@@ -299,7 +299,9 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
     const REFUSED: RegistryError = RegistryError::Invalid("invalid_root");
     // Also refuses a root above the home directory; below it is fine.
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    if root.parent().is_none() || home.is_some_and(|h| canonical(Path::new(&h)).starts_with(root)) {
+    if root.parent().is_none()
+        || home.is_some_and(|h| canonical_path(Path::new(&h)).starts_with(root))
+    {
         return Err(REFUSED);
     }
     // The state database and the service's default session store beside it.
@@ -312,11 +314,13 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
         path.push(".sessions");
         PathBuf::from(path)
     });
+    let setup = setup_files(conn)?;
     if protected
         .iter()
         .chain(db.iter())
         .chain(sessions.iter())
-        .any(|path| paths_overlap(root, &canonical(path)))
+        .chain(setup.iter())
+        .any(|path| paths_overlap(root, &canonical_path(path)))
     {
         return Err(REFUSED);
     }
@@ -331,6 +335,36 @@ fn check_reach(conn: &Connection, root: &Path, protected: &[PathBuf]) -> Result<
         }
     }
     Ok(())
+}
+
+/// The token, vault and passphrase files of the setup record, each also under
+/// its own name in case it is a link. Empty before schema 46.
+fn setup_files(conn: &Connection) -> Result<Vec<PathBuf>, rusqlite::Error> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setup_steps')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let details: Vec<String> = conn
+        .prepare("SELECT detail FROM setup_steps WHERE step IN ('owner_authentication', 'vault')")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut files = Vec::new();
+    for detail in details {
+        let detail: serde_json::Value = serde_json::from_str(&detail).unwrap_or_default();
+        for key in ["file", "passphrase_file"] {
+            if let Some(path) = detail[key].as_str().map(Path::new) {
+                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                    files.push(canonical_path(parent).join(name));
+                }
+                files.push(path.to_path_buf());
+            }
+        }
+    }
+    Ok(files)
 }
 
 fn has_registry(conn: &Connection) -> Result<bool, rusqlite::Error> {
@@ -409,7 +443,7 @@ fn plan(
     {
         return Err(RegistryError::AlreadyExists);
     }
-    let root = canonical(&check_root(&record.root)?);
+    let root = canonical_path(&check_root(&record.root)?);
     check_reach(conn, &root, protected)?;
     record.root = root
         .to_str()

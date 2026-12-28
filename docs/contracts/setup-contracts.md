@@ -41,7 +41,7 @@ policy_preset = "standard"
 agent_profile = "helper"
 ```
 
-Unknown keys are refused at every level, and at least one agent profile and one project are required. The entries follow the [registry contracts](registry-contracts.md). Relative paths are relative to the manifest. The vault passphrase is given only as a file (mode 0600); a manifest whose text contains that passphrase, or the enrollment token of an existing file, is `secret_in_manifest`.
+Unknown keys are refused at every level, and at least one agent profile and one project are required. The entries follow the [registry contracts](registry-contracts.md). Relative paths are relative to the manifest. The vault passphrase is given only as a file (mode 0600); a manifest whose text or parsed string values (TOML escapes decoded) contain that passphrase, or the enrollment token of an existing file, is `secret_in_manifest`.
 
 ## Steps
 
@@ -50,20 +50,22 @@ The whole manifest is validated before the first write. The steps then run in th
 | Step | Action | Validated by |
 |---|---|---|
 | `deployment_mode` | records `local` or `headless`; changes no behaviour yet | the two values |
-| `owner_authentication` | issues the device enrollment token file, or takes over a valid one | the token file rules of `serve` |
+| `owner_authentication` | issues the device enrollment token file, or takes over a valid one | the token file rules of `serve`; an existing file also has no group or other permission bits, belongs to the user and has one hard link |
 | `vault` | runs `vault init`, or takes over an existing vault | the passphrase file unlocks it; unlock mode `manual` |
 | `agent_profiles` | creates the missing profiles | registry rules; a stored profile with the same slug must match |
 | `projects` | creates the missing projects | registry rules; a stored project with the same slug must match |
 
-Activation follows when all five steps are recorded and `activate = true`. State, audit, token, vault and passphrase files must be distinct files in directories that exist, belong to the user and are not group or world writable; no project root may reach them.
+Activation follows when all five steps are recorded and `activate = true`. State, audit, token, vault and passphrase files must be distinct files in directories that exist, belong to the user and are not group or world writable; no project root may reach them, the default session store (`<db>.sessions`) or the lock file (`<db>.setup-lock`). Links in these paths are resolved, and every stored project root is checked against them, whether the manifest lists it or not (`invalid_root`).
+
+A run that writes holds an exclusive lock on `<db>.setup-lock` (mode 0600, left in place); a second run is `setup_in_progress`. The manifest is validated once before the lock, so a refused manifest writes nothing, and again under it. Recorded steps are compared before the first side effect. The lock covers runs on one state database only, not `project new`, `profile new`, `vault` or the service.
 
 ## Record and resume
 
-The record holds its version, `created_at`, `activated_at` and per completed step its values (paths and slugs, never secrets) and `completed_at`. A repeated run validates everything again. A recorded step is fixed: other values are `setup_conflict`, and a recorded token or vault file that is missing or no longer valid is refused, not recreated. An interrupted step leaves whatever it already wrote, which the next run takes over after the same checks. There is no reset or edit command.
+The record holds its version, `created_at`, `activated_at` and per completed step its values (paths and slugs, slugs sorted so that manifest order does not matter; never secrets) and `completed_at`. A repeated run validates everything again. A recorded step is fixed: other values are `setup_conflict`, and a recorded token or vault file that is missing or no longer valid is refused, not recreated. An interrupted step leaves whatever it already wrote, which the next run takes over after the same checks. There is no reset or edit command.
 
 An activated installation refuses both the run and `--dry-run` with `already_activated`.
 
-`--dry-run` prints the planned steps, whether a token and a vault would be created and the records still to create, and writes nothing.
+`--dry-run` prints the planned steps, whether a token and a vault would be created and the records still to create, and writes nothing to any record or file content; opening an existing state database in WAL mode may create its `-wal` and `-shm` sidecar files.
 
 `status` returns `{state, missing_steps, record}` with `state` `not_started`, `partial` or `activated`. It reads the state database only and does not check files.
 
@@ -73,7 +75,7 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Errors
 
-`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, and the registry errors.
+`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, and the registry errors.
 
 ## Open
 
