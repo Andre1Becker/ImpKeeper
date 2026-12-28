@@ -22,7 +22,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP15 — Integration and release](WP15-integration-release.md) | In progress |
 | [WP16 — Mobile companion](WP16-mobile-companion.md) | Proposed — not implemented |
 | [WP17 — Activity office and achievements](WP17-activity-office-achievements.md) | In progress — four fixture slices accepted |
-| [WP18 — Conversations (chat)](WP18-conversations.md) | In progress — slice 1 implemented; slice 2 accepted with fixture evidence; slice 3 accepted with fixture evidence; slice 4a accepted with fixture evidence; slice 4b accepted with fixture evidence (tasks in chat done, model-initiated tools open; slice 5a task proposals accepted with fixture evidence, slice 5b (proposals in the chat window) accepted with fixture evidence, slice 5c (confirmed task results in chat) accepted with fixture evidence, H2 (one bound read requested by a reply) accepted with fixture evidence, H3 (approval, denial and result in the chat history) proposed) |
+| [WP18 — Conversations (chat)](WP18-conversations.md) | In progress — slice 1 implemented; slice 2 accepted with fixture evidence; slice 3 accepted with fixture evidence; slice 4a accepted with fixture evidence; slice 4b accepted with fixture evidence (tasks in chat done, model-initiated tools open; slice 5a task proposals accepted with fixture evidence, slice 5b (proposals in the chat window) accepted with fixture evidence, slice 5c (confirmed task results in chat) accepted with fixture evidence, H2 (one bound read requested by a reply) accepted with fixture evidence, H3 (approval, denial and confirmed result in the chat history) accepted with fixture evidence) |
 
 ## Template
 

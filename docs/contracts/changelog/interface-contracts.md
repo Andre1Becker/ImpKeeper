@@ -94,4 +94,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 52 | 2026-12-28 | [0190](../../adr/0190-wp18-task-proposals.md) | Task suggestions shown and started in the chat window; live product API mirror at version 22 | — |
 | 53 | 2026-12-28 | — | Confirmed result of a task started in chat shown in the chat window; live product API mirror at version 23 | `8474054` |
 | 54 | 2026-12-28 | — | Live view notice for unfinished first-run setup; live product API mirror at version 24 | — |
-| 55 | 2026-12-28 | — | Chat window keeps confirmed decisions at their task, shows a failed history read as unavailable and bounds task text; live product API mirror stays at version 24 | pending (filled by the acceptance commit) |
+| 55 | 2026-12-28 | — | Chat window keeps confirmed decisions at their task, shows a failed history read as unavailable and bounds task text; live product API mirror stays at version 24 | `a30a768eba3cebeda0d7d3ba3f36b64812e1608d` (CI 52360616517) |
