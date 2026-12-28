@@ -48,7 +48,12 @@ mod vault_command;
 mod worker;
 
 #[derive(Debug, Parser)]
-#[command(name = "impkeeper", version, about = "ImpKeeper foundation CLI")]
+#[command(
+    name = "impkeeper",
+    version,
+    about = "ImpKeeper foundation CLI",
+    after_help = "Without a subcommand on a terminal, the first-run setup wizard starts."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

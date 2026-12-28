@@ -145,6 +145,14 @@ fn default_data_dir() -> Result<PathBuf, Failure> {
 /// terminals.
 pub fn interactive_start() -> Result<ExitCode, Failure> {
     let directory = default_data_dir()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|_| "data_dir_unavailable")?;
+    // Links above the data directory are resolved first: the database opens
+    // refuse a symlinked path.
+    let directory = std::fs::canonicalize(&directory).map_err(|_| "data_dir_unavailable")?;
     let db = directory.join("service.sqlite");
     let audit_db = directory.join("audit.db");
     if stored_record(&db)?
@@ -154,14 +162,10 @@ pub fn interactive_start() -> Result<ExitCode, Failure> {
         println!("{}", serde_json::to_string(&status(&db)?)?);
         return Ok(ExitCode::SUCCESS);
     }
-    match std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)
-    {
-        Ok(()) => (),
-        Err(_) => return Err("data_dir_unavailable".into()),
-    }
+    // An unusable directory is refused before the first question, with the rule
+    // the wizard applies to the parents of the files it writes.
+    impkeeper_security::vault::open_trusted_parent(&db).map_err(|_| "invalid_path: db")?;
+    eprintln!("ImpKeeper data directory: {}", directory.display());
     let report = wizard::run(&db, &audit_db, false)?;
     println!("{}", serde_json::to_string(&report)?);
     Ok(ExitCode::SUCCESS)
