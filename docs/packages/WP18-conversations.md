@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461); slice 5c (confirmed task results in chat) accepted with fixture evidence (CI 52243571974); slice 5d (confirmed results in the chat history) accepted with fixture evidence (CI 52252601860); one owner-run live chat run passed (2026-12-28); H1a (chat tool request boundary) accepted with fixture evidence (CI 52339855428); H2 (bound read through the task dispatcher) accepted with fixture evidence (CI 52351934815)
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461); slice 5c (confirmed task results in chat) accepted with fixture evidence (CI 52243571974); slice 5d (confirmed results in the chat history) accepted with fixture evidence (CI 52252601860); one owner-run live chat run passed (2026-12-28); H1a (chat tool request boundary) accepted with fixture evidence (CI 52339855428); H2 (bound read through the task dispatcher) accepted with fixture evidence (CI 52351934815); H3 (approval, denial and result in the chat history) proposed
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -196,6 +196,26 @@ Recorded under the standing owner approval for [beta H2](../work-plan/beta-relea
 **Acceptance checks.** A real `serve` with a loopback provider: one call creates one linked task whose read is confirmed once without `--ask-read`; with `--ask-read` nothing happens before the owner approves. Denial, emergency stop or cancel during the reply, emergency stop before dispatch, an exhausted route quota, a task-scope policy refusal and a stale approval leave no confirmed effect and no journal row; denial, the stop before dispatch and the stale approval also after a restart. Bad, nonempty or extra arguments, other tool names, a second call and an unavailable or mismatched report binding create no task, no proposal and no effect. Existing tests stay green. `cargo fmt --all --check`, the conversations target and clippy with `-D warnings` pass.
 
 **Limits.** `serve` configures no impact budget and nothing re-checks the quota between task creation and the run, so "exhausted budget yields zero effects" holds for the quota stage at task creation only. The 32-task limit is not exercised by a test for this path (neither the withheld offer nor the refusal at turn end). A store failure is exercised at the task link only, not in the route check.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+## H3 proposal — approval, denial and result in the chat history
+
+Recorded under the standing owner approval for [beta H3](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisites: accepted slices 4b, 5b, 5c and H2.
+
+**Already in place.** Pending approvals with decide controls in the task card, the confirmed result from the stream and the detail response, stream reconnect, one request per write with read-back instead of resend, and a bounded, redacted, plain-text result (slices 3, 4b, 5b, 5c).
+
+**Objective.** Close the UI gaps only: a decision the owner takes in the chat stays visible at its task until the conversation is left or the page reloads; a task that waits for an approval while none is pending says so; a failed history read is shown as unavailable, and marks already shown history as possibly out of date, with a read-only retry; task goal, progress and next step are length-bounded.
+
+**Non-goals.** Any Rust, schema or product API change, a new decision or task route, task controls in chat, model answers, Markdown or HTML rendering, closing WP18, live provider calls.
+
+**Not covered: denial after a reload.** The task entry carries only pending approvals, and a denied read leaves the task waiting with wait reason `approval`, which an expired, withdrawn or just granted approval also shows. Naming the denial after a reload needs a product API change (the entry would carry the decision). That change is not part of this slice, so this part of beta H3 stays open.
+
+**Contracts.** [Tasks and approvals in chat](../contracts/interface-live-contracts.md#tasks-and-approvals-in-chat) and [live chat](../contracts/interface-live-contracts.md#live-chat); UI contract 54 to 55. SQLite schema 46 and product API contract 24 unchanged. No ADR: no architectural trade-off.
+
+**Allowed files.** `ui/packages/design-system/src/components/LiveChat.tsx`, `ui/apps/web/tests/live-chat.test.tsx`, `ui/apps/web/e2e/chat.spec.ts`, the UI contract version literals (`src/events.ts`, `tests/events.test.ts`, `tests/model-quota.test.tsx`), the interface contracts and their changelog, this brief, the package index and the roadmap.
+
+**Acceptance checks.** Unit and end-to-end tests with fixtures: a pending approval and a denial are visible at the task; a waiting task without a pending approval does not claim a denial; the confirmed result shows live and after a reload; reload, a closed confirmation and a cancel with an unknown outcome send no further write; a failed history read shows the unavailable state and its retry only reads; long or markup-like values are bounded or refused and never rendered as markup. Keyboard and phone width for the retry. Prettier, lint, typecheck, unit and end-to-end tests pass.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
