@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); interactive wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; `project new`/`profile new` wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -91,10 +91,13 @@ Status: proposal; implementation starts under the standing owner approval. Revie
 
 Result (2026-12-28, fixture-backed): commits `01ad562`, `23c5d9e` and the review fix. Independent review: changes required. Fixed: an invalid new passphrase path passed the review and left the passphrase in a file (Medium, regression test added); the file is now written only after revalidation under the lock and removed after a failed write; pending input is discarded before the confirmation; the review names a new passphrase file. Recorded as open: SIGTERM, SIGHUP or SIGQUIT can leave echo off; a refused answer is reported only after all questions. The fixes have not been re-reviewed. Local: `setup_cli` 10/10, `setup_wizard` 4/4, fmt and clippy for both crates clean; no local full workspace run.
 
+Accepted 2026-12-28 under the standing owner approval: PR #10, CI run `52272074347`, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed, and the wizard was not tried by hand on a real terminal. This closes neither the Round 25 remainder nor a gate.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
+- [Interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Setup record and non-interactive `impkeeper setup`](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Accepted slice — Round 23 installation doctor core checks (`impkeeper doctor`)](evidence/WP01-foundation-slices.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor)
 
