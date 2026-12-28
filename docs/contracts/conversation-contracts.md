@@ -1,6 +1,6 @@
-# Conversation contracts (WP18 slices 2 and 4a)
+# Conversation contracts (WP18 slices 2, 4a and 5a)
 
-Product API contract 21, SQLite schema 44. Replies are text only: no tool runs inside a reply; no attachments or branching. The owner can [start a task](#tasks) from a conversation.
+Product API contract 22, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
 
 ## Scope
 
@@ -10,7 +10,7 @@ A conversation belongs to exactly one project (Q352). `impkeeper serve --api-wri
 
 Conversation: `conversation_id` (`c-` and 32 hex characters), `project_id`, `title` (1–120 characters, default `New conversation`), `model` (chosen model or `null`), `created_at`.
 
-Turn: `turn_no` (from 1, contiguous), `role` (`user`, `assistant`), `content`, `status` (`streaming`, `complete`, `cancelled`, `failed`), `reason`, `model`, `model_version`, `input_tokens`, `output_tokens` (provider reported, else `null`), `created_at`, `updated_at`.
+Turn: `turn_no` (from 1, contiguous), `role` (`user`, `assistant`), `content`, `status` (`streaming`, `complete`, `cancelled`, `failed`), `reason`, `model`, `model_version`, `input_tokens`, `output_tokens` (provider reported, else `null`), `created_at`, `updated_at`, `proposal` (`null` or `{"goal", "task_id"}`, see [Proposals](#proposals)).
 
 A message creates a `complete` user turn and a `streaming` assistant turn in one transaction. An assistant turn leaves `streaming` once and never changes again. Partial text of a cancelled or failed reply is kept. Replies still `streaming` when the service starts become `failed` with `interrupted`.
 
@@ -25,7 +25,7 @@ All below `/api/v1/projects/{project}/conversations`, owner session only, no que
 | `GET /{id}` | — | 200 `conversation`, `turns`, `tasks`, `cursor` |
 | `POST /{id}/messages` | `{"text", "model"?}` | 202 `user_turn`, `turn` |
 | `POST /{id}/cancel` | `{}` | 200 `turn` |
-| `POST /{id}/tasks` | `{"task_id", "goal"}` | 201 `task` (one [task entry](#tasks)) |
+| `POST /{id}/tasks` | `{"task_id", "goal", "proposal_turn_no"?}` | 201 `task` (one [task entry](#tasks)) |
 | `GET /{id}/events?cursor=` | — | event stream |
 
 Unknown body fields are refused.
@@ -45,7 +45,7 @@ Sequences ascend and may skip numbers. The cursor is signed with the database's 
 
 ## Tasks
 
-The owner starts a task with `POST /{id}/tasks`; a model reply never starts one. `task_id` and `goal` follow the rules of the [task submit route](product-api-contracts.md), and the task is created by the same storage submission (`queued`, with the goal in its step-0 checkpoint). The task, its link to the conversation and the emergency-stop check are one transaction. From then on it is an ordinary task: the service loop, runner, policy, approvals, budgets, emergency stop and task controls treat it like any other. The conversation adds no permission.
+The owner starts a task with `POST /{id}/tasks`; a model reply never starts one, it can only [propose](#proposals) one. `task_id` and `goal` follow the rules of the [task submit route](product-api-contracts.md), and the task is created by the same storage submission (`queued`, with the goal in its step-0 checkpoint). The task, its link to the conversation and the emergency-stop check are one transaction. From then on it is an ordinary task: the service loop, runner, policy, approvals, budgets, emergency stop and task controls treat it like any other. The conversation adds no permission.
 
 Unlike the task submit route, this route needs the conversation's registry project, refuses while the emergency stop is active, and applies the reply [gates](#gates) to the project before writing: preset and stored route policy, breaker, persistent fault and quota stage for the service's default chat model, with `task_id` as the task scope. A refusal (`provider_policy_denied`, `no_eligible_route`, `new_work_moved`) writes nothing. If the task is committed but reading it back fails, the answer is `source_unavailable` and the write is audited as allowed; read the conversation before retrying. A task id that exists answers `task_already_exists` and nothing is linked, so a client with an unknown outcome reads the conversation instead of choosing a new id. A conversation holds at most 32 tasks.
 
@@ -68,11 +68,21 @@ The stream sends `conversation_task` events, `data` being `{"contract_version", 
 
 The service loop runs one task at a time through the report runner. Its only tool is `read_test_report` on the file bound by `serve --report`; the goal does not select another tool or file, and a task whose model answers without a verified report citation fails. The read is approved automatically unless the service runs with `--ask-read`, so only then does an approval appear. Delegation, shell, browser, file-change and MCP tools are not reachable from such a task.
 
+## Proposals
+
+A reply request offers exactly one tool, `propose_task` with the single string argument `goal`. A call is not an action: it creates and starts no task, grants nothing, and no result goes back to the model. The tool description states the limits of [what a task can do](#what-a-task-can-do-under-serve).
+
+The tool is offered only where the start could be accepted at send time: write-capable service, emergency stop off, project route [gates](#gates) passed for the default chat model, fewer than 32 tasks in the conversation. The gates are checked again at start. Only wire formats that stream can reply at all (today OpenAI chat), and that one carries tools.
+
+A call is stored as the `proposal` of its assistant turn when the reply ends `complete`: `goal` under the rules of the task submit route (1–512 characters, one line, not blank) and `task_id` `null`. Project and conversation scoped, at most one per turn (the first valid call), so at most 250 per conversation. Ignored without any text of the call: another tool name, extra or missing arguments, an invalid or oversized goal, and a goal or call holding a configured secret or the call's credential. Arguments that are not JSON fail the turn with `malformed`, keeping the text. A reply with a proposal and no text is `complete`; a reply with neither is `failed` with `empty_reply`. A cancelled or failed reply stores no proposal. Turns without text are not sent as history, so the model is not told about earlier proposals.
+
+The proposal is part of the turn in the detail response and in the `turn` stream event. To start it, the owner sends `POST /{id}/tasks` with `proposal_turn_no`. The task, the link, the emergency-stop check and setting `proposal.task_id` are one transaction, and a new `turn` event follows. A turn without a proposal is `not_found`, a started one `proposal_started`; a repeated `task_id` stays `task_already_exists`; each writes nothing. `goal` is the request's, so the owner may change it. Without `proposal_turn_no` the proposal is not marked.
+
 ## Gates
 
 Gates for replies and task starts (task specifics: see [Tasks](#tasks)). A reply is checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route (`provider_policy_denied`); `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.
 
-At call time the reply uses the service's credential source, broker grant and consent gate with agent `synapbench-runner`, tool `provider`, operation `generate` and the conversation id as `task_id`. A grant bound to one task id does not cover a conversation. No tools are sent. An emergency stop during a reply ends it as `cancelled` with `emergency_stop_active`.
+At call time the reply uses the service's credential source, broker grant and consent gate with agent `synapbench-runner`, tool `provider`, operation `generate` and the conversation id as `task_id`. A grant bound to one task id does not cover a conversation. The only tool sent is [`propose_task`](#proposals). An emergency stop during a reply ends it as `cancelled` with `emergency_stop_active`.
 
 Request messages, reply text and responses pass the service redactor; reply text also passes the call credential's redaction, across chunk borders. A message or title containing a configured secret is refused (`secret_in_message`). Audit rows hold the route and action, never text.
 
@@ -83,7 +93,7 @@ Request messages, reply text and responses pass the service redactor; reply text
 | 400 | `invalid_body`, `invalid_query`, `invalid_cursor`, `model_not_available`, `secret_in_message` (message or title; a goal with a secret is `invalid_body`) |
 | 403 | `owner_required`, `provider_policy_denied` |
 | 404 | `unknown_project`, `not_found` |
-| 409 | `reply_in_progress`, `no_reply_running`, `reply_limit`, `conversation_limit`, `conversation_full`, `no_eligible_route`, `new_work_moved`, `emergency_stop_active`, `task_already_exists`, `task_limit` |
+| 409 | `reply_in_progress`, `no_reply_running`, `reply_limit`, `conversation_limit`, `conversation_full`, `no_eligible_route`, `new_work_moved`, `emergency_stop_active`, `task_already_exists`, `task_limit`, `proposal_started` |
 | 503 | `source_unavailable` |
 
 ## Limits

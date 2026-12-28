@@ -42,6 +42,16 @@ pub struct Turn {
     pub output_tokens: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The task this reply proposed, if any.
+    pub proposal: Option<TurnProposal>,
+}
+
+/// A task a model reply proposed. It grants nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnProposal {
+    pub goal: String,
+    /// The task the owner started from it.
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,11 +78,16 @@ pub struct TurnEnd<'a> {
     pub reason: Option<&'a str>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    /// Goal of a proposed task; stored only with a `complete` turn. The
+    /// caller has validated and screened it.
+    pub proposal: Option<&'a str>,
 }
 
 const TURN_SELECT: &str = "SELECT turn_no, role, content, status, reason, model_id,
-    model_version, input_tokens, output_tokens, created_at, updated_at
-    FROM conversation_turns WHERE project_id = ?1 AND conversation_id = ?2";
+    model_version, input_tokens, output_tokens, t.created_at, updated_at, p.goal, p.task_id
+    FROM conversation_turns t
+    LEFT JOIN conversation_proposals p USING (project_id, conversation_id, turn_no)
+    WHERE project_id = ?1 AND conversation_id = ?2";
 
 fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<Turn> {
     Ok(Turn {
@@ -87,6 +102,13 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<Turn> {
         output_tokens: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        proposal: match row.get::<_, Option<String>>(11)? {
+            Some(goal) => Some(TurnProposal {
+                goal,
+                task_id: row.get(12)?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -209,12 +231,16 @@ impl Database {
     /// Submits a goal task and links it to the conversation in one
     /// transaction. Refused while the emergency stop is active, and, like
     /// [`Database::create_task_with_goal`], for a task id that exists.
+    /// `proposal_turn_no` marks that turn's proposal as started by this task;
+    /// a proposal that is absent or already started refuses everything.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_conversation_task(
         &mut self,
         project_id: &str,
         conversation_id: &str,
         task_id: &str,
         goal: &str,
+        proposal_turn_no: Option<i64>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<(), StorageError> {
@@ -239,6 +265,31 @@ impl Database {
             if inserted == 0 {
                 return Err(StorageError::Conversation("task_limit"));
             }
+            let Some(turn_no) = proposal_turn_no else {
+                return Ok(());
+            };
+            let marked = tx.execute(
+                "UPDATE conversation_proposals SET task_id = ?4
+                 WHERE project_id = ?1 AND conversation_id = ?2 AND turn_no = ?3
+                     AND task_id IS NULL",
+                params![project_id, conversation_id, turn_no, task_id],
+            )?;
+            let turn = load_turn(tx, project_id, conversation_id, turn_no).optional()?;
+            let turn = turn
+                .filter(|turn| turn.proposal.is_some())
+                .ok_or(StorageError::Conversation("unknown_proposal"))?;
+            if marked == 0 {
+                return Err(StorageError::Conversation("proposal_started"));
+            }
+            append_event(
+                tx,
+                project_id,
+                conversation_id,
+                turn_no,
+                "turn",
+                &json!(turn),
+                now,
+            )?;
             Ok(())
         })?;
         Ok(())
@@ -407,6 +458,14 @@ impl Database {
         if updated == 0 {
             return Ok(None);
         }
+        if let (Some(goal), "complete") = (end.proposal, end.status) {
+            tx.execute(
+                "INSERT INTO conversation_proposals
+                     (project_id, conversation_id, turn_no, goal, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project_id, conversation_id, turn_no, goal, now],
+            )?;
+        }
         let turn = load_turn(&tx, project_id, conversation_id, turn_no)?;
         append_event(
             &tx,
@@ -496,7 +555,7 @@ impl Database {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
-                    row.get(2)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                 ))
             },
@@ -504,8 +563,14 @@ impl Database {
         let mut events = Vec::new();
         for row in rows {
             let (seq, turn_no, kind, payload) = row?;
-            let data = serde_json::from_str(&payload)
+            let mut data: Value = serde_json::from_str(&payload)
                 .map_err(|_| StorageError::Conversation("conversation_record"))?;
+            // Turn events stored before schema 45 have no `proposal` key.
+            if kind == "turn"
+                && let Some(turn) = data.as_object_mut()
+            {
+                turn.entry("proposal").or_insert(Value::Null);
+            }
             events.push(ConversationEvent {
                 seq,
                 turn_no,

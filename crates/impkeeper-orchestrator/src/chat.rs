@@ -1,9 +1,10 @@
 //! Conversation replies (WP18 slice 2, conversation contracts).
 //!
 //! A reply uses the service's provider route, credential source, consent gate
-//! and stored route policy, exactly as the runner does. It offers no tools,
-//! creates no task and grants nothing. The owner may start a task from a
-//! conversation (slice 4a); that is the ordinary goal submission plus a link.
+//! and stored route policy, exactly as the runner does. It creates no task and
+//! grants nothing. The one offered tool, `propose_task`, only stores a proposal
+//! (slice 5a). The owner may start a task from a conversation (slice 4a); that
+//! is the ordinary goal submission plus a link.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,15 +19,17 @@ use impkeeper_core::quota::{ProjectPolicy, ThresholdStage};
 use impkeeper_core::redaction::{Redactor, StreamRedactor};
 use impkeeper_providers::contract::{
     ErrorKind, Message, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role,
-    RouteClass,
+    RouteClass, ToolSpec,
 };
 use impkeeper_providers::quota_failover::{
     ExclusionReason, QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
 };
 use impkeeper_security::product_api::{
-    ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask,
+    ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask, valid_product_goal,
 };
-use impkeeper_storage::conversations::{Conversation, ConversationTask, Turn, TurnEnd};
+use impkeeper_storage::conversations::{
+    Conversation, ConversationTask, MAX_TASKS_PER_CONVERSATION, Turn, TurnEnd,
+};
 use impkeeper_storage::registry::{AgentProfile, Project};
 use impkeeper_storage::{Database, StorageError};
 use serde_json::{Value, json};
@@ -44,6 +47,44 @@ const DEFAULT_TITLE: &str = "New conversation";
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// Cursor scope prefix; a task id cannot hold a colon.
 const CURSOR_SCOPE: &str = "conversation:";
+
+const PROPOSE_TASK: &str = "propose_task";
+/// What the model is told. It states what a task under `serve` can do today
+/// (conversation contracts) and no more.
+const PROPOSE_TASK_DESCRIPTION: &str = "Propose a task for the project owner. This does not start \
+    anything: the owner decides whether to start it, and you get no result back. Today such a task \
+    can only read the one test report the service is bound to and answer about it with a verified \
+    citation. It cannot change files, run commands or a shell, browse, delegate or choose another \
+    file. Propose only when the owner asks for work within these limits, and also answer in text.";
+
+fn propose_task_tool() -> ToolSpec {
+    ToolSpec {
+        name: PROPOSE_TASK.to_string(),
+        description: PROPOSE_TASK_DESCRIPTION.to_string(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "goal": {
+                    "type": "string",
+                    "description": "What the task should do: one line of at most 512 characters."
+                }
+            },
+            "required": ["goal"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// The goal of a `propose_task` call, under the rules of the task submit route.
+/// Anything else is ignored.
+fn proposed_goal<'a>(name: &str, arguments: &'a Value, redactor: &Redactor) -> Option<&'a str> {
+    if name != PROPOSE_TASK {
+        return None;
+    }
+    let arguments = arguments.as_object().filter(|object| object.len() == 1)?;
+    let goal = arguments.get("goal")?.as_str()?;
+    (valid_product_goal(goal) && !redactor.contains_secret(goal)).then_some(goal)
+}
 
 /// A model the configured route may be asked for. The consent gate still
 /// decides whether it runs.
@@ -106,6 +147,7 @@ const UNAVAILABLE: ProductChatError = ProductChatError {
 
 fn storage(error: StorageError) -> ProductChatError {
     match error {
+        StorageError::Conversation("unknown_proposal") => fail(404, "not_found"),
         StorageError::Conversation(label) => fail(409, label),
         StorageError::Emergency(label) => fail(409, label),
         StorageError::TaskAlreadyExists { .. } => fail(409, "task_already_exists"),
@@ -346,6 +388,37 @@ impl ChatService {
         }
     }
 
+    /// Whether the owner could start a task from this conversation now; only
+    /// then is the model offered to propose one.
+    fn may_start_task(
+        &self,
+        project: &Project,
+        conversation_id: &str,
+    ) -> Result<bool, ProductChatError> {
+        let config = &self.shared.config;
+        let Some(model) = config.models.first() else {
+            return Ok(false);
+        };
+        let linked = self
+            .shared
+            .db()
+            .conversation_tasks(&project.slug, conversation_id)
+            .map_err(storage)?
+            .len();
+        let active = active_route(
+            &config.provider_auth,
+            &config.base_url,
+            &model.id,
+            &model.version,
+        );
+        Ok(
+            usize::try_from(MAX_TASKS_PER_CONVERSATION).is_ok_and(|max| linked < max)
+                && self
+                    .admit_route(project, conversation_id, &active.account_id, model, false)
+                    .is_ok(),
+        )
+    }
+
     fn history(&self, profile: &AgentProfile, turns: &[Turn], text: &str) -> Vec<Message> {
         let redactor = &self.shared.redactor;
         let persona = if profile.instructions.trim().is_empty() {
@@ -497,6 +570,7 @@ impl ProductChatSource for ChatService {
             &selected,
             chosen.is_some(),
         )?;
+        let offer_proposal = self.may_start_task(&project, conversation_id)?;
 
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if running.closed {
@@ -534,6 +608,7 @@ impl ProductChatSource for ChatService {
             turn_no: assistant.turn_no,
             active,
             messages,
+            offer_proposal,
             stop: Arc::clone(&stop),
         };
         running.replies.push((
@@ -578,6 +653,7 @@ impl ProductChatSource for ChatService {
         conversation_id: &str,
         task_id: &str,
         goal: &str,
+        proposal_turn_no: Option<i64>,
     ) -> Result<(), ProductChatError> {
         let (project, _) = self.project(project_id)?;
         self.conversation(project_id, conversation_id)?;
@@ -601,6 +677,7 @@ impl ProductChatSource for ChatService {
                 conversation_id,
                 task_id,
                 goal,
+                proposal_turn_no,
                 self.shared.clock.as_ref(),
                 &self.shared.redactor,
             )
@@ -688,6 +765,7 @@ struct Reply {
     turn_no: i64,
     active: ActiveRoute,
     messages: Vec<Message>,
+    offer_proposal: bool,
     stop: Arc<AtomicBool>,
 }
 
@@ -723,7 +801,11 @@ impl Reply {
             model_id: self.active.model_id.clone(),
             model_version: self.active.model_version.clone(),
             messages: std::mem::take(&mut self.messages),
-            tools: Vec::new(),
+            tools: if self.offer_proposal {
+                vec![propose_task_tool()]
+            } else {
+                Vec::new()
+            },
             response_format: ResponseFormat::Text,
             modalities: Vec::new(),
             max_output_tokens: Some(self.shared.config.max_output_tokens),
@@ -762,10 +844,20 @@ impl Reply {
         let mut replied = false;
         let (mut input_tokens, mut output_tokens) = (None, None);
         let mut error = None;
+        // The first valid proposal of the reply; any other tool call is ignored.
+        let mut proposal = None;
         if let Ok(events) = &result {
             for event in events {
                 match event {
                     NormalizedEvent::TextDelta { .. } => replied = true,
+                    NormalizedEvent::ToolCall {
+                        name,
+                        arguments_json,
+                        ..
+                    } if !request.tools.is_empty() => {
+                        proposal = proposal
+                            .or_else(|| proposed_goal(name, arguments_json, &shared.redactor));
+                    }
                     NormalizedEvent::Usage {
                         input_tokens: input,
                         output_tokens: output,
@@ -785,7 +877,7 @@ impl Reply {
             (Err(err), _) => ("failed", Some(crate::runner::provider_failure(err).1)),
             (Ok(_), Some(ErrorKind::Cancelled)) => ("failed", Some("interrupted")),
             (Ok(_), Some(kind)) => ("failed", Some(kind.as_str())),
-            (Ok(_), None) if !replied => ("failed", Some("empty_reply")),
+            (Ok(_), None) if !replied && proposal.is_none() => ("failed", Some("empty_reply")),
             (Ok(_), None) => ("complete", None),
         };
         // The stored text is what was streamed: only that passed the
@@ -800,6 +892,7 @@ impl Reply {
                 reason,
                 input_tokens,
                 output_tokens,
+                proposal,
             },
             shared.now(),
         );

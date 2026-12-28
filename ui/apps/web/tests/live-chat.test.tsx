@@ -32,16 +32,17 @@ const turn = (turn_no: number, over: Partial<LiveChatTurn> = {}): LiveChatTurn =
   output_tokens: null,
   created_at: 1_767_225_600,
   updated_at: 1_767_225_600,
+  proposal: null,
   ...over,
 });
 const list = {
-  contract_version: 21,
+  contract_version: 22,
   conversations: [conversation],
   models: ['model-a', 'model-b'],
   profile_model: null,
 };
 const detail = {
-  contract_version: 21,
+  contract_version: 22,
   conversation,
   tasks: [],
   turns: [turn(1, { content: 'hello' })],
@@ -89,14 +90,14 @@ const entry = (taskId: string, status: string, approvals: unknown[] = []) => ({
 });
 const taskFrame = (task: unknown) =>
   `event: conversation_task\ndata: ${JSON.stringify({
-    contract_version: 21,
+    contract_version: 22,
     conversation_id: ID,
     task,
   })}\n\n`;
 
 const frame = (seq: number, turn_no: number, kind: 'turn' | 'delta', data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 21,
+    contract_version: 22,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -260,13 +261,13 @@ describe('live chat client', () => {
     const api = await open(({ url, init }) => {
       if (url.endsWith('/messages')) {
         return reply(202, {
-          contract_version: 21,
+          contract_version: 22,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: { ...running, role: 'assistant' },
         });
       }
       return init.method === 'POST'
-        ? reply(200, { contract_version: 21, turn: turn(3, { status: 'cancelled' }) })
+        ? reply(200, { contract_version: 22, turn: turn(3, { status: 'cancelled' }) })
         : undefined;
     });
     fireEvent.change(screen.getByTestId('chat-model'), { target: { value: 'model-b' } });
@@ -288,7 +289,7 @@ describe('live chat client', () => {
       if (url.endsWith('/messages')) {
         down = false;
         return reply(202, {
-          contract_version: 21,
+          contract_version: 22,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: turn(3, { role: 'assistant', status: 'streaming' }),
         });
@@ -339,7 +340,7 @@ describe('live chat client', () => {
       }
       if (url.endsWith('/tasks')) {
         return reply(200, {
-          contract_version: 21,
+          contract_version: 22,
           project_id: 'alpha',
           tasks: [],
           truncated: false,
@@ -428,7 +429,7 @@ describe('tasks in chat', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         return reply(200, {
-          contract_version: 21,
+          contract_version: 22,
           approval: { ...approval, status: 'approved', decided_at: 1, decided_by: 'owner' },
         });
       }

@@ -308,7 +308,8 @@ impl ProviderClient {
     /// credential of this call, also across pieces; the returned events are
     /// not, so persist the handed-over text. Lines are parsed batch by batch,
     /// which fits wire formats whose text lines stand alone, so only OpenAI
-    /// chat is accepted. A non-2xx response hands over no text.
+    /// chat is accepted. A non-2xx response hands over no text. A returned
+    /// tool call that holds the credential of this call is dropped.
     pub fn call_streaming(
         &self,
         context: &CallContext,
@@ -409,11 +410,17 @@ impl ProviderClient {
         // aborted read stops reading without draining the connection.
         let aborted = std::cell::Cell::new(false);
         let transport = Arc::clone(&self.transport);
+        let screen_tools = on_text.is_some();
+        // This call's credential, to screen the tool calls of a streamed reply.
+        let used_secret = std::cell::RefCell::new(None);
         let on_text = std::cell::RefCell::new(on_text);
         let send_request = |http_request: &HttpRequest,
                             secret: Option<&str>|
          -> Result<HttpResponse, TransportError> {
             let mut first_chunk = true;
+            if screen_tools {
+                *used_secret.borrow_mut() = secret.map(|secret| Redactor::new([secret]).ok());
+            }
             let scoped = match secret {
                 Some(secret) => Redactor::new([secret]).ok(),
                 None => Some(Redactor::empty()),
@@ -545,12 +552,26 @@ impl ProviderClient {
         };
 
         *http_status = Some(response.status);
-        Ok(self.adapter.parse_response_for_request_streamed(
+        let mut events = self.adapter.parse_response_for_request_streamed(
             request,
             &response,
             cancel,
             aborted.get(),
-        ))
+        );
+        if let Some(screen) = used_secret.into_inner() {
+            events.retain(|event| match event {
+                NormalizedEvent::ToolCall {
+                    id,
+                    name,
+                    arguments_json,
+                } => screen.as_ref().is_some_and(|screen| {
+                    let call = serde_json::json!([id, name, arguments_json]);
+                    matches!(screen.redact_json(&call), Ok(clean) if clean == call)
+                }),
+                _ => true,
+            });
+        }
+        Ok(events)
     }
 }
 

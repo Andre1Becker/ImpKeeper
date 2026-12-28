@@ -62,7 +62,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 21;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 22;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -850,6 +850,23 @@ fn registry_draft<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Prod
     })
 }
 
+/// Contract-version-11 required submission goal rule: 1..=`PRODUCT_MAX_GOAL_CHARS`
+/// characters whose Unicode-trimmed text is non-empty, with no Unicode Cc
+/// control character and no U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR,
+/// mirroring the runner goal validation and the storage goal-binding bound.
+/// Unicode Cf format characters (for example bidi controls) are not rejected
+/// and the stored text is never trimmed; U+FEFF is treated as a trim-only
+/// whitespace character to mirror the JavaScript `String.prototype.trim` check.
+pub fn valid_product_goal(value: &str) -> bool {
+    !value
+        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .is_empty()
+        && value.chars().count() <= PRODUCT_MAX_GOAL_CHARS
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 /// A refused conversation request: HTTP status and fixed label.
 pub type ProductChatError = ProductRegistryError;
 
@@ -876,6 +893,7 @@ pub trait ProductChatSource: Send + Sync {
         conversation_id: &str,
         task_id: &str,
         goal: &str,
+        proposal_turn_no: Option<i64>,
     ) -> Result<(), ProductChatError>;
     /// The entry of one linked task.
     fn task_entry(

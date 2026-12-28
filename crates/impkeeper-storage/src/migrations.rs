@@ -233,6 +233,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0044_conversation_tasks",
         sql: include_str!("../../../migrations/0044_conversation_tasks.sql"),
     },
+    Migration {
+        version: 45,
+        name: "0045_conversation_proposals",
+        sql: include_str!("../../../migrations/0045_conversation_proposals.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

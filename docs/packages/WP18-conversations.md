@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) implemented, awaiting independent review
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -101,6 +101,22 @@ Recorded before implementation under the standing owner approval.
 
 **Open point from slice 4a CI (no code here).** A service killed between creating an approval and parking the task leaves it `running` until the lease expires (about 60 s).
 
+## Slice 5a proposal — a reply may propose a task (backend and contract)
+
+Recorded before implementation under the standing owner approval. Model-initiated tools are split: 5a is the backend and contract, 5b the UI.
+
+**Objective.** A reply request offers exactly one tool, `propose_task(goal)`. A call creates and starts nothing and grants nothing: it is stored as a proposal of that assistant turn, shown in conversation detail and in the stream. Only the owner starts it, through the existing `POST /{id}/tasks`, optionally naming the proposal so that it is marked started once.
+
+**Non-goals.** Any other tool, a tool result sent back to the model, tasks started by a model, editing or dismissing proposals, rendering in the chat window (slice 5b).
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md#proposals). SQLite schema 45 (additive). Product API contract 22. [ADR 0190](../adr/0190-wp18-task-proposals.md).
+
+**Allowed files.** `migrations/0045_*`; `crates/impkeeper-storage`, `-core` (schema version), `-providers`, `-orchestrator`, `-security`, `-cli`; version expectations in existing tests, `scripts/mvp/` and `ui/` (in `ui/` only strict chat parsers and versions, no rendering); contract docs, ADR, this brief and indexes.
+
+**Acceptance checks.** A real `serve` with a loopback provider: a reply with a tool call yields a proposal in detail and stream; no task exists before the owner starts it; the start creates exactly one linked task; a restart keeps the proposal; a malformed call and a goal holding a secret create nothing; text-only replies are unchanged.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
@@ -126,6 +142,7 @@ Agreed per slice before execution.
 - Slice 4a review, 2026-12-28: independent review found that a task start skipped the project preset and route policy (blocking) and that a failed read-back after the committed write was audited as a denial. Both fixed (`local_only` refusal test added; the read-back failure has none); the fixes were not re-reviewed. Open: the plain task submit route ignores the registry preset; an agent profile's `autonomy_level` is enforced nowhere; stream polling loads the whole approvals table every 500 ms; a task read error closes the whole stream; the approval list is capped at 256 per project. CI 52192623350 on `30eb53c` failed once: the fixture restarted the service before the task was parked, leaving it `running` under its lease; fixed in the test (`b13ff9c`).
 - Slice 4b, 2026-12-28: implemented on `wp18/chat-task-ui` as proposed ([interface contract 51](../contracts/interface-contracts.md), [tasks in chat](../contracts/interface-live-contracts.md#tasks-and-approvals-in-chat), [ADR 0189](../adr/0189-wp18-tasks-in-chat.md)); implemented; reviewed and accepted (see below). No Rust, schema or API change. Fixtures only (`ui/apps/web/tests/live-chat.test.tsx`, `ui/apps/web/e2e/chat.spec.ts`); not tried against a running `serve`. Scope item 4: tasks in chat done, model-initiated tools still open. Open: the task's answer and tool results are not shown in chat; a service killed between creating an approval and parking the task leaves it `running` until the lease expires (about 60 s, found in slice 4a CI).
 - Slice 4b review, 2026-12-28: independent review found that a garbled or unmapped decision answer did not say the outcome is unknown, and that a failed read-back claimed the task was not listed. Both fixed (one test added for the garbled answer), as were four minor points (secret in the goal text, start response task id, pending-only approvals, contract table row); the fixes were not re-reviewed. Limit: only the identical goal in the same conversation reuses the task id, until a reload or project change.
+- Slice 5a, 2026-12-28: implemented on `wp18/chat-task-proposals` as proposed ([conversation contracts](../contracts/conversation-contracts.md#proposals), [ADR 0190](../adr/0190-wp18-task-proposals.md)); implemented, awaiting independent review. Local fixture tests only (`cargo test -p impkeeper-cli --test conversations`: real `serve`, loopback provider); no live evidence, so whether a real model uses the tool sensibly is unknown. Not exercised by a test: the offer being withheld, the broker-credential route, a cancelled reply with a tool call. Open: the chat window shows no proposal, and a reply with a proposal and no text appears empty until slice 5b; the registry preset is still not re-checked by the runner.
 
 ## Result
 

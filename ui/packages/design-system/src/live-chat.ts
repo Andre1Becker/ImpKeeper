@@ -1,6 +1,6 @@
 /**
  * Conversations of the live view (conversation contracts, product API version
- * 21): strict parsers, requests and the replayable reply stream. No write is
+ * 22): strict parsers, requests and the replayable reply stream. No write is
  * ever retried.
  */
 import {
@@ -40,6 +40,8 @@ export interface LiveChatTurn {
   output_tokens: number | null;
   created_at: number;
   updated_at: number;
+  /** A task this reply proposed; only the owner starts it. */
+  proposal: { goal: string; task_id: string | null } | null;
 }
 
 export interface LiveChatList {
@@ -125,6 +127,9 @@ const TURN: Record<keyof LiveChatTurn, Check> = {
   output_tokens: optional(isInteger),
   created_at: isInteger,
   updated_at: isInteger,
+  proposal: optional(
+    (value) => exact(value, { goal: isString, task_id: optional(isString) }) !== null,
+  ),
 };
 const isTurn: Check = (value) => exact(value, TURN) !== null;
 const TASK_ENTRY: Record<keyof LiveChatTask, Check> = {

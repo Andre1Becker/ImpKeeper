@@ -337,7 +337,7 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
 
     let (status, created) = service.call("POST", "", r#"{"title":"Plan"}"#);
     assert_eq!(status, 201, "{created}");
-    assert_eq!(created["contract_version"], 21);
+    assert_eq!(created["contract_version"], 22);
     let id = created["conversation"]["conversation_id"]
         .as_str()
         .unwrap()
@@ -355,10 +355,10 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
     assert_eq!(status, 202, "{sent}");
     let request = provider.request();
     assert_eq!(request["model"], "fixture-model");
-    assert!(
-        request.get("tools").is_none_or(|t| t == &json!([])),
-        "{request}"
-    );
+    // Exactly one tool is offered; this text reply does not use it.
+    let tools = request["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 1, "{request}");
+    assert_eq!(tools[0]["function"]["name"], "propose_task");
     // Text arrives while the provider is still holding the reply open.
     let live = service.events(&id, &start, |e| e["data"]["text"] == "answer");
     assert!(!live.iter().any(|f| ended(&f["event"])));
@@ -641,4 +641,135 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
         (status, &refused["error"]),
         (403, &json!("route_not_allowed"))
     );
+}
+
+/// One reply stream: optional text, then one tool call with these arguments.
+fn tool_reply(text: &str, name: &str, arguments: &str) -> String {
+    let mut deltas = Vec::new();
+    if !text.is_empty() {
+        deltas.push(json!({"content": text}));
+    }
+    deltas.push(json!({"tool_calls": [{
+        "index": 0,
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }]}));
+    deltas
+        .iter()
+        .map(|delta| format!("data: {}\n\n", json!({"choices": [{"delta": delta}]})))
+        .chain(["data: [DONE]\n\n".to_string()])
+        .collect()
+}
+
+#[test]
+fn a_proposed_task_is_stored_and_only_the_owner_starts_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    register(dir.path(), "standard");
+    let goal = |goal: &str| json!({"goal": goal}).to_string();
+    // The service's own secret and the credential of the provider call.
+    let secret = goal(&format!("Send {TOKEN}-1 away."));
+    let credential = goal("Send loopback-fixture-only away.");
+    let long = goal(&"x".repeat(513));
+    let ignored = [
+        tool_reply("", "propose_task", &secret),
+        tool_reply("", "propose_task", &credential),
+        tool_reply("ok", "propose_task", &long),
+        tool_reply("ok", "run_shell", &goal("x")),
+        tool_reply("ok", "propose_task", r#"{"goal":"x","extra":1}"#),
+        tool_reply("ok", "propose_task", r#"{"goal":"#),
+    ];
+    let mut turns = vec![tool_reply(
+        "I can propose that.",
+        "propose_task",
+        &goal("Cite the failing test."),
+    )];
+    turns.extend(ignored.clone());
+    let provider = Provider::with_turns(Vec::new(), turns);
+    let service = serve(dir.path(), &provider, 1);
+    let (_, created) = service.call("POST", "", "{}");
+    let id = created["conversation"]["conversation_id"].as_str().unwrap();
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let start = detail["cursor"].as_str().unwrap().to_string();
+
+    assert_eq!(service.send(id, json!({"text": "find the failure"})).0, 202);
+    let frames = service.events(id, &start, ended);
+    let turn = &frames.last().unwrap()["event"]["data"];
+    let proposal = json!({"goal": "Cite the failing test.", "task_id": null});
+    assert_eq!(turn["status"], "complete");
+    assert_eq!(turn["content"], "I can propose that.");
+    assert_eq!(turn["proposal"], proposal);
+    let request = provider.request();
+    assert!(
+        request["tools"][0]["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("cannot change files"),
+        "{request}"
+    );
+
+    // Calls that are not a clean proposal store none.
+    for index in 0..ignored.len() {
+        let (_, detail) = service.call("GET", &format!("/{id}"), "");
+        let cursor = detail["cursor"].as_str().unwrap().to_string();
+        assert_eq!(service.send(id, json!({"text": "again"})).0, 202);
+        let frames = service.events(id, &cursor, ended);
+        let turn = &frames.last().unwrap()["event"]["data"];
+        assert_eq!(turn["proposal"], Value::Null, "{index}: {turn}");
+        let expected = match index {
+            0 | 1 => json!(["failed", "empty_reply"]),
+            5 => json!(["failed", "malformed"]),
+            _ => json!(["complete", null]),
+        };
+        assert_eq!(json!([turn["status"], turn["reason"]]), expected, "{index}");
+        let text = json!(frames).to_string();
+        assert!(!text.contains(TOKEN) && !text.contains("loopback-fixture-only"));
+        provider.request();
+    }
+
+    let mut random = DeterministicRandom::new(2);
+    let db = Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
+        .expect("db");
+    assert!(db.list_tasks("demo").expect("tasks").is_empty());
+
+    // The proposal survives a restart; still no task.
+    drop(service);
+    let service = serve(dir.path(), &provider, 2);
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["turns"][1]["proposal"], proposal);
+    assert_eq!(detail["tasks"], json!([]));
+    let cursor = detail["cursor"].as_str().unwrap().to_string();
+
+    let start_task = |task_id: &str, turn_no: i64| {
+        let body = json!({
+            "task_id": task_id,
+            "goal": "Cite the failing test.",
+            "proposal_turn_no": turn_no,
+        });
+        service.call("POST", &format!("/{id}/tasks"), &body.to_string())
+    };
+    // A turn without a proposal starts nothing.
+    let (status, refused) = start_task("task-none", 4);
+    assert_eq!((status, &refused["error"]), (404, &json!("not_found")));
+    let (status, started) = start_task("task-proposed", 2);
+    assert_eq!(status, 201, "{started}");
+    let (status, refused) = start_task("task-proposed", 2);
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("task_already_exists"))
+    );
+    let (status, refused) = start_task("task-second", 2);
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("proposal_started"))
+    );
+    assert_eq!(db.list_tasks("demo").expect("tasks").len(), 1);
+    let marked = service.events(id, &cursor, |e| e["kind"] == "turn");
+    assert_eq!(
+        marked.last().unwrap()["event"]["data"]["proposal"]["task_id"],
+        "task-proposed"
+    );
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["turns"][1]["proposal"]["task_id"], "task-proposed");
+    assert_eq!(detail["tasks"].as_array().unwrap().len(), 1);
 }

@@ -41,12 +41,11 @@ use crate::product_api::{
     PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
     PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
     PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
-    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS,
-    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS,
-    PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
-    PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
-    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
-    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS,
+    PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT,
+    PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
+    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
+    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
@@ -60,7 +59,7 @@ use crate::product_api::{
     ProductEvent, ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
     ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
     ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys,
-    pin_change_approval_scope,
+    pin_change_approval_scope, valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -2803,23 +2802,6 @@ fn valid_product_task_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Contract-version-11 required submission goal rule: 1..=`PRODUCT_MAX_GOAL_CHARS`
-/// characters whose Unicode-trimmed text is non-empty, with no Unicode Cc
-/// control character and no U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR,
-/// mirroring the runner goal validation and the storage goal-binding bound.
-/// Unicode Cf format characters (for example bidi controls) are not rejected
-/// and the stored text is never trimmed; U+FEFF is treated as a trim-only
-/// whitespace character to mirror the JavaScript `String.prototype.trim` check.
-fn valid_product_goal(value: &str) -> bool {
-    !value
-        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-        .is_empty()
-        && value.chars().count() <= PRODUCT_MAX_GOAL_CHARS
-        && !value
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-}
-
 /// Token grammar of the trusted-host steering approval ids and emergency-stop
 /// release-selection tokens: `[A-Za-z0-9_.:-]` bounded by `max_chars`. It
 /// mirrors the storage token rules, so an approval id or halted project/task
@@ -3448,6 +3430,8 @@ struct ChatCancelBody {}
 struct ChatTaskBody {
     task_id: String,
     goal: String,
+    /// Contract version 22: the reply whose proposal this task starts.
+    proposal_turn_no: Option<i64>,
 }
 
 /// Contract-version-20 conversation routes below
@@ -3506,7 +3490,13 @@ fn handle_product_chat(
                     if valid_product_task_id(&body.task_id) && valid_product_goal(&body.goal) =>
                 {
                     task_id = Some(body.task_id.clone());
-                    let started = chat.start_task(project_id, id, &body.task_id, &body.goal);
+                    let started = chat.start_task(
+                        project_id,
+                        id,
+                        &body.task_id,
+                        &body.goal,
+                        body.proposal_turn_no,
+                    );
                     committed = started.is_ok();
                     (
                         201,
@@ -11431,7 +11421,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 21);
+            assert_eq!(value["contract_version"], 22);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11515,7 +11505,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 21);
+            assert_eq!(member["contract_version"], 22);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11737,7 +11727,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 21,
+                        "contract_version": 22,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

@@ -2408,7 +2408,7 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         "extension_schema"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 16);
+    assert_eq!(applied.len(), 17);
     assert_eq!(
         (applied[0].version, applied[0].name.as_str()),
         (29, "0029_extension_hooks_workflows")
@@ -2422,7 +2422,7 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         (31, "0031_activity_achievements")
     );
     assert!(db.has_extension_schema().unwrap());
-    assert_eq!(db.schema_version().unwrap(), 44);
+    assert_eq!(db.schema_version().unwrap(), 45);
     // Existing extension audit rows survive the rebuild byte-for-byte.
     let after_audit: Vec<String> = {
         let conn = Connection::open(&db_path).unwrap();
