@@ -1,6 +1,6 @@
 # Tasks from a conversation are ordinary tasks with a link
 
-Status: accepted (2026-12-28), [WP18](../packages/WP18-conversations.md) slice 4a, implemented, awaiting independent review.
+Status: accepted (2026-12-28), [WP18](../packages/WP18-conversations.md) slice 4a, accepted with fixture evidence (CI 52194390241).
 
 The owner starts a task from a conversation; the chat service calls the one goal submission of the task submit route and writes a link row (schema 44) in the same transaction. There is no second execution path: claim, policy, approval, budget, emergency stop and runner are those of any task, and approval decisions use the existing route. Rules and shapes are in the [conversation contracts](../contracts/conversation-contracts.md#tasks).
 
