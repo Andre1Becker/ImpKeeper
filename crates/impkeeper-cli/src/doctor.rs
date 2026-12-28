@@ -943,7 +943,8 @@ fn default_data_dir(db: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
+/// The full report for `args`, read-only.
+fn run_checks(args: &DoctorArgs) -> DoctorReport {
     let data_dir = args
         .data_dir
         .clone()
@@ -960,7 +961,22 @@ pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
     checks.push(check_live_call_guard());
     checks.push(check_canary_scan(&data_dir, &args.canary));
     checks.push(setup);
-    let report = build_report(args, checks);
+    build_report(args, checks)
+}
+
+/// The default run that ends `impkeeper setup` (Q299): no canaries, not strict.
+pub fn closing_report(db: &Path) -> DoctorReport {
+    run_checks(&DoctorArgs {
+        db: db.to_path_buf(),
+        data_dir: None,
+        json: true,
+        strict: false,
+        canary: Vec::new(),
+    })
+}
+
+pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
+    let report = run_checks(args);
     if args.json {
         match serde_json::to_string(&report) {
             Ok(line) => println!("{line}"),

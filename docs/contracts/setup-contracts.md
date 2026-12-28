@@ -65,6 +65,10 @@ Activation follows when all five steps are recorded and `activate = true`. State
 
 A run that writes holds an exclusive lock on `<db>.setup-lock` (mode 0600, left in place); a second run is `setup_in_progress`. The manifest is validated once before the lock, so a refused manifest writes nothing, and again under it. Recorded steps are compared before the first side effect. The lock covers runs on one state database only, not `project new`, `profile new`, `vault` or the service.
 
+## Closing doctor run
+
+After activation, `setup` (manifest and wizard) runs [`doctor`](doctor-contracts.md) once with default options (data directory = the state database's parent, no canaries, not strict) and returns its report as `doctor` in the result (Q299). It is read-only. A `fail` check is named on standard error; the exit code stays 0 because the activation is committed. `--dry-run` does not run it. As with `doctor` itself, the separate audit database is not checked.
+
 ## Record and resume
 
 The record holds its version, `created_at`, `activated_at` and per completed step its values (paths and slugs, slugs sorted so that manifest order does not matter; never secrets) and `completed_at`. A repeated run validates everything again. A recorded step is fixed: other values are `setup_conflict`, and a recorded token or vault file that is missing or no longer valid is refused, not recreated. An interrupted step leaves whatever it already wrote, which the next run takes over after the same checks. There is no reset or edit command.
@@ -85,7 +89,7 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Open
 
-Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run inside `setup` (Q299). `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 

@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::doctor;
 use crate::registry_command::{
     MANIFEST_VERSION, MAX_MANIFEST_BYTES, absolute, create_profile, create_project, record,
 };
@@ -565,10 +566,29 @@ impl Plan {
         if record(&audit, "setup activation", None, "allowed", &detail).is_err() {
             incomplete.push("setup activation".into());
         }
+        let recorded = db.setup_record()?;
+        // Closed first, so that the doctor sees the installation at rest.
+        drop((db, audit));
+        // Activation is committed: findings are reported, not turned into a
+        // failed run that could not be repeated.
+        let doctor = doctor::closing_report(&self.db);
+        let failed: Vec<&str> = doctor
+            .checks
+            .iter()
+            .filter(|check| check.severity == doctor::Severity::Fail)
+            .map(|check| check.id)
+            .collect();
+        if !failed.is_empty() {
+            eprintln!(
+                "warning: setup is activated, but doctor reports failures: {}",
+                failed.join(", ")
+            );
+        }
         let mut report = json!({
             "dry_run": false,
             "state": "activated",
-            "record": db.setup_record()?,
+            "record": recorded,
+            "doctor": doctor,
         });
         if !incomplete.is_empty() {
             eprintln!(

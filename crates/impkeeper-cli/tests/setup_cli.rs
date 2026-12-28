@@ -113,6 +113,12 @@ fn dry_run_writes_nothing_then_setup_activates_once_without_leaking_the_passphra
 
     let report = json(&setup(dir, &[]));
     assert_eq!(report["state"], "activated");
+    // The closing doctor run sees the activated record.
+    let checks = report["doctor"]["checks"].as_array().expect("checks");
+    assert_eq!(report["doctor"]["passed"], true, "{checks:?}");
+    let setup_check = checks.iter().find(|c| c["id"] == "doctor.setup");
+    assert_eq!(setup_check.expect("doctor.setup")["severity"], "ok");
+    assert!(plan.get("doctor").is_none());
     let shown = status(dir);
     assert_eq!(shown["state"], "activated");
     assert_eq!(shown["record"]["steps"].as_array().expect("steps").len(), 5);

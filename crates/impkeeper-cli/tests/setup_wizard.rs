@@ -126,6 +126,7 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
     assert!(!shown.contains("Deployment mode") && !shown.contains("Agent profile name"));
     let report: Value = serde_json::from_str(&stdout).expect("json");
     assert_eq!(report["state"], "activated");
+    assert_eq!(report["doctor"]["passed"], true);
     for name in names(dir) {
         if name != "vault.pass" && dir.join(&name).is_file() {
             let bytes = std::fs::read(dir.join(&name)).expect("read");

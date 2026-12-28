@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; the [`project new`/`profile new` wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) accepted likewise; UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; the [`project new`/`profile new` wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) accepted likewise; the [closing `doctor` run](#slice-5--closing-doctor-run-of-impkeeper-setup) accepted likewise; UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -117,7 +117,21 @@ Recorded before implementation under the standing owner approval.
 
 Result (2026-12-28, fixture-backed): `9dac42f` and `e98e15c`, PR #12, CI run `52286564804` with all four jobs green. Local: `registry_wizard`, `registry_cli`, `setup_wizard` and CLI clippy `-D warnings` clean. Independent review: changes required (the review on a database without a registry skipped checks that creation applies and left a profile behind; the contract misstated the confirmation). Both fixed with a regression test for the session-store root; the fixes were not re-reviewed, and the older-than-schema-42 case is not tested. Not tried by hand on a real terminal. Accepted under the standing owner approval; this closes neither the Round 25 remainder nor a gate.
 
+## Slice 5 — closing `doctor` run of `impkeeper setup`
+
+Recorded before delivery under the standing owner approval.
+
+- Objective ([Q299](../round-25-decisions.md)): after activation, `setup` (manifest and terminal wizard) runs the read-only doctor once and returns its report as `doctor`; a `fail` check is named on standard error without undoing or failing the activated setup. [Contract](../contracts/setup-contracts.md#closing-doctor-run).
+- Non-goals: optional first task and other skippable steps, activation enforcement (Q300/Q303), UI. No new check, schema, API or manifest key.
+- Allowed files: `crates/impkeeper-cli`, `docs/contracts/setup-contracts.md`, this brief and indexes.
+- Acceptance checks: `setup_cli`, `setup_wizard`, `doctor`, fmt, CLI clippy, CI.
+- Budget: one session; fixtures only, no live calls. Low-risk read-only addition: no independent review.
+
+Result (2026-12-28, fixture-backed): local `doctor` 26/26, `setup_cli` 10/10, `setup_wizard` 4/4, fmt and CLI clippy `-D warnings` clean. The failing-check warning path has no test. PR and CI run: see the slice history.
+
 ## Slice history
+
+- [Closing `doctor` run of `setup`](#slice-5--closing-doctor-run-of-impkeeper-setup) — 2026-12-28, fixture evidence
 
 - [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence
 - [`project new` and `profile new` terminal wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
