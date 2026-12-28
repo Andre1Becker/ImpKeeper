@@ -574,8 +574,11 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     assert_eq!(http(service.addr, &foreign).0, 403);
 
     // The runner asks for the report read; the stream shows the approval.
+    // Restart only once the task is parked: killed earlier it stays `running`
+    // until its lease expires.
     let waiting = service.events(id, &start, |frame| {
         frame["task"]["approvals"][0]["status"] == "pending"
+            && frame["task"]["task"]["status"] != "running"
     });
     let entry = waiting.last().unwrap()["task"].clone();
     assert_eq!(entry["task"]["task_id"], "task-chat");
