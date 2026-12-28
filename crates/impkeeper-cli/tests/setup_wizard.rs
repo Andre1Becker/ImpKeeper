@@ -195,7 +195,7 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
     session.answer("Project root", "app");
     session.answer("Policy preset", "");
     session.answer("Apply and activate", "y");
-    let (success, stdout, shown) = session.finish("\"create\"");
+    let (success, stdout, shown) = session.finish("");
     assert!(success, "{shown}");
     assert!(!shown.contains("Deployment mode") && !shown.contains("Agent profile name"));
     let report: Value = serde_json::from_str(&stdout).expect("json");
