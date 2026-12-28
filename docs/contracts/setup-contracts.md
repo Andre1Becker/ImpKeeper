@@ -102,6 +102,34 @@ Before the first write, stored values are compared: another credential value, a 
 
 Limits: the terminal wizard does not ask for a provider, so it cannot finish a partial setup whose `projects` step recorded one. An activated installation cannot add the section; use the [seeding commands](../runbooks/live-smoke.md#seed-a-live-provider-route-for-run-and-serve). Changing `base_url` or `project` after an interrupted run wrote the grant is `setup_conflict: provider grant`, and there is no reset command. A registry left half-created by a killed run is refused as `setup_conflict: provider consent` and has to be removed by the operator.
 
+## Privacy and budget sections
+
+Both are optional. The manifest version, record version and SQLite schema are unchanged.
+
+```toml
+[privacy]
+local_only = true      # default false; refused together with [provider]
+
+[budget]
+paid_budget_eur = 0    # only 0
+paid_fallback = false  # only false
+```
+
+The `projects` step records both values, also when a section is omitted, with `source` `default` or `manifest`; `--dry-run` and the result show them. A record written before these keys existed counts as the defaults. Adding, removing or changing a section after that step is `setup_conflict: projects`.
+
+| Value | Omitted section | Enforced |
+|---|---|---|
+| privacy | `data_class` `confidential` (the only class a project can have), `local_only` not set, nothing written. Content can leave the machine only through a route with explicit consent. | `data_class` is stored and not yet checked against any route. |
+| `local_only = true` | not applicable | a project route-scope row per manifest project (`local_only`, policy `local_only`), applied by the chat reply gate and by failover route selection. The configured primary route of `run` and `serve --provider-route` is not checked against it. |
+| budget | zero paid budget, paid fallback off, nothing written: paid fallback needs a route file opt-in and setup writes none. | no spending-limit store exists, so the budget is a recorded value and any other amount is refused (`invalid_budget: paid_budget_eur`). |
+| `[budget]` present | not applicable | a project route-scope row per manifest project with `paid_fallback_authorized = false`, which denies a later route file's paid fallback opt-in in `run` and `serve`. A narrower or later explicit owner setting overrides it. |
+
+The rows are written at the end of the `projects` step, each with a `policy_change` `started` and `allowed` entry (target `setup route scope`). A stored project route-scope row that differs is `setup_conflict: route scope <slug>` before the first write; nothing is replaced. A recorded section whose row is missing is `setup_invalid: route scope <slug>`. An activated project's row is changed with the [route-scope routes](product-api-contracts.md#project-route-scope-routes-contract-version-8).
+
+Without a `[provider]` section the result carries `no_route_reason` `no_provider_section` and no `provider_route`. No route file exists, so `run` and `serve` refuse to start a task without a route (`invalid run input: provider_route`, `invalid service input: provider_route`).
+
+Limits: the terminal wizard asks for neither section and cannot finish a partial setup whose `projects` step recorded one with `source` `manifest`.
+
 ## Steps
 
 The whole manifest is validated before the first write. The steps then run in this order and each commits on its own:
@@ -140,11 +168,11 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Errors
 
-`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `consent_required`, `invalid_provider: <field>`, `data_dir_unavailable` and the registry errors.
+`already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `consent_required`, `invalid_provider: <field>`, `invalid_privacy: local_only`, `invalid_budget: <field>`, `data_dir_unavailable` and the registry errors.
 
 ## Open
 
-Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, and budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, enforcing `local_only` on the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 

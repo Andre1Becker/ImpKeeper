@@ -227,6 +227,24 @@ Local evidence (fixtures only): `setup_cli` 12, `setup_wizard` 4, `setup_interac
 
 Accepted 2026-12-28 under the standing owner approval: [PR #22](https://github.com/Andre1Becker/ImpKeeper/pull/22), [CI run 52368562401](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52368562401) on `bd8d20b98b530bf8d3a9f250381a866e3f6b0298`, all four jobs green. Fixture evidence only; no production code changed. The early-activation exception after an interrupted `deployment_mode` record write remains open. This closes neither the Round 25 remainder nor a gate.
 
+## Slice 12 — privacy and budget setup sections (beta S2)
+
+Recorded under the standing owner approval for beta S2.
+
+**Gap analysis (code at `a780cd4`).** The [beta row S2](../work-plan/beta-release-ready.md) is partly met. Provider consent and model are the `[provider]` section of slice 10 (`setup_command/provider.rs`: consent refusal at line 92, `projects` step detail at line 149). A project has a mandatory `policy_preset` (`registry.rs:263`) and the fixed `data_class` `confidential` (`registry.rs:30`, `:272`). Paid fallback is off unless a decision authorizes it (`quota_failover.rs` `resolve_route_policy`) and stored route-scope rows can deny a route file opt-in (`failover.rs:297`). No spending-limit store exists in code or migrations. Without a route `run` and `serve` refuse with `provider_route` (`run.rs:136`, `serve.rs:635`). Missing: an optional privacy and budget section in the manifest, their recorded skip defaults, and a named no-route reason in the setup result (`setup_command.rs:714` adds only `provider_route`).
+
+**Objective.** Optional `[privacy]` and `[budget]` manifest sections, recorded in the `projects` step with their skip defaults, bound where an existing store enforces them (project route-scope rows), and `no_route_reason` in the setup result.
+
+**Non-goals.** A spending store or new enforcement, non-zero budgets, paid fallback authorization, selectable data classes, wizard prompts, UI and product API, changes to the provider section, schema or version changes, provider calls.
+
+**Contracts.** [Setup contracts, privacy and budget sections](../contracts/setup-contracts.md#privacy-and-budget-sections).
+
+**Allowed files.** `crates/impkeeper-cli/src/setup_command.rs` and `setup_command/`, the setup CLI test targets, the setup contracts and this brief.
+
+**Acceptance checks.** `setup_cli` and `operator_seeding`: sections recorded with their route-scope rows and audit entries; `--dry-run` writes nothing; changed, added or removed sections after the step and a differing stored row are `setup_conflict`; an interrupted run resumes without rewriting a row; omitted sections record the defaults, write no row and no route file, and `run` names `provider_route`; invalid values, `local_only` with a provider and a secret in a section are refused before the first write; existing setup tests stay green.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Slice history
 
 - [Interrupt and resume evidence for the core setup steps](#slice-11--interrupt-and-resume-evidence-for-the-core-setup-steps-beta-s1) — accepted 2026-12-28 with fixture evidence; review fixes re-reviewed
