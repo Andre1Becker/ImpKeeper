@@ -14,7 +14,9 @@ use impkeeper_orchestrator::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, FileEdit, LeaseProof,
     MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
 };
-use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy};
+use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
+use impkeeper_storage::autonomy::AutonomyScope;
+use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
 use impkeeper_storage::{Database, MIGRATIONS, StorageError};
 
 const PROJECT: &str = "project-a";
@@ -80,22 +82,14 @@ impl Fixture {
     ) -> Result<FileChange, OrchestratorError> {
         let scope = self.scope();
         let redactor = Redactor::new(["hunter2-secret"]).expect("redactor");
-        self.orch.apply_file_change(
-            &self.root,
-            &scope,
-            id,
-            rel,
-            edit,
-            Profile::Developer,
-            &self.clock,
-            &redactor,
-        )
+        self.orch
+            .apply_file_change(&self.root, &scope, id, rel, edit, &self.clock, &redactor)
     }
 
     fn revert(&mut self, id: &str) -> Result<FileChange, OrchestratorError> {
         let scope = self.scope();
         self.orch
-            .revert_file_change(&self.root, &scope, id, Profile::Developer, &self.clock)
+            .revert_file_change(&self.root, &scope, id, &self.clock)
     }
 
     fn put(&self, rel: &str, contents: &[u8]) {
@@ -216,10 +210,7 @@ fn revert_never_overwrites_a_later_edit_or_change() {
     fs::write(other.join("a"), b"two").expect("write");
     let scope = f.scope();
     assert_eq!(
-        label(
-            f.orch
-                .revert_file_change(&other, &scope, "third", Profile::Developer, &f.clock)
-        ),
+        label(f.orch.revert_file_change(&other, &scope, "third", &f.clock)),
         "file_change_root_mismatch"
     );
     assert_eq!(fs::read(other.join("a")).expect("read"), b"two");
@@ -324,10 +315,7 @@ fn refusals_write_nothing() {
         ),
     ] {
         assert_eq!(
-            label(
-                f.orch
-                    .revert_file_change(&f.root, &scope, "mine", Profile::Developer, &f.clock)
-            ),
+            label(f.orch.revert_file_change(&f.root, &scope, "mine", &f.clock)),
             expected
         );
         if expected != "file_change_unknown" {
@@ -339,7 +327,6 @@ fn refusals_write_nothing() {
                         "foreign",
                         "a",
                         FileEdit::Delete,
-                        Profile::Developer,
                         &f.clock,
                         &Redactor::empty()
                     )
@@ -360,7 +347,7 @@ fn refusals_write_nothing() {
     assert_eq!(
         label(
             f.orch
-                .revert_file_change(&f.root, &sibling, "mine", Profile::Developer, &f.clock)
+                .revert_file_change(&f.root, &sibling, "mine", &f.clock)
         ),
         "file_change_unknown"
     );
@@ -423,7 +410,6 @@ fn a_change_that_never_wrote_cannot_be_reverted_onto_later_content() {
             "raced",
             "a",
             FileEdit::Replace(b"two"),
-            Profile::Developer,
             &clock,
             &Redactor::empty()
         )),
@@ -453,7 +439,6 @@ fn overlapping_roots_share_one_path() {
             "outer",
             "src/a",
             FileEdit::Replace(b"two"),
-            Profile::Developer,
             &f.clock,
             &redactor,
         )
@@ -467,7 +452,6 @@ fn overlapping_roots_share_one_path() {
                 "inner",
                 "a",
                 FileEdit::Replace(b"one"),
-                Profile::Developer,
                 &f.clock,
                 &redactor
             )
@@ -609,9 +593,9 @@ fn schema_40_refuses_and_upgrades() {
         Err(StorageError::InvalidInput(label)) if label == "file_change_schema"
     ));
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), 8);
     assert_eq!(applied[0].name, "0041_task_file_changes");
-    assert_eq!(db.schema_version().expect("schema"), 47);
+    assert_eq!(db.schema_version().expect("schema"), 48);
     assert_eq!(db.file_change(PROJECT, TASK, "c").expect("lookup"), None);
     db.get_task(PROJECT, TASK).expect("legacy task");
 }
@@ -629,44 +613,161 @@ fn set_policy(f: &mut Fixture, denied: &[&str], budget: Option<ImpactBudget>) {
     f.orch.set_host_policy(engine);
 }
 
-fn apply_as(f: &mut Fixture, profile: Profile, id: &str) -> &'static str {
-    let scope = f.scope();
-    label(f.orch.apply_file_change(
-        &f.root,
-        &scope,
-        id,
-        id,
-        FileEdit::Create(b"x"),
-        profile,
-        &f.clock,
-        &Redactor::empty(),
-    ))
+fn apply_new(f: &mut Fixture, id: &str) -> &'static str {
+    label(f.apply(id, id, FileEdit::Create(b"x")))
+}
+
+/// Registers `PROJECT` with an agent profile of the given level.
+fn register(f: &mut Fixture, level: &str) {
+    let root = f.root.to_string_lossy().into_owned();
+    let db = f.orch.database_mut();
+    db.create_agent_profile(
+        &AgentProfileDraft {
+            name: "Helper".into(),
+            slug: Some("helper".into()),
+            instructions: None,
+            preferred_model: None,
+            autonomy_level: Some(level.into()),
+        },
+        100,
+    )
+    .expect("profile");
+    db.create_project(
+        &ProjectDraft {
+            name: "Project".into(),
+            slug: Some(PROJECT.into()),
+            root,
+            policy_preset: "standard".into(),
+            agent_profile: "helper".into(),
+            adopt: true,
+            indexing: None,
+        },
+        100,
+        &[],
+    )
+    .expect("project");
+}
+
+fn set_override(f: &mut Fixture, scope: AutonomyScope, level: Option<&str>) {
+    let slug = match scope {
+        AutonomyScope::Project => PROJECT,
+        AutonomyScope::Profile => "helper",
+    };
+    let db = f.orch.database_mut();
+    let previous = db.autonomy_override(scope, slug).expect("override").level;
+    db.set_autonomy_override(scope, slug, level, previous, 100)
+        .expect("set");
 }
 
 #[test]
 fn only_a_policy_allow_writes_in_either_direction() {
     let mut f = Fixture::new();
-    for (profile, expected) in [
-        (Profile::Observer, "file_change_policy_denied"),
-        (Profile::Custom, "file_change_policy_denied"),
-        (Profile::Assistant, "file_change_approval_required"),
+    register(&mut f, "observer");
+    assert_eq!(apply_new(&mut f, "a"), "file_change_policy_denied");
+    for (level, expected) in [
+        ("observer", "file_change_policy_denied"),
+        ("assistant", "file_change_approval_required"),
     ] {
-        assert_eq!(apply_as(&mut f, profile, "a"), expected);
+        set_override(&mut f, AutonomyScope::Profile, Some(level));
+        assert_eq!(apply_new(&mut f, "a"), expected);
     }
+    set_override(&mut f, AutonomyScope::Profile, Some("autonomous"));
     set_policy(&mut f, &["file_change"], None);
-    assert_eq!(
-        apply_as(&mut f, Profile::Developer, "a"),
-        "file_change_policy_denied"
-    );
+    assert_eq!(apply_new(&mut f, "a"), "file_change_policy_denied");
     assert_eq!(f.get("a"), None);
     assert_eq!(f.state("a"), None);
-
     set_policy(&mut f, &[], None);
+
+    // A loosened override reaches the next write of the running task.
+    for level in ["developer", "operator", "autonomous"] {
+        set_override(&mut f, AutonomyScope::Project, Some(level));
+        f.apply(level, level, FileEdit::Create(b"x"))
+            .expect("apply");
+    }
+    // So does a tightened one, for writes and for the revert write.
+    set_override(&mut f, AutonomyScope::Project, Some("observer"));
+    assert_eq!(apply_new(&mut f, "b"), "file_change_policy_denied");
+    assert_eq!(label(f.revert("autonomous")), "file_change_policy_denied");
+    assert_eq!(f.get("autonomous"), Some(b"x".to_vec()));
+    assert_eq!(f.state("autonomous"), Some(FileChangeState::Applied));
+
+    set_override(&mut f, AutonomyScope::Project, None);
+    f.revert("autonomous").expect("profile override again");
+    set_override(&mut f, AutonomyScope::Profile, None);
+    assert_eq!(apply_new(&mut f, "b"), "file_change_policy_denied");
+}
+
+#[test]
+fn an_unreadable_level_refuses_the_write() {
+    let mut f = Fixture::new();
+    register(&mut f, "autonomous");
     f.apply("a", "a", FileEdit::Create(b"x")).expect("apply");
-    set_policy(&mut f, &["file_change"], None);
-    assert_eq!(label(f.revert("a")), "file_change_policy_denied");
+    let conn = rusqlite::Connection::open(f.dir.path().join("db")).expect("db");
+    conn.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         INSERT INTO autonomy_overrides VALUES ('project', 'project-a', 'root', 100);",
+    )
+    .expect("corrupt");
+    assert_eq!(apply_new(&mut f, "b"), "file_change_autonomy_unavailable");
+    assert_eq!(label(f.revert("a")), "file_change_autonomy_unavailable");
+    conn.execute_batch("DROP TABLE autonomy_overrides")
+        .expect("drop");
+    assert_eq!(apply_new(&mut f, "b"), "file_change_autonomy_unavailable");
+    assert_eq!(f.get("b"), None);
     assert_eq!(f.get("a"), Some(b"x".to_vec()));
-    assert_eq!(f.state("a"), Some(FileChangeState::Applied));
+}
+
+#[test]
+fn an_autonomous_override_never_bypasses_the_invariants() {
+    let mut f = Fixture::new();
+    register(&mut f, "observer");
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    f.apply("a", "a", FileEdit::Create(b"x"))
+        .expect("the override itself allows");
+
+    // Another project's task.
+    let scope = FileChangeScope {
+        project_id: "project-b",
+        ..f.scope()
+    };
+    let cross = f.orch.apply_file_change(
+        &f.root,
+        &scope,
+        "c",
+        "c",
+        FileEdit::Create(b"x"),
+        &f.clock,
+        &Redactor::empty(),
+    );
+    assert_eq!(label(cross), "foreign_project");
+    f.put("secret", b"token=hunter2-secret");
+    assert_eq!(
+        label(f.apply("s", "secret", FileEdit::Delete)),
+        "file_change_secret"
+    );
+    set_policy(&mut f, &["file_change"], None);
+    assert_eq!(apply_new(&mut f, "c"), "file_change_policy_denied");
+    f.orch
+        .activate_emergency_stop("owner", None, &f.clock)
+        .expect("stop");
+    set_policy(&mut f, &[], None);
+    assert_eq!(apply_new(&mut f, "c"), "emergency_stop_active");
+    assert_eq!(f.get("c"), None);
+
+    let mut f = Fixture::new();
+    register(&mut f, "observer");
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    set_policy(
+        &mut f,
+        &[],
+        Some(ImpactBudget {
+            max_changed_files: 0,
+            max_external_effects: 0,
+            max_distinct_targets: 0,
+        }),
+    );
+    assert_eq!(apply_new(&mut f, "c"), "file_change_impact_wait");
+    assert_eq!(f.get("c"), None);
 }
 
 #[test]

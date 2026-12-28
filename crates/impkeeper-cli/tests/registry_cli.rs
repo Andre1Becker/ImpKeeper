@@ -215,3 +215,179 @@ fn remote_roots_are_refused_from_flags_and_manifests() {
     left.sort();
     assert_eq!(left, ["p.toml"]);
 }
+
+#[test]
+fn autonomy_overrides_need_confirmation_and_audit_the_previous_value() {
+    let dir = tempdir().expect("dir");
+    let dir = dir.path();
+    json(&run(dir, &["profile", "new", "--name", "Helper"]));
+    json(&run(
+        dir,
+        &[
+            "project",
+            "new",
+            "--name",
+            "App",
+            "--root",
+            "app",
+            "--policy-preset",
+            "standard",
+            "--agent-profile",
+            "helper",
+        ],
+    ));
+    let autonomy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+            .current_dir(dir)
+            .arg("autonomy")
+            .args(args)
+            .args(["--db", "state.db"])
+            .output()
+            .expect("spawn")
+    };
+    let change = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.extend(["--audit-db", "audit.db"]);
+        autonomy(&args)
+    };
+    let rows = || -> Vec<(String, String, String, String, i64)> {
+        let audit = rusqlite::Connection::open(dir.join("audit.db")).expect("audit");
+        let mut statement = audit
+            .prepare(
+                "SELECT actor, target, outcome, detail_json, created_at FROM audit_log
+                 WHERE target LIKE 'autonomy %' ORDER BY rowid",
+            )
+            .expect("prepare");
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    };
+    let show = || json(&autonomy(&["show", "--project", "app"]));
+    assert_eq!(show()["effective"], "autonomous");
+    assert_eq!(show()["source"], "profile");
+
+    let plan = json(&change(&["set", "--project", "app", "--level", "observer"]));
+    assert_eq!(plan["written"], false);
+    assert_eq!(show()["effective"], "autonomous");
+    assert!(rows().is_empty());
+    for (args, label) in [
+        (
+            ["set", "--project", "app", "--level", "custom"],
+            "invalid_autonomy_level",
+        ),
+        (
+            ["set", "--project", "nope", "--level", "observer"],
+            "unknown_project",
+        ),
+        (
+            ["set", "--profile", "nope", "--level", "observer"],
+            "unknown_agent_profile",
+        ),
+    ] {
+        let mut args = args.to_vec();
+        args.push("--confirm");
+        refused(&change(&args), label);
+    }
+    assert!(rows().is_empty());
+
+    json(&change(&[
+        "set",
+        "--profile",
+        "helper",
+        "--level",
+        "assistant",
+        "--confirm",
+    ]));
+    assert_eq!(show()["source"], "profile_override");
+    json(&change(&[
+        "set",
+        "--project",
+        "app",
+        "--level",
+        "observer",
+        "--confirm",
+    ]));
+    json(&change(&[
+        "set",
+        "--project",
+        "app",
+        "--level",
+        "developer",
+        "--confirm",
+    ]));
+    let cleared = json(&change(&["clear", "--project", "app", "--confirm"]));
+    assert_eq!(cleared["previous"], "developer");
+    assert_eq!(show()["effective"], "assistant");
+
+    let written = rows();
+    assert_eq!(written.len(), 8);
+    let detail = |row: usize| -> Value { serde_json::from_str(&written[row].3).expect("detail") };
+    let (actor, target, outcome, _, at) = &written[5];
+    assert_eq!(
+        (actor.as_str(), target.as_str(), outcome.as_str()),
+        ("operator-host", "autonomy set", "allowed")
+    );
+    assert!(*at > 0);
+    assert_eq!(
+        detail(5),
+        serde_json::json!({
+            "scope": "project",
+            "slug": "app",
+            "previous": "observer",
+            "level": "developer",
+        })
+    );
+    assert_eq!(written[6].2, "started");
+    assert_eq!(
+        (written[7].1.as_str(), written[7].2.as_str()),
+        ("autonomy clear", "allowed")
+    );
+    assert_eq!(detail(7)["previous"], "developer");
+    assert_eq!(detail(7)["level"], Value::Null);
+
+    // A write refused after `started` closes the audit trail.
+    let state = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    state
+        .execute_batch(
+            "CREATE TRIGGER no_override BEFORE INSERT ON autonomy_overrides
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .expect("trigger");
+    let set = [
+        "set",
+        "--project",
+        "app",
+        "--level",
+        "observer",
+        "--confirm",
+    ];
+    refused(&change(&set), "autonomy_unavailable");
+    let outcomes: Vec<String> = rows().into_iter().skip(8).map(|row| row.2).collect();
+    assert_eq!(outcomes, ["started", "failed"]);
+    assert_eq!(show()["effective"], "assistant");
+
+    // Before schema 48 reads refuse; a confirmed write migrates first.
+    state
+        .execute_batch(
+            "DROP TABLE autonomy_overrides;
+             DELETE FROM schema_migrations WHERE version = 48;",
+        )
+        .expect("older schema");
+    refused(
+        &autonomy(&["show", "--project", "app"]),
+        "autonomy_unavailable",
+    );
+    refused(&change(&set[..5]), "autonomy_unavailable");
+    assert_eq!(json(&change(&set))["written"], true);
+    assert_eq!(show()["effective"], "observer");
+}

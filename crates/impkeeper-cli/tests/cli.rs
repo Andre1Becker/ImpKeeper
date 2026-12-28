@@ -40,7 +40,7 @@ fn migrate_and_replay_round_trip_through_cli() {
     assert_eq!(applied.len(), impkeeper_storage::MIGRATIONS.len());
     assert_eq!(
         applied.last().expect("latest migration")["name"],
-        "0047_project_indexing"
+        "0048_autonomy_overrides"
     );
 
     let out = run(&["migrate", "--db", db_arg]);

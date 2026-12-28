@@ -1415,7 +1415,7 @@ fn invalid_arguments_missing_database_schema_and_task_refusals_are_fail_closed()
     let mismatch_db = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_db)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 47", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 48", [])
         .expect("downgrade schema marker");
     let out = run(&[
         "usage-report",
@@ -2369,7 +2369,7 @@ fn retention_policy_cli_refuses_invalid_inputs_and_missing_schema() {
     let mismatch_path = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_path)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 47", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 48", [])
         .expect("downgrade schema marker");
     let mismatch_arg = mismatch_path.to_str().expect("path");
     for action in [&["--show"][..], &["--set", "3600"][..], &["--clear"][..]] {
@@ -2489,7 +2489,7 @@ fn retention_policy_refusals_and_absent_clear_leave_database_untouched() {
     let mismatch_path = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_path)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 47", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 48", [])
         .expect("downgrade schema marker");
     {
         let conn = Connection::open(&mismatch_path).expect("probe");

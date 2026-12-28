@@ -13396,7 +13396,7 @@ mod tests {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
-            let writer = open_writer(&clock, &db_path, 47);
+            let writer = open_writer(&clock, &db_path, 48);
             let (server, cert_dir, audit_dir) =
                 start_product_control_server(Arc::clone(&clock), &db_path, &[]);
             let mut owner = connect_tls(&server, cert_dir.path(), "localhost");

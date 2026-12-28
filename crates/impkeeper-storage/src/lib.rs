@@ -4,6 +4,7 @@
 pub mod activity_achievements;
 pub mod approvals;
 pub mod arbitration;
+pub mod autonomy;
 pub mod compression_signals;
 pub mod conflicts;
 pub mod context_engine;

@@ -1,8 +1,8 @@
 //! Projects and agent profiles (WP18 slice 1, registry contracts).
 //!
 //! The CLI and the product API create records through the same validation. A
-//! record grants no authority: preset, autonomy level and data class are
-//! stored for later slices and nothing enforces them yet.
+//! record grants no authority by itself: preset and data class are stored for
+//! later slices; the autonomy level counts through [`crate::autonomy`].
 
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ use crate::db::Database;
 pub const POLICY_PRESETS: [&str; 4] =
     ["local_only", "approved_providers", "standard", "restricted"];
 /// Permission profile presets (Round 4 Q45) selectable at creation. The default
-/// is the widest, so a choice can only narrow; `custom` has no definition yet.
+/// is the widest, so a choice at creation can only narrow; `custom` has no definition yet.
 pub const AUTONOMY_LEVELS: [&str; 5] = [
     "observer",
     "assistant",

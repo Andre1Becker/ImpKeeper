@@ -128,12 +128,23 @@ fn sync_parent(path: &Path) -> Result<(), StorageError> {
 
 impl Orchestrator {
     /// Only `Allow` from the host policy permits a write. `Ask` is refused:
-    /// no approval flow exists for this operation.
-    fn require_file_change_policy(
-        &self,
-        project_id: &str,
-        profile: Profile,
-    ) -> Result<(), StorageError> {
+    /// no approval flow exists for this operation. The profile is the
+    /// project's stored effective autonomy level, read at each call
+    /// (ADR 0193); a caller cannot declare one.
+    fn require_file_change_policy(&self, project_id: &str) -> Result<(), StorageError> {
+        let unavailable = || refused("file_change_autonomy_unavailable");
+        let stored = self
+            .db
+            .effective_autonomy(project_id)
+            .map_err(|_| unavailable())?;
+        let profile = match stored.level {
+            "observer" => Profile::Observer,
+            "assistant" => Profile::Assistant,
+            "developer" => Profile::Developer,
+            "operator" => Profile::Operator,
+            "autonomous" => Profile::Autonomous,
+            _ => return Err(unavailable()),
+        };
         match self.host_policy.evaluate(&PolicyRequest {
             profile,
             risk: RiskTier::R2Modify,
@@ -156,7 +167,7 @@ impl Orchestrator {
     /// never retried. A change known not to have written is closed as
     /// `Reverted` and still returns its error.
     ///
-    /// A new change needs a policy `Allow` for `profile`. With a configured
+    /// A new change needs a policy `Allow` for the project's effective level. With a configured
     /// impact budget the path is admitted before the intent; over budget the
     /// task parks in the `budget` wait and `file_change_impact_wait` is
     /// returned. An admitted path counts even if the write then fails.
@@ -168,7 +179,6 @@ impl Orchestrator {
         change_id: &str,
         rel: &str,
         edit: FileEdit<'_>,
-        profile: Profile,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<FileChange, OrchestratorError> {
@@ -210,7 +220,7 @@ impl Orchestrator {
         if current.is_some() == (kind == FileChangeKind::Create) {
             return Err(refused("file_change_precondition").into());
         }
-        self.require_file_change_policy(scope.project_id, profile)?;
+        self.require_file_change_policy(scope.project_id)?;
         let pre_digest = current.as_ref().map(|current| digest(&current.bytes));
         let mode = current.as_ref().map(|current| current.mode);
         let intent = NewFileChange {
@@ -293,7 +303,6 @@ impl Orchestrator {
         root: &Path,
         scope: &FileChangeScope<'_>,
         change_id: &str,
-        profile: Profile,
         clock: &dyn Clock,
     ) -> Result<FileChange, OrchestratorError> {
         // The file's state: `Reverting` still needs the write, `Reverted` does not.
@@ -321,7 +330,7 @@ impl Orchestrator {
         };
         // Decided up front, applied inside the transaction: a refused revert
         // must not move the state, while settling without a write needs none.
-        let permit = self.require_file_change_policy(scope.project_id, profile);
+        let permit = self.require_file_change_policy(scope.project_id);
         let change =
             self.db
                 .update_file_change(scope, change_id, clock, |change, superseded| {

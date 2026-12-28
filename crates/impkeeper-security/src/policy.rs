@@ -310,6 +310,22 @@ mod tests {
         let mut exhausted = request(Profile::Developer, RiskTier::R0Observe);
         exhausted.budget_exhausted = true;
         assert!(matches!(engine.evaluate(&exhausted), Decision::Deny { .. }));
+
+        // The widest preset, at every tier, never passes an exhausted budget.
+        for risk in [
+            RiskTier::R0Observe,
+            RiskTier::R2Modify,
+            RiskTier::R4Critical,
+        ] {
+            let mut spent = request(Profile::Autonomous, risk);
+            spent.budget_exhausted = true;
+            assert_eq!(
+                engine.evaluate(&spent),
+                Decision::Deny {
+                    reason: "budget_exhausted".into()
+                }
+            );
+        }
     }
 
     #[test]

@@ -151,6 +151,8 @@ enum Command {
     Project(registry_command::ProjectArgs),
     /// Create and list agent profiles.
     Profile(registry_command::ProfileArgs),
+    /// Show, set or clear persistent autonomy overrides.
+    Autonomy(registry_command::AutonomyArgs),
     /// Run one eligible durable task through the headless runner on a loopback provider route.
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
@@ -377,6 +379,12 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             println!(
                 "{}",
                 serde_json::to_string(&registry_command::profile(args)?)?
+            );
+        }
+        Command::Autonomy(args) => {
+            println!(
+                "{}",
+                serde_json::to_string(&registry_command::autonomy(args)?)?
             );
         }
         Command::Run(args) => {

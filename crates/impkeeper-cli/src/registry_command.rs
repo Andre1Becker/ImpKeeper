@@ -11,10 +11,12 @@ use clap::{Args, Subcommand};
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
+use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::db::Database;
 use impkeeper_storage::error::StorageError;
 use impkeeper_storage::registry::{
-    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, check_local_root, paths_overlap,
+    AUTONOMY_LEVELS, AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft,
+    check_local_root, paths_overlap,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -127,6 +129,147 @@ struct NewProfile {
     /// observer, assistant, developer, operator or autonomous (default).
     #[arg(long)]
     autonomy_level: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AutonomyArgs {
+    #[command(subcommand)]
+    command: AutonomyCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AutonomyCommand {
+    /// Print a stored override and, for a project, the effective level.
+    Show {
+        #[command(flatten)]
+        of: AutonomyTarget,
+        #[arg(long)]
+        db: PathBuf,
+    },
+    /// Set a persistent override; writes nothing without `--confirm`.
+    Set {
+        #[command(flatten)]
+        change: AutonomyChange,
+        /// observer, assistant, developer, operator or autonomous.
+        #[arg(long)]
+        level: String,
+    },
+    /// Remove an override; writes nothing without `--confirm`.
+    Clear {
+        #[command(flatten)]
+        change: AutonomyChange,
+    },
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+struct AutonomyTarget {
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    profile: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct AutonomyChange {
+    #[command(flatten)]
+    of: AutonomyTarget,
+    #[arg(long)]
+    db: PathBuf,
+    #[arg(long)]
+    audit_db: PathBuf,
+    /// Write the shown change.
+    #[arg(long)]
+    confirm: bool,
+}
+
+impl AutonomyTarget {
+    fn scope(&self) -> (AutonomyScope, &str) {
+        match (&self.project, &self.profile) {
+            (Some(slug), _) => (AutonomyScope::Project, slug),
+            (None, slug) => (AutonomyScope::Profile, slug.as_deref().unwrap_or_default()),
+        }
+    }
+}
+
+pub fn autonomy(args: AutonomyArgs) -> Result<Value, Failure> {
+    let (change, level) = match args.command {
+        AutonomyCommand::Show { of, db } => {
+            let db = read(&db)?;
+            let (scope, slug) = of.scope();
+            let stored = db.autonomy_override(scope, slug)?;
+            let mut report = json!({
+                "scope": scope.as_str(),
+                "slug": stored.slug,
+                "override": stored.level,
+            });
+            if scope == AutonomyScope::Project {
+                let effective = db.effective_autonomy(&stored.slug)?;
+                report["effective"] = json!(effective.level);
+                report["source"] = json!(effective.source);
+            }
+            return Ok(report);
+        }
+        AutonomyCommand::Set { change, level } => (change, Some(level)),
+        AutonomyCommand::Clear { change } => (change, None),
+    };
+    if level
+        .as_deref()
+        .is_some_and(|level| !AUTONOMY_LEVELS.contains(&level))
+    {
+        return Err("invalid_autonomy_level".into());
+    }
+    if std::path::absolute(&change.db)? == std::path::absolute(&change.audit_db)? {
+        return Err("audit database must differ from the state database".into());
+    }
+    if !change.db.exists() {
+        return Err("state database unavailable".into());
+    }
+    let (scope, slug) = change.of.scope();
+    // A plan reads only; the write path migrates first.
+    let mut db = if change.confirm {
+        Database::open_migrated(&change.db, &SystemClock, &mut SystemRandom)?
+    } else {
+        read(&change.db)?
+    };
+    let previous = db.autonomy_override(scope, slug)?;
+    let mut detail = json!({
+        "scope": scope.as_str(),
+        "slug": previous.slug,
+        "previous": previous.level,
+        "level": level,
+    });
+    if !change.confirm {
+        detail["written"] = json!(false);
+        return Ok(detail);
+    }
+    let audit = AuditLog::open(&change.audit_db, Arc::new(SystemClock))
+        .map_err(|_| "audit database unavailable; nothing changed")?;
+    let target = if level.is_some() {
+        "autonomy set"
+    } else {
+        "autonomy clear"
+    };
+    let project = (scope == AutonomyScope::Project).then_some(previous.slug.as_str());
+    record(&audit, target, project, "started", &detail)?;
+    if let Err(error) = db.set_autonomy_override(
+        scope,
+        &previous.slug,
+        level.as_deref(),
+        previous.level,
+        SystemClock.now_unix_seconds(),
+    ) {
+        if record(&audit, target, project, "failed", &detail).is_err() {
+            eprintln!("warning: not changed, and the closing audit entry failed");
+        }
+        return Err(error.into());
+    }
+    if record(&audit, target, project, "allowed", &detail).is_err() {
+        eprintln!("warning: changed, but the audit entry after the write failed");
+        detail["audit_incomplete"] = json!(true);
+    }
+    detail["written"] = json!(true);
+    Ok(detail)
 }
 
 fn manifest(path: &Path) -> Result<Manifest, Failure> {
