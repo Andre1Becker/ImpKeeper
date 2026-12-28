@@ -2206,3 +2206,234 @@ fn vault_scan_reports_stored_credentials_by_path_without_echoing_them() {
     transcript.assert_clean(&[SECRET, PASSPHRASE]);
     assert_eq!(fs::read(&seed.vault).expect("vault bytes"), vault_before);
 }
+
+// ---------------------------------------------------------------------------
+// `impkeeper setup` with a `[provider]` section (setup contracts).
+// ---------------------------------------------------------------------------
+
+/// A project, the passphrase and credential files and a manifest with one route.
+fn setup_fixture(dir: &Path, port: u16, cert_pem: &str) -> String {
+    project_root(dir);
+    for (name, content) in [("vault.pass", PASSPHRASE), ("provider.key", SECRET)] {
+        write_mode(&dir.join(name), content, 0o600);
+    }
+    fs::write(dir.join("ca.pem"), cert_pem).expect("ca file");
+    let manifest = format!(
+        r#"version = 1
+deployment_mode = "headless"
+activate = true
+
+[owner_authentication]
+enrollment_token_file = "owner.token"
+
+[vault]
+file = "vault.bin"
+passphrase_file = "vault.pass"
+unlock_mode = "manual"
+
+[[agent_profiles]]
+name = "Helper"
+
+[[projects]]
+name = "{PROJECT}"
+root = "{PROJECT}"
+policy_preset = "standard"
+agent_profile = "helper"
+
+[provider]
+base_url = "https://localhost:{port}/v1"
+model = "{MODEL}"
+model_version = "{MODEL_VERSION}"
+account_id = "{ACCOUNT}"
+project = "{PROJECT}"
+credential_file = "provider.key"
+consent = true
+ca_certificate_file = "ca.pem"
+"#
+    );
+    fs::write(dir.join("setup.toml"), &manifest).expect("manifest");
+    manifest
+}
+
+fn write_mode(path: &Path, content: &str, mode: u32) {
+    fs::write(path, content).expect("write");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+fn setup(dir: &Path, extra: &[&str], transcript: &mut Transcript) -> RunOutput {
+    let mut args = strings(&["setup", "--manifest"]);
+    args.push(path_arg(&dir.join("setup.toml")));
+    args.extend(["--db".into(), path_arg(&dir.join("state.db"))]);
+    args.extend(["--audit-db".into(), path_arg(&dir.join("audit.db"))]);
+    args.extend(strings(extra));
+    let out = cli(&args);
+    transcript.record(&out);
+    out
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn setup_with_a_provider_section_lets_serve_complete_a_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = dir.path();
+    let (server, cert_pem) = start_tls_server(vec![TOOL_TURN, CITATION_TURN]);
+    let manifest = setup_fixture(dir, server.port, &cert_pem);
+    let mut transcript = Transcript::default();
+
+    let before = entries(dir);
+    let plan = setup(dir, &["--dry-run"], &mut transcript);
+    assert!(plan.success(), "{}", plan.stderr);
+    assert_eq!(entries(dir), before);
+
+    // Interrupted after the provider writes, before the step is recorded.
+    let db = dir.join("state.db");
+    let migrated = cli(&["migrate".into(), "--db".into(), path_arg(&db)]);
+    assert!(migrated.success(), "{}", migrated.stderr);
+    let state = rusqlite::Connection::open(&db).expect("state");
+    state
+        .execute_batch(
+            "CREATE TRIGGER no_step BEFORE INSERT ON setup_steps WHEN NEW.step = 'projects'
+             BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .expect("trigger");
+    assert!(!setup(dir, &[], &mut transcript).success());
+    let route = dir.join("state.db.provider-route.json");
+    assert!(route.is_file(), "interrupted after the provider writes");
+    // Lose the last write too, so the rerun has to redo it.
+    fs::remove_file(&route).expect("remove route");
+    state.execute_batch("DROP TRIGGER no_step;").expect("drop");
+
+    let done = setup(dir, &[], &mut transcript);
+    assert!(done.success(), "{}", done.stderr);
+    assert_eq!(done.json()["state"], "activated");
+    assert_eq!(done.json()["provider_route"], path_arg(&route));
+    assert_eq!(
+        fs::metadata(&route).expect("route").permissions().mode() & 0o777,
+        0o600
+    );
+    let written: Value = serde_json::from_slice(&fs::read(&route).expect("route")).unwrap();
+    assert_eq!(written["version"], 1);
+    assert!(written.get("failover").is_none());
+    assert!(!manifest.contains(SECRET));
+
+    let out = cli(&[
+        strings(&[
+            "serve",
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--goal",
+            GOAL,
+        ]),
+        strings(&["--report", "reports/test-report.json", "--approve-read"]),
+        strings(&["--max-ticks", "1", "--owner", "cli-serve", "--db"]),
+        vec![path_arg(&db), "--project-root".into()],
+        vec![path_arg(&dir.join(PROJECT)), "--provider-route".into()],
+        vec![path_arg(&route)],
+    ]
+    .concat());
+    transcript.record(&out);
+    let (connections, requests) = server.finish();
+    assert!(out.success(), "{} {}", out.stdout, out.stderr);
+    // Setup itself made no provider call.
+    assert_eq!(connections, 2, "{} {}", out.stdout, out.stderr);
+    assert!(
+        requests[0]["authorization"]
+            .as_str()
+            .is_some_and(|header| header.ends_with(&format!("Bearer {SECRET}")))
+    );
+    assert!(out.stdout.contains("completed"), "{}", out.stdout);
+
+    let secrets = [SECRET, PASSPHRASE];
+    transcript.assert_clean(&secrets);
+    for name in entries(dir) {
+        let path = dir.join(&name);
+        if path.is_file() && name != "provider.key" && name != "vault.pass" {
+            assert_absent(&name, &fs::read(path).expect("read"), &secrets);
+        }
+    }
+}
+
+#[test]
+fn a_refused_provider_section_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = dir.path();
+    let manifest = setup_fixture(
+        dir,
+        443,
+        &rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("certificate")
+            .cert
+            .pem(),
+    );
+    let mut transcript = Transcript::default();
+    let before = entries(dir);
+    let mut refused = |label: &str, extra: &[&str]| {
+        let out = setup(dir, extra, &mut transcript);
+        assert!(!out.success(), "{label}");
+        assert!(out.stderr.contains(label), "{label}: {}", out.stderr);
+        for name in entries(dir) {
+            assert!(
+                before.contains(&name) || name == "state.db.provider-route.json",
+                "{label} wrote {name}"
+            );
+        }
+    };
+    let write = |text: String| fs::write(dir.join("setup.toml"), text).expect("manifest");
+
+    write(manifest.replace("consent = true\n", ""));
+    refused("consent_required", &[]);
+    write(format!("{manifest}# {SECRET}\n"));
+    refused("secret_in_manifest", &[]);
+    write(manifest.replace(ACCOUNT, SECRET));
+    refused("secret_in_manifest", &["--dry-run"]);
+    write(manifest.clone());
+    let key = dir.join("provider.key");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).expect("mode");
+    refused("invalid_path: credential_file", &[]);
+    fs::rename(&key, dir.join("away")).expect("move");
+    let out = setup(dir, &[], &mut Transcript::default());
+    assert!(out.stderr.contains("invalid_path: credential_file"));
+    fs::rename(dir.join("away"), &key).expect("move");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("mode");
+
+    let route = dir.join("state.db.provider-route.json");
+    write_mode(&route, "{}", 0o600);
+    refused("setup_conflict: provider route", &[]);
+    assert_eq!(fs::read_to_string(&route).expect("route"), "{}");
+    fs::remove_file(&route).expect("remove");
+
+    // A stored credential that differs is never replaced.
+    let seed = Seed::new(dir);
+    let mut init = seed.vault_init();
+    init[3] = path_arg(&dir.join("vault.bin"));
+    init[5] = path_arg(&dir.join("vault.pass"));
+    init[7] = path_arg(&dir.join("seed-audit.sqlite"));
+    assert!(cli(&init).success());
+    let mut put = seed.vault_put(&[]);
+    put[3] = init[3].clone();
+    put[5] = init[5].clone();
+    put[7] = init[7].clone();
+    let at = |flag: &str, args: &[String]| args.iter().position(|a| a == flag).unwrap() + 1;
+    let index = at("--credential-ref", &put);
+    put[index] = "setup-provider".into();
+    assert!(cli_with_stdin(&put, Some(REPLACED_SECRET.as_bytes())).success());
+    let before = entries(dir);
+    let out = setup(dir, &[], &mut transcript);
+    assert!(
+        out.stderr.contains("setup_conflict: provider credential"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(entries(dir), before);
+    transcript.assert_clean(&[SECRET, PASSPHRASE, REPLACED_SECRET]);
+}

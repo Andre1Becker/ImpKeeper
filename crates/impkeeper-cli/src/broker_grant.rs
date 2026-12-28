@@ -94,6 +94,39 @@ fn parse_grant_file(path: &Path) -> Result<Grant, Box<dyn std::error::Error>> {
     Ok(grant)
 }
 
+fn open(
+    store: &Path,
+    audit_db: &Path,
+) -> Result<(AuditLog, GrantStore), Box<dyn std::error::Error>> {
+    let clock: Arc<dyn impkeeper_core::clock::Clock> = Arc::new(SystemClock);
+    let audit =
+        AuditLog::open(audit_db, clock).map_err(|_| invalid("broker grant audit log failed"))?;
+    let store = GrantStore::open(store).map_err(|_| invalid("broker grant store failed"))?;
+    Ok((audit, store))
+}
+
+/// Stores one validated grant; an existing id is refused.
+pub(crate) fn add(
+    store: &Path,
+    audit_db: &Path,
+    grant: Grant,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let (audit, store) = open(store, audit_db)?;
+    if store
+        .get(&grant.id)
+        .map_err(|_| invalid("broker grant store failed"))?
+        .is_some()
+    {
+        return Err("broker grant id already exists".into());
+    }
+    // Audit before the durable mutation: an audit failure leaves no new authority.
+    record_grant_created(&audit, &grant).map_err(|_| invalid("broker grant audit failed"))?;
+    store
+        .insert(&grant)
+        .map_err(|_| invalid("broker grant store failed"))?;
+    Ok(json!({ "grant": grant }))
+}
+
 pub fn run(args: &BrokerGrantArgs) -> Result<Value, Box<dyn std::error::Error>> {
     let actions = usize::from(args.add.is_some())
         + usize::from(args.revoke.is_some())
@@ -112,25 +145,10 @@ pub fn run(args: &BrokerGrantArgs) -> Result<Value, Box<dyn std::error::Error>> 
         Some(file) => Some(parse_grant_file(file)?),
         None => None,
     };
-    let clock: Arc<dyn impkeeper_core::clock::Clock> = Arc::new(SystemClock);
-    let audit = AuditLog::open(&args.audit_db, clock)
-        .map_err(|_| invalid("broker grant audit log failed"))?;
-    let store = GrantStore::open(&args.store).map_err(|_| invalid("broker grant store failed"))?;
     if let Some(grant) = parsed_grant {
-        if store
-            .get(&grant.id)
-            .map_err(|_| invalid("broker grant store failed"))?
-            .is_some()
-        {
-            return Err("broker grant id already exists".into());
-        }
-        // Audit before the durable mutation: an audit failure leaves no new authority.
-        record_grant_created(&audit, &grant).map_err(|_| invalid("broker grant audit failed"))?;
-        store
-            .insert(&grant)
-            .map_err(|_| invalid("broker grant store failed"))?;
-        return Ok(json!({ "grant": grant }));
+        return add(&args.store, &args.audit_db, grant);
     }
+    let (audit, store) = open(&args.store, &args.audit_db)?;
     if let Some(id) = &args.revoke {
         if id.is_empty() {
             return Err("broker-grant: --revoke requires a grant id".into());

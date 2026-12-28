@@ -193,6 +193,19 @@ impl GrantStore {
         })
     }
 
+    /// Reads an existing store without creating a file or table.
+    pub fn open_read_only(path: &Path) -> Result<Self, BrokerError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| BrokerError::GrantStore)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
     /// A poisoned lock is a store failure, not a second panic: the emergency
     /// stop revokes grants while its caller holds another lock (ADR 0162).
     fn conn(&self) -> Result<MutexGuard<'_, Connection>, BrokerError> {
