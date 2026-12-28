@@ -87,6 +87,12 @@ A call is stored as the `proposal` of its assistant turn when the reply ends `co
 
 The proposal is part of the turn in the detail response and in the `turn` stream event. To start it, the owner sends `POST /{id}/tasks` with `proposal_turn_no`. The task, the link, the emergency-stop check and setting `proposal.task_id` are one transaction, and a new `turn` event follows. A turn without a proposal is `not_found`, a started one `proposal_started`; a repeated `task_id` stays `task_already_exists`; each writes nothing. `goal` is the request's, so the owner may change it. Without `proposal_turn_no` the proposal is not marked.
 
+## Model tool request boundary
+
+A model tool request asks the service to perform an operation. It is not a task proposal and carries no owner authority. In H1, the chat reply only advertises `propose_task`; it never dispatches a model tool request, including an unsolicited `read_test_report` with otherwise valid arguments. A supported proposal is handled only as described above; ignored calls keep the existing reply behavior and do not echo tool arguments. Bad JSON fails the reply with `malformed`.
+
+For H2, the only initial operation is the bound `read_test_report`, with an empty JSON object as arguments. The trusted service obtains the project from the authorized conversation in the service's project scope and the resource from its existing report binding. Neither a model argument nor free-form reply text can select a project, path, task, approval or credential. Before dispatch, refuse calls not offered for this turn, unsupported operations, malformed or nonempty arguments, and unavailable or mismatched project or report bindings. Never convert a refused tool request into a proposal. A valid request is only a candidate for the existing task dispatch checks; it conveys no grant and produces no tool effect until those checks allow it. H2 must exercise that dispatch path separately.
+
 ## Gates
 
 Gates for replies and task starts (task specifics: see [Tasks](#tasks)). A reply is checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route (`provider_policy_denied`); `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.

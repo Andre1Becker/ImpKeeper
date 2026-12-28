@@ -810,6 +810,17 @@ fn a_proposed_task_is_stored_and_only_the_owner_starts_it() {
         tool_reply("ok", "run_shell", &goal("x")),
         tool_reply("ok", "propose_task", r#"{"goal":"x","extra":1}"#),
         tool_reply("ok", "propose_task", r#"{"goal":"#),
+        tool_reply("ok", "read_test_report", "{}"),
+        tool_reply(
+            "ok",
+            "read_test_report",
+            r#"{"project_id":"foreign-project","path":"foreign-project/report.txt"}"#,
+        ),
+        tool_reply(
+            "ok",
+            "propose_task",
+            r#"{"goal":"Read the report.","project_id":"foreign-project"}"#,
+        ),
     ];
     let mut turns = vec![tool_reply(
         "I can propose that.",
@@ -832,8 +843,11 @@ fn a_proposed_task_is_stored_and_only_the_owner_starts_it() {
     assert_eq!(turn["content"], "I can propose that.");
     assert_eq!(turn["proposal"], proposal);
     let request = provider.request();
+    let tools = request["tools"].as_array().expect("advertised tools");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["function"]["name"], "propose_task");
     assert!(
-        request["tools"][0]["function"]["description"]
+        tools[0]["function"]["description"]
             .as_str()
             .unwrap()
             .contains("cannot change files"),
@@ -856,13 +870,40 @@ fn a_proposed_task_is_stored_and_only_the_owner_starts_it() {
         assert_eq!(json!([turn["status"], turn["reason"]]), expected, "{index}");
         let text = json!(frames).to_string();
         assert!(!text.contains(TOKEN) && !text.contains("loopback-fixture-only"));
+        assert!(!text.contains("foreign-project"), "{index}: {text}");
         provider.request();
     }
 
+    let state_path = dir.path().join("state.sqlite");
     let mut random = DeterministicRandom::new(2);
-    let db = Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
-        .expect("db");
-    assert!(db.list_tasks("demo").expect("tasks").is_empty());
+    let db = Database::open_migrated(&state_path, &SystemClock, &mut random).expect("db");
+    let snapshot = rusqlite::Connection::open_with_flags(
+        &state_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open fixture state read-only");
+    let effects: i64 = snapshot
+        .query_row(
+            "SELECT count(*) FROM events WHERE type = 'effect_confirmed'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count confirmed effects across all projects");
+    assert_eq!(effects, 0);
+    let tasks: i64 = snapshot
+        .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
+        .expect("count tasks across all projects");
+    assert_eq!(tasks, 0);
+    // Nothing waits for approval and no dispatch was left unconfirmed.
+    for table in ["approvals", "journal"] {
+        let rows: i64 = snapshot
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count rows");
+        assert_eq!(rows, 0, "{table}");
+    }
+    drop(snapshot);
 
     // The proposal survives a restart; still no task.
     drop(service);

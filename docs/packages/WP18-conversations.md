@@ -167,6 +167,20 @@ Recorded before implementation under the standing owner approval.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
+## H1a proposal — chat tool request boundary
+
+Recorded under standing owner approval for [beta H1](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisite: accepted slice 5d. Applies Round 33 Q351–Q353; WP04 owns execution tools, not chat proposals.
+
+**Objective.** Define the difference between a model tool request and an owner-started task proposal. Specify host-bound project and resource scope for a future model-requested read, and verify that the current chat path fails closed.
+
+**Non-goals.** Advertising or dispatching a direct read (H2), changing production code, exposing a new refusal in the product API, changing schema, calling live providers or closing WP18.
+
+**Allowed files and tools.** This brief, `docs/contracts/conversation-contracts.md`, `crates/impkeeper-cli/tests/conversations.rs`; Git, Cargo, local loopback fixtures, independent review and repository CI. No external provider use; USD 0; one session, up to 45 minutes and 30,000 agent tokens.
+
+**Acceptance checks.** A real `serve` offers only `propose_task`; a valid proposal is stored with no task or tool effect before the owner explicitly starts it. Unsupported calls, malformed JSON, and calls attempting to set project or resource scope do not become proposals or dispatch work. A well-formed unsolicited bound read is unavailable too. Assert no task or confirmed tool effect before the owner action. Run the focused fixture and docs-link check; record independent review and CI before acceptance.
+
+**Coverage and limits.** The fixture shows that no task, approval, journal entry or confirmed effect exists before the owner starts a task. It cannot observe a direct file read that records nothing; that the chat path has none rests on code inspection (a tool call only feeds `proposed_goal`). Refusal of unavailable or mismatched report bindings is specified in the contract but not exercised; it belongs to H2, which stays open, and H1a does not close WP18.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
