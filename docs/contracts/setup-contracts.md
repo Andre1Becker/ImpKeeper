@@ -10,7 +10,7 @@
 
 ## Scope
 
-The non-interactive first-run setup, its durable record and its read-only status. Nothing consumes the record yet: the service, the runtime and `project new`/`profile new` work without it.
+The non-interactive first-run setup, its durable record and its read-only status. Only [`doctor`](doctor-contracts.md) reads the record: the service, the runtime and `project new`/`profile new` work without it.
 
 ## CLI
 
