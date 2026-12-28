@@ -52,6 +52,7 @@ use impkeeper_storage::quota::QuotaSnapshot;
 use impkeeper_storage::registry::{AgentProfileDraft, RegistryError};
 use impkeeper_storage::route_pin_change_required;
 use impkeeper_storage::route_policy::RouteScopeSetting;
+use impkeeper_storage::setup::SETUP_STEPS;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -62,7 +63,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 23;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 24;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -849,6 +850,10 @@ pub struct ProductRegistryError {
 /// Records listed per registry response; `truncated` marks more.
 pub const PRODUCT_REGISTRY_LIST_LIMIT: usize = 200;
 
+/// Contract-version-24 setup progress response: the phase and step names only.
+pub const PRODUCT_SETUP_KEYS: [&str; 4] =
+    ["contract_version", "phase", "done_steps", "missing_steps"];
+
 const REGISTRY_UNAVAILABLE: ProductRegistryError = ProductRegistryError {
     status: 503,
     label: PRODUCT_ERROR_SOURCE_UNAVAILABLE,
@@ -954,6 +959,12 @@ pub trait ProductChatSource: Send + Sync {
 
 pub trait ProductDataSource: Send + Sync {
     /// Contract-version-19 list response body of one registry collection.
+    /// Contract-version-24 first-run setup progress. Sources without it
+    /// answer unavailable.
+    fn setup_progress(&self) -> Result<Value, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+
     fn registry_list(&self, _collection: RegistryCollection) -> Result<Value, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
@@ -1038,6 +1049,25 @@ fn map_storage_error(error: StorageError) -> ProductDataError {
 }
 
 impl ProductDataSource for StorageProductData {
+    fn setup_progress(&self) -> Result<Value, ProductDataError> {
+        let progress = self
+            .db
+            .lock()
+            .map_err(|_| ProductDataError::Unavailable)?
+            .setup_progress()
+            .map_err(|_| ProductDataError::Unavailable)?;
+        let done: Vec<&str> = SETUP_STEPS
+            .into_iter()
+            .filter(|step| !progress.missing_steps().contains(step))
+            .collect();
+        Ok(json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "phase": progress.phase().as_str(),
+            "done_steps": done,
+            "missing_steps": progress.missing_steps(),
+        }))
+    }
+
     fn registry_list(&self, collection: RegistryCollection) -> Result<Value, ProductDataError> {
         let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
         let limit = PRODUCT_REGISTRY_LIST_LIMIT + 1;

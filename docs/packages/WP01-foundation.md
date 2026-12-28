@@ -181,8 +181,17 @@ Local evidence: `cargo test --locked -p impkeeper-storage --lib progress_tests` 
 
 Accepted 2026-12-28 under standing owner approval: [PR #16](https://github.com/Andre1Becker/ImpKeeper/pull/16), [CI run 52318698003](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52318698003) on `cd39efb416cef087e38a8e17bc6e68875204f2c5`, all four jobs passed. Fixture evidence only. The browser route, first-connect trigger and UI wizard remain open; this slice closes no gate.
 
+## Slice 9 — Setup progress route and live setup notice
+
+Proposal under standing owner approval (Round 25 Q297/Q301): let the browser see that first-run setup is unfinished. Add the owner-only, read-only product API route `GET /api/v1/setup` over the Slice 8 view, returning the phase and the done and missing step names, never step details. It uses the existing product API authentication, audit, redaction and read-only rules; a legacy database without a record answers `not_started`, and an unreadable record answers `503 source_unavailable`. The live view (`?live=1`) shows a notice while setup is `partial` or `awaiting_activation` and names the terminal command; it shows nothing for `activated` or `not_started`. No setup write, browser wizard, new authentication path or schema change.
+
+Scope: `impkeeper-storage` setup module, `impkeeper-security` product API and remote routes with tests, version expectations (`scripts/mvp`, tests, golden fixture), the design-system live client and a notice component, product API, interface and setup contracts, this brief. Versions: product API 23 to 24, UI contract 53 to 54. Budget: one local implementation, fixture tests and CI; no live provider calls or paid product use. Acceptance: a route test for absent, partial, awaiting activation, activated, unreadable, unauthenticated and non-owner requests without step details; one UI unit test and one e2e case at phone width; `cargo fmt`, `clippy -D warnings`, targeted `cargo test`, UI format, lint, typecheck, unit and e2e.
+
+Local evidence (fixtures only): `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p impkeeper-storage -p impkeeper-security -p impkeeper-cli` 829 passed; UI format, lint, typecheck and policy check clean; Vitest 557 tests (two failures fixed and their files rerun); Playwright with system Chromium 117 tests (nine request allow-lists updated and rerun). No independent review yet.
+
 ## Slice history
 
+- [Setup progress route and live setup notice](#slice-9--setup-progress-route-and-live-setup-notice) — implemented 2026-12-28 with fixture evidence; CI pending
 - [Shared first-run progress](#slice-8--shared-first-run-progress) — accepted 2026-12-28 with fixture evidence
 - [Interactive start of the first-run wizard](#slice-7--interactive-start-of-the-first-run-wizard) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Activation enforcement](#slice-6--activation-enforcement) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed

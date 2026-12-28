@@ -109,6 +109,7 @@ import { approvalErrorText, LiveApprovalCard, LiveApprovalConfirm } from './Live
 import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
 import { LiveRegistry } from './LiveRegistry';
+import { LiveSetupNotice } from './LiveSetupNotice';
 import { LiveTaskListSection } from './LiveTaskListSection';
 import {
   LIVE_APPROVAL_HEADING_ID,
@@ -2596,12 +2597,15 @@ export function LiveWorkspace({
           ]}
           emergencyActive={emergencyState?.active === true}
           banner={
-            error !== null ? (
-              <div className="sb-live-banner" role="alert" data-testid="live-error">
-                <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{error}</span>
-              </div>
-            ) : null
+            <>
+              <LiveSetupNotice key={`setup:${sessionId}`} apiBase={base} fetchImpl={sessionFetch} />
+              {error !== null ? (
+                <div className="sb-live-banner" role="alert" data-testid="live-error">
+                  <span className="ph ph-warning-circle" aria-hidden="true" />
+                  <span>{error}</span>
+                </div>
+              ) : null}
+            </>
           }
           left={
             <>

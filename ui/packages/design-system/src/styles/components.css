@@ -3254,6 +3254,32 @@ pre {
   color: var(--danger);
   margin-top: 2px;
 }
+.sb-live-setup {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warning);
+  border-radius: var(--r-panel, 10px);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sb-live-setup > .ph {
+  color: var(--warning);
+  margin-top: 2px;
+}
+.sb-live-setup h2 {
+  margin: 0;
+  font-size: 13px;
+}
+.sb-live-setup p,
+.sb-live-setup ul {
+  margin: 4px 0;
+}
 .sb-live-connbar {
   display: flex;
   flex-wrap: wrap;

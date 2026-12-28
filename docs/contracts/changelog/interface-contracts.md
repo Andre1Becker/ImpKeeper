@@ -93,3 +93,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 51 | 2026-12-28 | [0189](../../adr/0189-wp18-tasks-in-chat.md) | Tasks and approvals in the chat window; live product API mirror at version 21 | `7d47943` |
 | 52 | 2026-12-28 | [0190](../../adr/0190-wp18-task-proposals.md) | Task suggestions shown and started in the chat window; live product API mirror at version 22 | — |
 | 53 | 2026-12-28 | — | Confirmed result of a task started in chat shown in the chat window; live product API mirror at version 23 | `8474054` |
+| 54 | 2026-12-28 | — | Live view notice for unfinished first-run setup; live product API mirror at version 24 | — |

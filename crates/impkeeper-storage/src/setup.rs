@@ -73,6 +73,17 @@ impl SetupProgress {
     }
 }
 
+impl SetupPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not_started",
+            Self::Partial => "partial",
+            Self::AwaitingActivation => "awaiting_activation",
+            Self::Activated => "activated",
+        }
+    }
+}
+
 /// Read progress from a consistent SQLite snapshot, including on read-only
 /// connections. Legacy databases with no setup table count as not started.
 /// A query failure is not an invitation to start setup.
@@ -164,6 +175,11 @@ impl Database {
     /// The activation gate for task execution and record creation.
     pub fn require_setup_activated(&self) -> Result<(), StorageError> {
         require_activated(&self.conn)
+    }
+
+    /// Phase and missing step names only; see [`read_setup_progress`].
+    pub fn setup_progress(&self) -> Result<SetupProgress, StorageError> {
+        Ok(read_setup_progress(&self.conn)?)
     }
 
     /// `None` before the first step, also on a database older than schema 46.

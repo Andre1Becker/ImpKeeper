@@ -46,16 +46,16 @@ function open(answer: (call: Call) => unknown = () => undefined) {
     }
     if (init.method === 'POST') {
       return url.endsWith('/projects')
-        ? reply(201, { contract_version: 23, project: project('delta') })
-        : reply(201, { contract_version: 23, agent_profile: profile });
+        ? reply(201, { contract_version: 24, project: project('delta') })
+        : reply(201, { contract_version: 24, agent_profile: profile });
     }
     return url.endsWith('/projects')
       ? reply(200, {
-          contract_version: 23,
+          contract_version: 24,
           projects: [project('alpha'), project('beta'), project('gamma')],
           truncated: false,
         })
-      : reply(200, { contract_version: 23, agent_profiles: [profile], truncated: false });
+      : reply(200, { contract_version: 24, agent_profiles: [profile], truncated: false });
   }) as unknown as typeof fetch;
   render(
     <LiveRegistry

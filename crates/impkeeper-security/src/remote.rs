@@ -50,7 +50,7 @@ use crate::product_api::{
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
     PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
-    PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS,
+    PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_SETUP_KEYS,
     PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
     PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalPage,
@@ -1294,6 +1294,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "emergency-stop"]
             | ["api", "v1", "projects"]
             | ["api", "v1", "agent-profiles"]
+            | ["api", "v1", "setup"]
             | ["api", "v1", "auth", "session"]
     )
 }
@@ -2052,6 +2053,12 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && segments.as_slice() == ["api", "v1", "emergency-stop", "release"]
     {
         return handle_product_emergency_stop_release(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.as_slice() == ["api", "v1", "setup"]
+    {
+        return handle_product_setup(shared, request, auth, path);
     }
     if durable_product_mode(shared)
         && let ["api", "v1", collection @ ("projects" | "agent-profiles")] = segments.as_slice()
@@ -4917,6 +4924,39 @@ fn handle_product_emergency_stop_report(
             HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}))
         }
     }
+}
+
+/// Contract-version-24 first-run setup progress of the instance: owner only,
+/// read-only, phase and step names without any step detail.
+fn handle_product_setup(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let Some(Ok(body)) = shared
+        .product
+        .as_ref()
+        .map(|product| product.setup_progress())
+    else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    if !has_exact_keys(&body, &PRODUCT_SETUP_KEYS)
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    HttpResponse::json(200, body)
 }
 
 /// True when the named report list is present and holds at most
@@ -11417,7 +11457,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 23);
+            assert_eq!(value["contract_version"], 24);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11501,7 +11541,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 23);
+            assert_eq!(member["contract_version"], 24);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11723,7 +11763,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 23,
+                        "contract_version": 24,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -13216,6 +13256,75 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(audited, 2);
+        }
+
+        #[test]
+        fn product_api_setup_progress_is_owner_only_and_publishes_step_names() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 61);
+            let (server, cert_dir, _audit_dir) = start_product_server_with_scope(
+                clock.clone(),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 62))),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, _) = anonymous.send_raw("GET", "/api/v1/setup", &[], b"");
+            assert_eq!(status, 401);
+            let (status, _, _) = owner.send_raw("POST", "/api/v1/setup", &[], b"{}");
+            assert_eq!(status, 403, "read-only service serves no setup write");
+            let (status, _, _) = owner.send_raw("GET", "/api/v1/setup?x=1", &[], b"");
+            assert_eq!(status, 400);
+
+            for (role, expected) in [("member", 403), ("owner", 200)] {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = '{role}' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+                let (status, _, _) = owner.send_raw("GET", "/api/v1/setup", &[], b"");
+                assert_eq!(status, expected, "{role}");
+            }
+
+            let mut read = || {
+                let (status, _, body) = owner.send_raw("GET", "/api/v1/setup", &[], b"");
+                (status, serde_json::from_slice::<Value>(&body).unwrap())
+            };
+            let expect = |phase: &str, done: &[&str], missing: &[&str]| {
+                let body = json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "phase": phase,
+                    "done_steps": done,
+                    "missing_steps": missing,
+                });
+                (200, body)
+            };
+            let steps = impkeeper_storage::setup::SETUP_STEPS;
+            assert_eq!(read(), expect("not_started", &[], &steps));
+            let detail = json!({"mode": "PRIVATE_STEP_DETAIL"});
+            for (index, step) in steps.iter().enumerate() {
+                writer.complete_setup_step(step, &detail, NOW).unwrap();
+                let phase = if index + 1 == steps.len() {
+                    "awaiting_activation"
+                } else {
+                    "partial"
+                };
+                // Equality also proves that no detail or timestamp is sent.
+                assert_eq!(read(), expect(phase, &steps[..=index], &steps[index + 1..]));
+            }
+            writer.activate_setup(NOW).unwrap();
+            assert_eq!(read(), expect("activated", &steps, &[]));
+
+            rusqlite::Connection::open(&db_path)
+                .unwrap()
+                .execute_batch("DROP TABLE setup_steps")
+                .unwrap();
+            assert_eq!(read(), (503, json!({"error": "source_unavailable"})));
+            server.shutdown();
         }
 
         /// A second writer stores a profile the API itself would refuse.
@@ -19305,6 +19414,7 @@ mod tests {
                 ("POST", "/api/v1/admin/device-enrollments/reissue"),
                 ("POST", "/api/v1/admin/interactive-grants"),
                 ("POST", "/api/v1/admin/interactive-grants/revoke"),
+                ("GET", "/api/v1/setup"),
                 ("GET", "/api/v1/emergency-stop"),
                 ("POST", "/api/v1/emergency-stop"),
                 ("POST", "/api/v1/emergency-stop/release"),

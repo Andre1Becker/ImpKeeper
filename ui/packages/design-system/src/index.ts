@@ -9,6 +9,8 @@ export * from './events';
 export * from './live-devices';
 export * from './components/LiveDevices';
 export * from './live-registry';
+export * from './live-setup';
+export { LiveSetupNotice, type LiveSetupNoticeProps } from './components/LiveSetupNotice';
 export * from './components/LiveRegistry';
 export * from './replay';
 export * from './activity';

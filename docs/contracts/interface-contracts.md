@@ -2,6 +2,8 @@
 
 The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
 
+**Interface contract 54 (2026-12-28):** the live view reads [setup progress](product-api-contracts.md#get-apiv1setup-contract-version-24) once per connection and on `Check again` (`parseLiveSetup`: exact four keys, known steps in setup order, phase consistent with the lists). While the phase is `partial` or `awaiting_activation` it shows a notice with the missing step names and the terminal command `impkeeper setup --db <state database> --audit-db <audit database>`; for `activated` and `not_started` it shows nothing. `source_unavailable` or an invalid body shows `Setup state unavailable`. The notice is a named region inside a polite live region. Product API 24.
+
 **Interface contract 53 (2026-12-28):** the chat window shows the [confirmed report result](interface-live-contracts.md#tasks-and-approvals-in-chat) of a task started from the conversation. The live product API mirror is version 23.
 
 **Interface contract 52 (2026-12-28, [ADR 0190](../adr/0190-wp18-task-proposals.md)):** the chat window shows [task suggestions](interface-live-contracts.md#tasks-and-approvals-in-chat) and lets the owner start them. The live product API mirror is version 22.
@@ -19,10 +21,10 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 53` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 23` |
+| Interface contract | `UI_CONTRACT_VERSION = 54` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 24` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 53, 2026-12-28: confirmed task results in the chat window |
+| Latest change | Version 54, 2026-12-28: live setup notice |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -46,7 +48,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 53` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 54` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.

@@ -1553,7 +1553,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 23);
+    assert_eq!(extensions_list_value["contract_version"], 24);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1564,8 +1564,12 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "no body canary in extensions golden"
     );
 
+    let setup = get(addr, "/api/v1/setup", Some(&cookie), None);
+    assert_eq!(setup.status, 200, "setup progress");
+
     server.shutdown();
     Ok(json!({
+        "setup": response_record(&setup),
         "submit_bad_csrf": response_record(&submit_bad_csrf),
         "submit_invalid_body": response_record(&submit_invalid),
         "submit_missing_goal": response_record(&submit_missing_goal),

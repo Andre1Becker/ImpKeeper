@@ -43,7 +43,12 @@ test.beforeEach(async ({ page }) => {
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (message) => {
     // These mocks serve no conversations: the chat's one list read answers 404.
-    if (message.type() === 'error' && !message.location().url.endsWith('/conversations')) {
+    if (
+      message.type() === 'error' &&
+      !message.location().url.endsWith('/conversations') &&
+      // Nor setup progress, so the setup notice stays hidden.
+      !message.location().url.endsWith('/api/v1/setup')
+    ) {
       consoleErrors.push(message.text());
     }
   });
@@ -92,7 +97,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 23,
+    contract_version: 24,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -116,7 +121,7 @@ function writeBody(key: string): unknown {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 23,
+    contract_version: 24,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -187,7 +192,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 23,
+            contract_version: 24,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -292,6 +297,7 @@ test('live workspace connects, replays with cursor reconnect, keeps drafts and s
       (url) =>
         url === '/api/v1/auth/session' ||
         url === '/api/v1/auth/enroll' ||
+        url === '/api/v1/setup' ||
         url === `/api/v1/projects/${golden.project_id}/tasks` ||
         url === `/api/v1/projects/${golden.project_id}/conversations` ||
         url === expectedEventPath,
@@ -336,7 +342,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 23,
+            contract_version: 24,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -432,7 +438,7 @@ test('live writer submits a task after explicit confirmation without a password'
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 23,
+            contract_version: 24,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -445,7 +451,7 @@ test('live writer submits a task after explicit confirmation without a password'
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -534,6 +540,7 @@ test('live writer submits a task after explicit confirmation without a password'
     paths.filter(
       (pathname) =>
         pathname !== '/api/v1/auth/enroll' &&
+        pathname !== '/api/v1/setup' &&
         pathname !== `/api/v1/projects/${golden.project_id}/conversations` &&
         pathname !== `/api/v1/projects/${golden.project_id}/tasks` &&
         !pathname.startsWith(`/api/v1/projects/${golden.project_id}/tasks/`),
@@ -580,7 +587,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -746,7 +753,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -932,6 +939,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === '/api/v1/auth/session' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
@@ -1033,7 +1041,7 @@ test('live steering sends note-only steering only after confirmation and passes 
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1222,6 +1230,7 @@ test('live steering sends note-only steering only after confirmation and passes 
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === '/api/v1/auth/session' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
@@ -1267,7 +1276,7 @@ test('live steering sends invalidation-only steering only after confirmation and
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1418,6 +1427,7 @@ test('live steering sends invalidation-only steering only after confirmation and
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
@@ -1462,7 +1472,7 @@ test('live emergency stop loads on demand and activates or releases only after c
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1645,6 +1655,7 @@ test('live emergency stop loads on demand and activates or releases only after c
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
@@ -1726,7 +1737,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2062,6 +2073,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === '/api/v1/auth/session' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
@@ -2129,7 +2141,7 @@ test('live route scope loads on demand and changes only after confirmation and p
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2488,6 +2500,7 @@ test('live route scope loads on demand and changes only after confirmation and p
     paths.every(
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/setup' ||
         pathname === '/api/v1/auth/session' ||
         pathname === `/api/v1/projects/${golden.project_id}/conversations` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
@@ -2709,7 +2722,9 @@ test('live cursor retention resumes the stored cursor on reload without duplicat
   expect(
     requests.every(
       (entry) =>
-        entry.startsWith('GET /api/v1/projects/') || entry.startsWith('POST /api/v1/auth/enroll'),
+        entry.startsWith('GET /api/v1/projects/') ||
+        entry === 'GET /api/v1/setup' ||
+        entry.startsWith('POST /api/v1/auth/enroll'),
     ),
   ).toBe(true);
   expect(streamCalls).toBeGreaterThanOrEqual(3);
@@ -2763,7 +2778,7 @@ test('live extensions panel loads on demand, stays read-only and passes accessib
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 23,
+          contract_version: 24,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -3212,7 +3227,7 @@ async function installOpenStream(
   await page.route(/\/results\/\d+$/, (route) =>
     route.fulfill({
       json: {
-        contract_version: 23,
+        contract_version: 24,
         project_id: golden.project_id,
         task_id: golden.task_id,
         seq: Number(route.request().url().split('/').at(-1)),
@@ -3245,7 +3260,7 @@ async function installOpenStream(
       .map(
         (seq) =>
           `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
-            contract_version: 23,
+            contract_version: 24,
             cursor: `v1.anchor-${taskId}-${seq}`,
             event: {
               seq,
@@ -3522,7 +3537,7 @@ test('live task stream shows a confirmed tool result without moving the reader',
     await held;
     await route.fulfill({
       json: {
-        contract_version: 23,
+        contract_version: 24,
         project_id: golden.project_id,
         task_id: golden.task_id,
         seq: 12,
@@ -3781,4 +3796,36 @@ test('the owner pairs a phone and manages devices by keyboard with two-step conf
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('live view names the unfinished setup steps on a phone width', async ({ page }) => {
+  await installLiveRoutes(page);
+  await page.route(/\/api\/v1\/setup$/, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        contract_version: 24,
+        phase: 'partial',
+        done_steps: ['deployment_mode', 'owner_authentication'],
+        missing_steps: ['vault', 'agent_profiles', 'projects'],
+      }),
+    }),
+  );
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+
+  const notice = page.getByRole('region', { name: 'Setup is not finished' });
+  await expect(notice).toBeVisible();
+  await expect(notice.getByRole('listitem')).toHaveText(['Vault', 'Agent profiles', 'Projects']);
+  await expect(notice).toContainText('impkeeper setup --db');
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .include('[data-testid="live-setup-notice"]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
 });
