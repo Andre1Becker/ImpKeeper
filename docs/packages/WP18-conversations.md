@@ -149,6 +149,24 @@ Recorded before implementation under the standing owner approval.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
+## Slice 5d proposal — confirmed task results in the chat history
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** A reply request carries the confirmed result of the completed tasks of its conversation, so a follow-up question can use it. The result is read by the code behind the task entry's `result` key (same validation, size bound and redaction) at send time.
+
+**Non-goals.** Storing the task's model answer or a copy of the result, sending goals, progress or other task content, new tools, routes or task types, schema or UI changes.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md#results-in-the-history). The results form one labelled block of untrusted data at the end of the single system message, so no message is added in any wire family and nothing appears as the owner's or the model's words (ADR 0191). The block counts toward the history byte bound. Product API contract 23, UI contract 53 and SQLite schema 45 unchanged: no record or response shape changes.
+
+**Exposure finding.** A completed task's run already sent these three values to a provider as the result of its tool call. The reply goes to the service's own route, account and credential reference, which the task runs use, after the reply's preset, route policy, consent and emergency-stop checks. A result is additionally left out unless the reply's route also passes the gates with the task's id as task scope, so a task-scoped route policy is not widened by the conversation. No permission or data class is added. Two differences remain: the reply model may be another `--chat-model` of the same route (with its own consent check), and a task that ran on a failover route may have sent the values only there.
+
+**Allowed files.** `crates/impkeeper-orchestrator/src/chat.rs`, `crates/impkeeper-cli/tests/conversations.rs`, the conversation contracts, ADR 0191 with its index row, and this brief.
+
+**Acceptance checks.** Real `serve`, loopback provider: the follow-up request holds no result before confirmation; it holds the confirmed result after completion and after a restart; another conversation's request does not; an unsupported receipt is left out and the reply completes. Format, clippy with `-D warnings`, the conversations target and CI pass.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
