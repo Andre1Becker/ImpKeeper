@@ -1,12 +1,13 @@
 //! Durable first-run setup record (WP01, setup contracts). Steps are recorded
 //! one by one; a completed step never changes and activation is final.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::db::Database;
+use crate::error::StorageError;
 
 pub const SETUP_RECORD_VERSION: u32 = 1;
 /// The mandatory steps (Q299) in the order they run; activation follows them.
@@ -59,7 +60,34 @@ pub enum SetupError {
     Sqlite(#[from] rusqlite::Error),
 }
 
+/// Refuses with `setup.incomplete` while a setup record exists without
+/// activation. No record means no restriction; a record that cannot be read is
+/// an error, so callers fail closed.
+pub(crate) fn require_activated(conn: &Connection) -> Result<(), StorageError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'setup_record')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM setup_record WHERE activated_at IS NULL)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(StorageError::SetupIncomplete);
+    }
+    Ok(())
+}
+
 impl Database {
+    /// The activation gate for task execution and record creation.
+    pub fn require_setup_activated(&self) -> Result<(), StorageError> {
+        require_activated(&self.conn)
+    }
+
     /// `None` before the first step, also on a database older than schema 46.
     pub fn setup_record(&self) -> Result<Option<SetupRecord>, SetupError> {
         // One snapshot for the record and its steps.

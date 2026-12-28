@@ -262,6 +262,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Drift(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
+            Self::Storage(StorageError::SetupIncomplete) => "setup.incomplete",
             Self::Storage(StorageError::Resource(reason)) => reason,
             Self::Storage(StorageError::Impact(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,

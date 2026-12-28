@@ -12,6 +12,7 @@ use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
 use impkeeper_storage::db::Database;
+use impkeeper_storage::error::StorageError;
 use impkeeper_storage::registry::{
     AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, paths_overlap,
 };
@@ -166,6 +167,7 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
         }
         ProjectCommand::New(new) => new,
     };
+    require_activated(&new.target, "project new")?;
     if new.manifest.is_none() {
         let flags = [
             ("--name", new.name.is_some()),
@@ -239,6 +241,37 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
     )
 }
 
+/// Q303: no record is created for a user before setup is activated. `setup`
+/// itself calls the audited creations below directly.
+fn require_activated(target: &Target, command: &str) -> Result<(), Failure> {
+    if !target.db.exists() {
+        return Ok(());
+    }
+    let Err(error) = read(&target.db)?.require_setup_activated() else {
+        return Ok(());
+    };
+    if !matches!(error, StorageError::SetupIncomplete) {
+        return Err("setup_record_unavailable".into());
+    }
+    // The audit never goes into the state database.
+    let separate = std::path::absolute(&target.db)? != std::path::absolute(&target.audit_db)?;
+    if !target.dry_run && separate {
+        AuditLog::open(&target.audit_db, Arc::new(SystemClock))
+            .and_then(|audit| {
+                audit.append(AuditInput {
+                    project_id: None,
+                    actor: "operator-host".into(),
+                    action: AuditAction::BlockedAction,
+                    target: command.into(),
+                    outcome: "denied".into(),
+                    detail: json!({"reason": "setup.incomplete"}),
+                })
+            })
+            .map_err(|_| "setup.incomplete (audit write failed)")?;
+    }
+    Err("setup.incomplete".into())
+}
+
 /// Field flags replace the questions only when the required ones are all given.
 fn require_options(flags: &[(&str, bool)]) -> Result<(), Failure> {
     match flags.iter().find(|f| !f.1) {
@@ -283,6 +316,7 @@ pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
         }
         ProfileCommand::New(new) => new,
     };
+    require_activated(&new.target, "profile new")?;
     if new.manifest.is_none() {
         let others = [
             &new.slug,

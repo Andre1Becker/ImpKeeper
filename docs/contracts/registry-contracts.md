@@ -78,7 +78,7 @@ Creation writes a `policy_change` entry `started` (actor `operator-host`) before
 
 - `GET` returns `{contract_version, projects|agent_profiles, truncated}`, at most 200 records by slug.
 - `POST` takes the draft as JSON with the manifest field names and returns `201 {contract_version, project|agent_profile, audit_recorded}`; `audit_recorded: false` means the record exists but its `allowed` entry failed. A `root` is a path on the service host.
-- Errors: `invalid_body`, `invalid_name`, `invalid_slug`, `invalid_root`, `invalid_policy_preset`, `invalid_autonomy_level`, `invalid_instructions`, `invalid_preferred_model`, `secret_in_record`, `invalid_query` (`400`), `unknown_agent_profile`, `already_exists`, `project_has_state` (`409`), `owner_required` (`403`), `source_unavailable` (`503`). A draft the redactor would change is `invalid_body`. A response redacts affected values per record.
+- Errors: `invalid_body`, `invalid_name`, `invalid_slug`, `invalid_root`, `invalid_policy_preset`, `invalid_autonomy_level`, `invalid_instructions`, `invalid_preferred_model`, `secret_in_record`, `invalid_query` (`400`), `unknown_agent_profile`, `already_exists`, `project_has_state`, `setup.incomplete` (`409`, [before setup activation](setup-contracts.md#activation-enforcement)), `owner_required` (`403`), `source_unavailable` (`503`). A draft the redactor would change is `invalid_body`. A response redacts affected values per record.
 - Creation is audited as for the CLI, with the device id as actor. A refused draft has a `blocked_action` entry only.
 
 Creating a project grants no session any project: the routes under `/api/v1/projects/{project}/…` still answer only for the service's configured `allowed_projects`.

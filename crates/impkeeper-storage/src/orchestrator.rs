@@ -441,6 +441,7 @@ impl Database {
     ) -> Result<Option<Task>, StorageError> {
         validate_token("project_id", project_id)?;
         crate::emergency_stop::require_emergency_not_active(&self.conn)?;
+        crate::setup::require_activated(&self.conn)?;
         let Some(task_id) = claimable_task_id(&self.conn, project_id, now)? else {
             return Ok(None);
         };
@@ -502,6 +503,7 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::emergency_stop::require_emergency_not_active(&tx)?;
+        crate::setup::require_activated(&tx)?;
         let now = clock.now_unix_seconds();
         if let Some(requested) = queued_task_id
             && load_task(&tx, project_id, requested)?.status != TaskStatus::Queued

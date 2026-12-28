@@ -13185,6 +13185,39 @@ mod tests {
             assert!(details.last().unwrap().1.contains("\"adopted\":true"));
         }
 
+        #[test]
+        fn product_api_registry_is_refused_until_setup_is_activated() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 61);
+            writer
+                .complete_setup_step("deployment_mode", &json!({"mode": "local"}), NOW)
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            for path in ["/api/v1/projects", "/api/v1/agent-profiles"] {
+                let (status, _, body) = owner.send_raw("POST", path, &[], br#"{"name":"Helper"}"#);
+                assert_eq!(
+                    (status, serde_json::from_slice::<Value>(&body).unwrap()),
+                    (409, json!({"error": "setup.incomplete"}))
+                );
+            }
+            assert!(!writer.has_agent_profile("helper").unwrap());
+            let audited: i64 = rusqlite::Connection::open(audit_dir.path().join("audit.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'blocked_action' AND detail_json LIKE '%setup.incomplete%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(audited, 2);
+        }
+
         /// A second writer stores a profile the API itself would refuse.
         fn writer_registry(db_path: &Path, clock: &Arc<FixedClock>, instructions: &str) {
             let draft = impkeeper_storage::registry::AgentProfileDraft {

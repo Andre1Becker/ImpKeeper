@@ -131,8 +131,25 @@ Result (2026-12-28, fixture-backed): local `doctor` 26/26, `setup_cli` 10/10, `s
 
 Accepted 2026-12-28 under the standing owner approval: PR #13, CI run `52290792738`, all four jobs green. Fixture evidence only; no independent review. This closes neither the Round 25 remainder nor a gate.
 
+## Slice 6 — activation enforcement
+
+Status: implemented, awaiting independent review.
+
+**Objective.** While a setup record exists without activation (Q300, Q303), claim and run no task and refuse `project new`, `profile new` and the product API project and agent profile creation. Queued tasks stay queued; the reason is `setup.incomplete`.
+
+**Non-goals.** No schema migration or contract version bump; chat replies; starting the wizard; restricting installations without a setup record.
+
+**Allowed files.** Storage setup/claim code, the runner and service, the registry CLI and product API registry path, their focused tests, the setup, runner and registry/product API contracts, this brief and the status indexes.
+
+**Acceptance checks.** `crates/impkeeper-cli/tests/setup_activation.rs` (partial setup: `serve` and `run` execute nothing and the task stays queued, creation refused and audited; after activation the same task completes and creation works; unreadable record fails closed); existing runner, service, registry and setup tests (no record: unchanged); `product_api_registry_is_refused_until_setup_is_activated`.
+
+**Budget.** One session, fixtures only, no live provider calls, no paid services.
+
+**Deviation from Q297/Q300/Q303 (coordinator's choice, open).** An installation with no setup record, which includes all existing installs, behaves as before. Only a started, unactivated setup restricts it.
+
 ## Slice history
 
+- [Activation enforcement](#slice-6--activation-enforcement) — implemented with fixture evidence, awaiting independent review
 - [Closing `doctor` run of `setup`](#slice-5--closing-doctor-run-of-impkeeper-setup) — 2026-12-28, fixture evidence
 
 - [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence

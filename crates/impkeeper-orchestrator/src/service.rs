@@ -313,6 +313,12 @@ fn discover(
                 reason: "emergency_stop_active",
             });
         }
+        // Likewise while setup is not activated: queued tasks wait (Q300).
+        Err(StorageError::SetupIncomplete) => {
+            return Ok(Discovery::Halted {
+                reason: "setup.incomplete",
+            });
+        }
         Err(err) => return Err(err.into()),
     };
     let head_id = head.as_ref().map(|task| task.task_id.clone());

@@ -377,6 +377,7 @@ fn storage_label(error: &StorageError) -> &'static str {
         StorageError::Redaction(_) => "redaction_failed",
         StorageError::InvalidTaskTransition { .. } => "invalid_transition",
         StorageError::Emergency(label) => label,
+        StorageError::SetupIncomplete => "setup.incomplete",
         _ => "storage_error",
     }
 }
@@ -1722,6 +1723,9 @@ fn run_invocation(
             return Err(RunnerError::InvalidInput("failover_config"));
         }
     }
+
+    // Nothing is created, reclaimed or resumed before activation (Q300).
+    orch.database().require_setup_activated()?;
 
     let mut phase = Phase::Fresh;
     let existing = match orch

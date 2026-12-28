@@ -132,6 +132,8 @@ pub const PRODUCT_ERROR_VERSION_CONFLICT: &str = "version_conflict";
 pub const PRODUCT_ERROR_INVALID_TRANSITION: &str = "invalid_transition";
 pub const PRODUCT_ERROR_MISSING_CHECKPOINT: &str = "missing_checkpoint";
 pub const PRODUCT_ERROR_CONTROL_BLOCKED: &str = "control_blocked";
+/// Registry creation before first-run setup is activated.
+pub const PRODUCT_ERROR_SETUP_INCOMPLETE: &str = "setup.incomplete";
 /// Same fixed label as the trusted-host emergency-stop path (ADR 0162).
 pub const PRODUCT_ERROR_GRANT_REVOKE_FAILED: &str = "emergency_stop_grant_revoke_failed";
 /// The global emergency stop is active, so the write is refused.
@@ -1928,6 +1930,14 @@ impl ProductControlSource for StorageProductControl {
         draft: Value,
     ) -> Result<Value, ProductRegistryError> {
         let db = self.db.lock().map_err(|_| REGISTRY_UNAVAILABLE)?;
+        // Q303: refused, and audited by the route, before anything is planned.
+        db.require_setup_activated().map_err(|error| match error {
+            StorageError::SetupIncomplete => ProductRegistryError {
+                status: 409,
+                label: PRODUCT_ERROR_SETUP_INCOMPLETE,
+            },
+            _ => REGISTRY_UNAVAILABLE,
+        })?;
         let now = self.clock.now_unix_seconds();
         Ok(match collection {
             RegistryCollection::Projects => {

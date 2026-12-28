@@ -10,7 +10,19 @@
 
 ## Scope
 
-The non-interactive first-run setup, its durable record and its read-only status. Only [`doctor`](doctor-contracts.md) reads the record: the service, the runtime and `project new`/`profile new` work without it.
+The non-interactive first-run setup, its durable record, its read-only status and the activation enforcement below. [`doctor`](doctor-contracts.md) reports the record.
+
+## Activation enforcement
+
+While a setup record exists with no activation (Q300, Q303), the refusal label is `setup.incomplete`:
+
+- No task is claimed or run. The check sits in the claim-head transaction and its read-only peek. `impkeeper serve` reports `busy` ticks with reason `setup.incomplete` and keeps polling; it also wakes no waiting task. `impkeeper run` fails with that label before it creates, reclaims or resumes a task. Queued tasks stay queued.
+- `project new` and `profile new` (flags, manifest, terminal wizard, also `--dry-run`) and the product API project and agent profile `POST` routes (`409 {"error":"setup.incomplete"}`) write no record or directory. The refusal has a `blocked_action` audit entry with outcome `denied`; a CLI `--dry-run` writes none.
+- `setup`, its resume, `setup status`, `doctor`, reads and listings are not restricted.
+
+A record that cannot be read refuses the same operations (CLI `setup_record_unavailable` or a storage error, product API `503 source_unavailable`).
+
+An installation with no setup record is not restricted. This deviates from Q297/Q300/Q303 and is open. Chat replies are not task execution and stay allowed; whether activation should gate them is open. Work already holding a lease when a setup record first appears is not interrupted.
 
 ## CLI
 
@@ -89,8 +101,8 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Open
 
-Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs` and `setup_wizard.rs` (pseudo-terminal).
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` (pseudo-terminal) and `setup_activation.rs`; `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.
