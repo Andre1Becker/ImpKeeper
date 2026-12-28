@@ -27,6 +27,7 @@ mod mcp_fixture;
 mod orchestrator_fixture;
 mod pair;
 mod pool_fixture;
+mod prompt;
 mod provider_consent;
 mod provider_fixture;
 mod provider_route;

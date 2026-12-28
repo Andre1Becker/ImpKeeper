@@ -3,11 +3,11 @@
 //! Recorded steps are not asked again.
 
 use std::fs::OpenOptions;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use impkeeper_security::secret_input::{prompt_terminal_line, validate_passphrase_text};
+use impkeeper_security::secret_input::validate_passphrase_text;
 use impkeeper_storage::registry::{AgentProfileDraft, POLICY_PRESETS};
 use impkeeper_storage::setup::SetupRecord;
 use serde_json::Value;
@@ -15,43 +15,8 @@ use toml::{Table, Value as Toml};
 use zeroize::Zeroizing;
 
 use super::{Failure, LIST_LIMIT, Plan, lock, read_only, stored_record};
+use crate::prompt::{ask, choose, discard_input, line, require_terminal};
 use crate::registry_command::MANIFEST_VERSION;
-
-fn line(prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Failure> {
-    prompt_terminal_line(libc::STDIN_FILENO, prompt, hidden)
-        .map_err(|_| "terminal unreadable")?
-        .ok_or_else(|| "setup_aborted".into())
-}
-
-/// The trimmed answer, or the default for an empty one. Without a default the
-/// question is repeated.
-fn ask(question: &str, default: Option<&str>) -> Result<String, Failure> {
-    let prompt = match default {
-        Some(default) => format!("{question} [{default}]: "),
-        None => format!("{question}: "),
-    };
-    loop {
-        let answer = line(&prompt, false)?;
-        let answer = answer.trim();
-        if !answer.is_empty() {
-            return Ok(answer.to_string());
-        }
-        if let Some(default) = default {
-            return Ok(default.to_string());
-        }
-    }
-}
-
-fn choose(question: &str, choices: &[&str], default: &str) -> Result<String, Failure> {
-    let question = format!("{question} ({})", choices.join("/"));
-    loop {
-        let answer = ask(&question, Some(default))?;
-        if choices.contains(&answer.as_str()) {
-            return Ok(answer);
-        }
-        eprintln!("Please answer one of: {}", choices.join(", "));
-    }
-}
 
 fn new_passphrase() -> Result<Zeroizing<String>, Failure> {
     loop {
@@ -152,9 +117,7 @@ fn stored_projects(db: &Path, slugs: &[String]) -> Result<Vec<Toml>, Failure> {
 }
 
 pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Failure> {
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-        return Err("terminal_required: use --manifest without a terminal".into());
-    }
+    require_terminal()?;
     let record = stored_record(db)?;
     let record = record.as_ref();
     if record.is_some_and(|r| r.activated_at.is_some()) {
@@ -260,9 +223,7 @@ pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Fa
             passphrase_file.display()
         );
     }
-    // Lines pasted earlier must not answer the confirmation.
-    // SAFETY: only discards unread terminal input.
-    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+    discard_input();
     if choose("Apply and activate", &["y", "n"], "n")? != "y" {
         return Err("activation_not_confirmed".into());
     }

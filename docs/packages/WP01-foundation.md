@@ -105,6 +105,16 @@ Recorded before implementation under the standing owner approval.
 
 Result (2026-12-28, fixture-backed): PR #11, CI run `52279697481` with all four jobs green. Local: doctor tests 26/26, fmt and CLI clippy `-D warnings` clean. Independent review approved; its one low finding (stale contract sentence) is fixed. Open nits: a damaged schema-46 database without `setup_record` reports `not_started`; no pre-46 doctor test. Accepted under the standing owner approval.
 
+## Slice 4 — `project new` and `profile new` terminal wizards proposal
+
+Recorded before implementation under the standing owner approval.
+
+- Objective ([Q302–Q304](../round-25-decisions.md)): `impkeeper project new` and `profile new` without field flags and `--manifest` ask on a terminal, show the validated records, ask for confirmation and create them through the existing validation and audit. A new project selects, copies or newly creates its agent profile; `profile new` creates or copies one. Without a terminal the call is refused and writes nothing.
+- Non-goals: refusing creation before setup activation (Q303, existing installations keep working); budget and routing overrides and knowledge indexing (Q304, no stored fields yet); UI; new schema, API or manifest keys.
+- Allowed files: `crates/impkeeper-cli`, `docs/contracts/registry-contracts.md`, this brief and indexes.
+- Acceptance checks (pseudo-terminal): project with a new profile; project with a copied profile; profile copy; a declined review writes nothing; no terminal is refused; partial flags are refused; `registry_cli`, `setup_wizard`, fmt and clippy.
+- Budget: one implementation session, one independent review; fixtures only, no live calls.
+
 ## Slice history
 
 - [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence

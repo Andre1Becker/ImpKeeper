@@ -18,6 +18,8 @@ use impkeeper_storage::registry::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod wizard;
+
 type Failure = Box<dyn std::error::Error>;
 
 pub(crate) const MANIFEST_VERSION: u32 = 1;
@@ -56,7 +58,7 @@ pub struct ProjectArgs {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Create a project from flags or a manifest.
+    /// Create a project from flags, a manifest or terminal questions.
     New(NewProject),
     /// List projects.
     List {
@@ -71,18 +73,18 @@ struct NewProject {
     target: Target,
     #[arg(long, conflicts_with_all = ["name", "slug", "root", "policy_preset", "agent_profile", "adopt"])]
     manifest: Option<PathBuf>,
-    #[arg(long, required_unless_present = "manifest")]
+    #[arg(long)]
     name: Option<String>,
     /// Project id; derived from the name when absent.
     #[arg(long)]
     slug: Option<String>,
     /// Existing directory, or a new one inside an existing directory.
-    #[arg(long, required_unless_present = "manifest")]
+    #[arg(long)]
     root: Option<String>,
     /// local_only, approved_providers, standard or restricted.
-    #[arg(long, required_unless_present = "manifest")]
+    #[arg(long)]
     policy_preset: Option<String>,
-    #[arg(long, required_unless_present = "manifest")]
+    #[arg(long)]
     agent_profile: Option<String>,
     /// Take over state already stored under this project id.
     #[arg(long)]
@@ -97,7 +99,7 @@ pub struct ProfileArgs {
 
 #[derive(Debug, Subcommand)]
 enum ProfileCommand {
-    /// Create an agent profile from flags or a manifest.
+    /// Create an agent profile from flags, a manifest or terminal questions.
     New(NewProfile),
     /// List agent profiles.
     List {
@@ -112,7 +114,7 @@ struct NewProfile {
     target: Target,
     #[arg(long, conflicts_with_all = ["name", "slug", "instructions", "preferred_model", "autonomy_level"])]
     manifest: Option<PathBuf>,
-    #[arg(long, required_unless_present = "manifest")]
+    #[arg(long)]
     name: Option<String>,
     #[arg(long)]
     slug: Option<String>,
@@ -164,6 +166,18 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
         }
         ProjectCommand::New(new) => new,
     };
+    if new.manifest.is_none() {
+        let flags = [
+            ("--name", new.name.is_some()),
+            ("--root", new.root.is_some()),
+            ("--policy-preset", new.policy_preset.is_some()),
+            ("--agent-profile", new.agent_profile.is_some()),
+        ];
+        if flags.iter().all(|f| !f.1) && new.slug.is_none() && !new.adopt {
+            return wizard::project(&new.target);
+        }
+        require_options(&flags)?;
+    }
     let (mut drafts, base) = match &new.manifest {
         Some(path) => {
             let manifest = manifest(path)?;
@@ -225,6 +239,14 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
     )
 }
 
+/// Field flags replace the questions only when the required ones are all given.
+fn require_options(flags: &[(&str, bool)]) -> Result<(), Failure> {
+    match flags.iter().find(|f| !f.1) {
+        Some((flag, _)) => Err(format!("missing_option: {flag}").into()),
+        None => Ok(()),
+    }
+}
+
 /// One audited creation of a validated project.
 pub(crate) fn create_project(
     db: &mut Database,
@@ -261,6 +283,18 @@ pub fn profile(args: ProfileArgs) -> Result<Value, Failure> {
         }
         ProfileCommand::New(new) => new,
     };
+    if new.manifest.is_none() {
+        let others = [
+            &new.slug,
+            &new.instructions,
+            &new.preferred_model,
+            &new.autonomy_level,
+        ];
+        if new.name.is_none() && others.iter().all(|o| o.is_none()) {
+            return wizard::profile(&new.target);
+        }
+        require_options(&[("--name", new.name.is_some())])?;
+    }
     let drafts = match &new.manifest {
         Some(path) => {
             let manifest = manifest(path)?;
@@ -352,6 +386,16 @@ fn apply<T: Serialize>(
     if target.dry_run {
         return Ok(json!({"dry_run": true, "create": {section: planned}}));
     }
+    apply_report(target, |db, audit, incomplete| {
+        Ok(json!({section: write(db, audit, incomplete)?}))
+    })
+}
+
+/// Opens both databases, writes and reports what was created.
+fn apply_report(
+    target: &Target,
+    write: impl FnOnce(&mut Database, &AuditLog, &mut Vec<String>) -> Result<Value, Failure>,
+) -> Result<Value, Failure> {
     if std::path::absolute(&target.db)? == std::path::absolute(&target.audit_db)? {
         return Err("audit database must differ from the state database".into());
     }
@@ -360,7 +404,7 @@ fn apply<T: Serialize>(
     let mut db = Database::open_migrated(&target.db, &SystemClock, &mut SystemRandom)?;
     let mut incomplete = Vec::new();
     let created = write(&mut db, &audit, &mut incomplete)?;
-    let mut report = json!({"dry_run": false, "created": {section: created}});
+    let mut report = json!({"dry_run": false, "created": created});
     if !incomplete.is_empty() {
         eprintln!(
             "warning: created, but the audit entry after the write failed: {}",

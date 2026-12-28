@@ -1,14 +1,16 @@
 //! `impkeeper setup` without a manifest, on a pseudo-terminal.
 
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
+
+#[path = "support/pty.rs"]
+mod pty;
+use pty::Session;
 
 const PASSPHRASE: &str = "canary-passphrase-7f3a9c1e5b";
 const BINARY: &str = env!("CARGO_BIN_EXE_impkeeper");
@@ -20,91 +22,15 @@ fn fixture() -> TempDir {
     dir
 }
 
-struct Session {
-    child: Child,
-    master: File,
-    slave: File,
-    seen: String,
-    read: usize,
+fn start(dir: &Path) -> Session {
+    Session::start(dir, &ARGS)
 }
 
-impl Session {
-    fn start(dir: &Path) -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: both descriptors are writable; the other arguments are optional.
-        let opened = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        assert_eq!(opened, 0, "openpty");
-        // SAFETY: openpty returned two descriptors that nothing else owns.
-        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        let child = Command::new(BINARY)
-            .current_dir(dir)
-            .args(ARGS)
-            .stdin(slave.try_clone().expect("stdin"))
-            .stderr(slave.try_clone().expect("stderr"))
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn");
-        Self {
-            child,
-            master,
-            slave,
-            seen: String::new(),
-            read: 0,
-        }
-    }
-
-    /// Waits until the terminal shows `text` after the previous match.
-    fn expect(&mut self, text: &str) {
-        loop {
-            if let Some(found) = self.seen[self.read..].find(text) {
-                self.read += found + text.len();
-                return;
-            }
-            let mut ready = libc::pollfd {
-                fd: self.master.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            let polled = unsafe { libc::poll(&mut ready, 1, 30_000) };
-            assert_eq!(polled, 1, "no {text:?} in {:?}", self.seen);
-            let mut buffer = [0; 4096];
-            let n = self.master.read(&mut buffer).expect("terminal");
-            self.seen.push_str(&String::from_utf8_lossy(&buffer[..n]));
-        }
-    }
-
-    fn answer(&mut self, prompt: &str, text: &str) {
-        self.expect(prompt);
-        writeln!(self.master, "{text}").expect("answer");
-    }
-
-    fn echoes(&self) -> bool {
-        // SAFETY: a zeroed termios is a valid output buffer.
-        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
-        // SAFETY: the slave descriptor is open.
-        let read = unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut settings) };
-        assert_eq!(read, 0);
-        settings.c_lflag & libc::ECHO != 0
-    }
-
-    /// The exit status, standard output and everything shown.
-    fn finish(mut self, last: &str) -> (bool, String, String) {
-        self.expect(last);
-        let output = self.child.wait_with_output().expect("wait");
-        assert!(!self.seen.contains(PASSPHRASE), "{}", self.seen);
-        let stdout = String::from_utf8(output.stdout).expect("stdout");
-        assert!(!stdout.contains(PASSPHRASE));
-        (output.status.success(), stdout, self.seen)
-    }
+fn finish(session: Session, last: &str) -> (bool, String, String) {
+    let (success, stdout, shown) = session.finish(last);
+    assert!(!shown.contains(PASSPHRASE), "{shown}");
+    assert!(!stdout.contains(PASSPHRASE));
+    (success, stdout, shown)
 }
 
 fn answers_before_passphrase(session: &mut Session) {
@@ -136,20 +62,20 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn a_declined_or_abandoned_wizard_writes_nothing() {
     let dir = fixture();
-    let mut session = Session::start(dir.path());
+    let mut session = start(dir.path());
     answers_before_passphrase(&mut session);
     session.answer("New vault passphrase", PASSPHRASE);
     session.answer("Repeat the passphrase", "something else");
     passphrase(&mut session);
     answers_after_passphrase(&mut session);
     session.answer("Apply and activate", "");
-    let (success, ..) = session.finish("activation_not_confirmed");
+    let (success, ..) = finish(session, "activation_not_confirmed");
     assert!(!success);
     assert!(names(dir.path()).is_empty());
 
     // Interrupt and end of input, both while the passphrase is hidden.
     for byte in [0x03, 0x04] {
-        let mut session = Session::start(dir.path());
+        let mut session = start(dir.path());
         answers_before_passphrase(&mut session);
         session.expect("New vault passphrase");
         assert!(!session.echoes());
@@ -177,7 +103,7 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
          BEGIN SELECT RAISE(ABORT, 'x'); END;",
     )
     .expect("trigger");
-    let mut session = Session::start(dir);
+    let mut session = start(dir);
     answers_before_passphrase(&mut session);
     passphrase(&mut session);
     answers_after_passphrase(&mut session);
@@ -190,12 +116,12 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
     let mode = std::fs::metadata(&written).expect("meta").permissions();
     assert_eq!(mode.mode() & 0o777, 0o600);
 
-    let mut session = Session::start(dir);
+    let mut session = start(dir);
     session.answer("Project name", "App");
     session.answer("Project root", "app");
     session.answer("Policy preset", "");
     session.answer("Apply and activate", "y");
-    let (success, stdout, shown) = session.finish("");
+    let (success, stdout, shown) = finish(session, "");
     assert!(success, "{shown}");
     assert!(!shown.contains("Deployment mode") && !shown.contains("Agent profile name"));
     let report: Value = serde_json::from_str(&stdout).expect("json");
@@ -214,14 +140,14 @@ fn a_partial_setup_resumes_without_asking_recorded_steps_and_activates() {
 #[test]
 fn an_invalid_passphrase_path_creates_no_file() {
     let dir = fixture();
-    let mut session = Session::start(dir.path());
+    let mut session = start(dir.path());
     session.answer("Deployment mode", "");
     session.answer("enrollment token file", "");
     session.answer("Vault file", "");
     session.answer("passphrase file", "vault.pas\x1b[Ds");
     passphrase(&mut session);
     answers_after_passphrase(&mut session);
-    let (success, ..) = session.finish("invalid_path: passphrase_file");
+    let (success, ..) = finish(session, "invalid_path: passphrase_file");
     assert!(!success);
     assert!(names(dir.path()).is_empty());
 }

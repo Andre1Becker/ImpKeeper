@@ -51,6 +51,8 @@ Name, slug, instructions and preferred model are refused as `secret_in_record` w
 
 `impkeeper project|profile new --db <state> --audit-db <audit> [--dry-run]` with either field flags (`--name --slug --root --policy-preset --agent-profile --adopt`; `--name --slug --instructions --preferred-model --autonomy-level`) or `--manifest <file.toml>`. `impkeeper project|profile list --db <state>` prints JSON with at most 1000 records and `truncated`. A flag `root` is relative to the current directory, a manifest `root` to the manifest.
 
+Without `--manifest` and any field flag, `new` asks on the terminal (standard input and error, otherwise `terminal_required`); with some field flags a missing required one is `missing_option: <flag>`. `profile new` creates a profile or copies instructions, preferred model and autonomy level of a stored one into a new name. `project new` asks name, root and policy preset, then selects, copies or newly creates its agent profile. All records are validated and shown before the confirmation; any answer but `y` is `not_confirmed` and writes nothing, and `--dry-run` returns them without asking. End of input is `setup_aborted`. A refused value is reported only after the questions. A new profile stays when the project creation after it fails.
+
 Manifest ([`setup`](setup-contracts.md) reuses these sections):
 
 ```toml
