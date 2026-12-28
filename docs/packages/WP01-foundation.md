@@ -93,6 +93,16 @@ Result (2026-12-28, fixture-backed): commits `01ad562`, `23c5d9e` and the review
 
 Accepted 2026-12-28 under the standing owner approval: PR #10, CI run `52272074347`, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed, and the wizard was not tried by hand on a real terminal. This closes neither the Round 25 remainder nor a gate.
 
+## Slice 3 — doctor setup check proposal
+
+Recorded before implementation under the standing owner approval.
+
+- Objective ([Q299, Q300](../round-25-decisions.md)): `impkeeper doctor` appends `doctor.setup` as its eighth check, read from the setup record: `info` when not started, `warn` `setup.incomplete` with the missing steps when partial or not yet activated, `ok` when activated, `fail` when the record cannot be read.
+- Open (non-goals): activation enforcement, the closing `doctor` run inside `setup`, checking the recorded files, `project new`/`profile new` wizards, UI.
+- Allowed files: `crates/impkeeper-cli/src/doctor.rs`, `crates/impkeeper-cli/tests/doctor.rs`, `.github/workflows/ci.yml` (check ID list), `docs/contracts/doctor-contracts.md`, `docs/contracts/setup-contracts.md`, this brief and indexes. Contract version 1 stays (appended check ID), schema 46.
+- Acceptance checks: the four states in `doctor` tests, the data directory unchanged; the doctor tests, fmt, clippy `-D warnings` for the CLI and CI pass.
+- Budget: one session; fixtures only, no live calls.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.

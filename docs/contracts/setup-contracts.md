@@ -85,7 +85,7 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Open
 
-Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run and the `setup.incomplete` check (Q302).
+Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run inside `setup` (Q299). `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 

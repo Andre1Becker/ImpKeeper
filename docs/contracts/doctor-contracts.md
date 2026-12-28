@@ -59,6 +59,7 @@ Output (human, JSON, stderr and error text) never contains secret, token or cana
 | 5 | `doctor.audit_chain` | `ok`, `fail` (missing table, broken chain with `broken_at_seq`, unreadable log) | `entries`, `head_hash` on success; `broken_at_seq` or `reason` on failure | `impkeeper migrate --db <path>` for a missing table; `impkeeper audit-verify --db <path>` otherwise |
 | 6 | `doctor.live_call_guard` | `ok` (live calls disabled, with the fixed denial label), `warn` (live calls authorized in the environment) | `live_calls_disabled`, `label` or `route_count` | unset `IMPKEEPER_ALLOW_LIVE_CALLS` and `IMPKEEPER_LIVE_ROUTES` (default CI guard: `impkeeper assert-live-calls-disabled`) |
 | 7 | `doctor.canary_scan` | `info` (no canary configured, scan skipped), `ok` (clean scan), `fail` (canary found, invalid configuration, unreadable or missing data directory) | `canaries_configured`, plus `files_scanned` and `findings` (paths) on `ok`/`fail`, `reason` on configuration, directory or I/O failure | remove or redact the listed files and rotate the exposed secret; pass valid `--canary` values; check data-directory permissions |
+| 8 | `doctor.setup` | `info` (setup not started), `warn` (`setup.incomplete`: steps missing or not activated), `ok` (activated), `fail` (database or record unreadable) | `state` (`not_started`, `partial`, `activated`), `missing_steps`; `reason` on failure. The recorded files are not checked | `impkeeper setup --db <path> --audit-db <audit>` when incomplete; database remediation on failure |
 
 ## Check ownership
 

@@ -17,6 +17,7 @@ use impkeeper_core::live::LiveCallPolicy;
 use impkeeper_security::audit::{AuditError, GENESIS_HASH, verify_chain_read_only};
 use impkeeper_security::scanner::SecretScanner;
 use impkeeper_storage::migrations;
+use impkeeper_storage::setup::SETUP_STEPS;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -29,6 +30,7 @@ pub const CHECK_SQLITE_INTEGRITY: &str = "doctor.sqlite_integrity";
 pub const CHECK_AUDIT_CHAIN: &str = "doctor.audit_chain";
 pub const CHECK_LIVE_CALL_GUARD: &str = "doctor.live_call_guard";
 pub const CHECK_CANARY_SCAN: &str = "doctor.canary_scan";
+pub const CHECK_SETUP: &str = "doctor.setup";
 
 /// Upper bound of `--canary` values the doctor scans for in one run.
 pub const MAX_DOCTOR_CANARIES: usize = 16;
@@ -811,6 +813,76 @@ fn check_canary_scan(data_dir: &Path, canaries: &[String]) -> DoctorCheck {
     }
 }
 
+/// Recorded steps and activation; `None` while no step has been recorded.
+fn setup_progress(conn: &Connection) -> Result<Option<(Vec<String>, bool)>, rusqlite::Error> {
+    if !table_exists(conn, "setup_record")? {
+        return Ok(None);
+    }
+    let mut record = conn.prepare("SELECT activated_at IS NOT NULL FROM setup_record")?;
+    let Some(activated) = record
+        .query_map([], |row| row.get::<_, bool>(0))?
+        .next()
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let steps = conn
+        .prepare("SELECT step FROM setup_steps")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(Some((steps, activated)))
+}
+
+/// First-run setup state (Q300). The recorded files are not checked.
+fn check_setup(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let progress = match database.connection() {
+        Some(conn) => setup_progress(conn).map_err(|err| classify_sqlite_error(&err)),
+        None => Err(database.reason().unwrap_or("unreadable")),
+    };
+    let resume = format!(
+        "run `impkeeper setup --db {} --audit-db <audit>`",
+        db.display()
+    );
+    match progress {
+        Ok(None) => check(
+            CHECK_SETUP,
+            Severity::Info,
+            "first-run setup has not been started",
+            json!({"state": "not_started", "missing_steps": SETUP_STEPS}),
+        ),
+        Ok(Some((_, true))) => check(
+            CHECK_SETUP,
+            Severity::Ok,
+            "first-run setup is activated",
+            json!({"state": "activated", "missing_steps": []}),
+        ),
+        Ok(Some((done, false))) => {
+            let missing: Vec<&str> = SETUP_STEPS
+                .into_iter()
+                .filter(|step| !done.iter().any(|name| name == step))
+                .collect();
+            with_remediation(
+                check(
+                    CHECK_SETUP,
+                    Severity::Warn,
+                    "setup.incomplete: first-run setup is not activated",
+                    json!({"state": "partial", "missing_steps": missing}),
+                ),
+                resume,
+            )
+        }
+        Err(reason) => with_remediation(
+            check(
+                CHECK_SETUP,
+                Severity::Fail,
+                "first-run setup record is not readable",
+                json!({"reason": reason}),
+            ),
+            database_remediation(reason, db),
+        ),
+    }
+}
+
 fn build_report(args: &DoctorArgs, checks: Vec<DoctorCheck>) -> DoctorReport {
     let mut summary = DoctorSummary {
         ok: 0,
@@ -881,11 +953,13 @@ pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
     checks.push(check_schema_migrations(&args.db, &database));
     checks.push(check_sqlite_integrity(&args.db, &database));
     checks.push(check_audit_chain(&args.db, &database));
+    let setup = check_setup(&args.db, &database);
     // Release a pending-WAL snapshot before the canary scan walks the data
     // directory, and keep the documented check order.
     drop(database);
     checks.push(check_live_call_guard());
     checks.push(check_canary_scan(&data_dir, &args.canary));
+    checks.push(setup);
     let report = build_report(args, checks);
     if args.json {
         match serde_json::to_string(&report) {

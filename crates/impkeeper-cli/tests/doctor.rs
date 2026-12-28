@@ -12,7 +12,7 @@ use serde_json::Value;
 
 const NOW: i64 = 1_767_225_600;
 
-const CHECK_IDS: [&str; 7] = [
+const CHECK_IDS: [&str; 8] = [
     "doctor.binary_version",
     "doctor.data_directory",
     "doctor.schema_migrations",
@@ -20,6 +20,7 @@ const CHECK_IDS: [&str; 7] = [
     "doctor.audit_chain",
     "doctor.live_call_guard",
     "doctor.canary_scan",
+    "doctor.setup",
 ];
 
 fn doctor_cmd() -> Command {
@@ -120,7 +121,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         .collect();
     assert_eq!(ids, CHECK_IDS);
     assert_eq!(report["summary"]["ok"], 6);
-    assert_eq!(report["summary"]["info"], 1);
+    assert_eq!(report["summary"]["info"], 2);
     assert_eq!(report["summary"]["warn"], 0);
     assert_eq!(report["summary"]["fail"], 0);
 
@@ -178,7 +179,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
     );
     assert!(
         json_stdout.starts_with(
-            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":6,\"info\":1,\"warn\":0,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
+            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":6,\"info\":2,\"warn\":0,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
         ),
         "unexpected json key order: {json_stdout}"
     );
@@ -211,7 +212,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         1
     );
     assert!(human.contains("audit hash chain verified (2 entries)"));
-    assert!(human.contains("summary: ok=6 info=1 warn=0 fail=0 strict=false passed"));
+    assert!(human.contains("summary: ok=6 info=2 warn=0 fail=0 strict=false passed"));
     assert!(!human.contains("ok   doctor"), "human lines are not padded");
     assert!(!human.trim_start().starts_with('{'));
 
@@ -235,7 +236,7 @@ fn missing_database_fails_read_only_and_is_not_created() {
     assert_eq!(out.status.code(), Some(1));
     let report = report_of(&out);
     assert_eq!(report["passed"], false);
-    assert_eq!(report["summary"]["fail"], 3);
+    assert_eq!(report["summary"]["fail"], 4);
     for id in [
         "doctor.schema_migrations",
         "doctor.sqlite_integrity",
@@ -1058,4 +1059,78 @@ fn non_utf8_database_path_is_supported() {
         "ok"
     );
     assert_eq!(check_by_id(&report, "doctor.audit_chain")["severity"], "ok");
+}
+
+#[test]
+fn setup_check_reports_partial_and_activated_records_read_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let setup = |args: &[&str]| {
+        let before = snapshot(dir.path());
+        let out = run_doctor(&db, args);
+        assert_eq!(snapshot(dir.path()), before);
+        (
+            out.status.code(),
+            check_by_id(&report_of(&out), "doctor.setup").clone(),
+        )
+    };
+
+    let (code, check) = setup(&["--json"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(check["severity"], "info");
+    assert_eq!(check["detail"]["state"], "not_started");
+
+    let record = |step: &str| {
+        impkeeper_storage::db::Database::open(&db)
+            .expect("open")
+            .complete_setup_step(step, &serde_json::json!({}), NOW)
+            .expect("step");
+    };
+    record("deployment_mode");
+    let (code, check) = setup(&["--json"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(check["severity"], "warn");
+    assert!(
+        check["message"]
+            .as_str()
+            .expect("message")
+            .starts_with("setup.incomplete")
+    );
+    assert_eq!(
+        check["detail"]["missing_steps"],
+        serde_json::json!([
+            "owner_authentication",
+            "vault",
+            "agent_profiles",
+            "projects"
+        ])
+    );
+    assert_eq!(setup(&["--json", "--strict"]).0, Some(1));
+
+    for step in [
+        "owner_authentication",
+        "vault",
+        "agent_profiles",
+        "projects",
+    ] {
+        record(step);
+    }
+    // Every step recorded is still incomplete until activation.
+    assert_eq!(setup(&["--json"]).1["severity"], "warn");
+    impkeeper_storage::db::Database::open(&db)
+        .expect("open")
+        .activate_setup(NOW)
+        .expect("activate");
+    let (code, check) = setup(&["--json", "--strict"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(check["severity"], "ok");
+
+    rusqlite::Connection::open(&db)
+        .expect("open")
+        .execute_batch("DROP TABLE setup_steps")
+        .expect("drop");
+    let (code, check) = setup(&["--json"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(check["severity"], "fail");
 }
