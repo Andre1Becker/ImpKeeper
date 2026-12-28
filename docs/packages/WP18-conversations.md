@@ -35,7 +35,7 @@ Recorded before implementation under the standing owner approval.
 
 **Budget.** One implementation session; no live provider calls, no paid services.
 
-**Stated, open deviation from Q303.** Q303 refuses `project new`/`profile new` before setup activation. No setup record exists yet and Q355 orders this slice before the wizard, so the commands run without that check. It stays open until WP01 delivers the setup record.
+**Stated, open deviation from Q303.** Q303 refuses `project new`/`profile new` before setup activation. No setup record exists yet and Q355 orders this slice before the wizard, so the commands run without that check. It stays open until WP01 delivers the setup record. Update: WP01 setup slice 6 adds the refusal while a started setup is not activated; installations without a setup record stay unrestricted ([WP01](WP01-foundation.md)).
 
 ## Slice 2 proposal — conversation core
 

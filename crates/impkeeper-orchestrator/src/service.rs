@@ -778,6 +778,14 @@ fn tick_once(
         ),
         // A control moved the task out of the queue after discovery.
         Err(RunnerError::TaskNotQueued) => tick(tick_index, "idle", None, None, None),
+        // Setup started between discovery and claim: wait like at discovery.
+        Err(err) if err.label() == "setup.incomplete" => tick(
+            tick_index,
+            "busy",
+            Some(task_id),
+            Some("setup.incomplete".to_string()),
+            None,
+        ),
         Err(err) => error_tick(tick_index, Some(task_id), err.label()),
     }
 }

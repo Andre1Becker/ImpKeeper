@@ -330,3 +330,32 @@ fn peek_rejects_invalid_project_tokens() {
         Err(StorageError::InvalidInput(_))
     ));
 }
+
+/// The claim transaction holds the gate itself: a caller that skipped the peek
+/// still leases nothing while a started setup is not activated.
+#[test]
+fn claim_is_refused_while_setup_is_not_activated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    create(&mut db, "project-a", "task-1", &clock);
+    db.complete_setup_step("deployment_mode", &json!({"mode": "local"}), NOW)
+        .expect("partial setup");
+
+    assert!(matches!(
+        db.claim_next_task("project-a", "worker-1", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    assert!(matches!(
+        db.claim_next_task_if_queued("project-a", "task-1", "worker-1", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    let task = db.get_task("project-a", "task-1").expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.lease_epoch, 0);
+    assert!(
+        db.get_lease("project-a", "task-1")
+            .expect("lease")
+            .is_none()
+    );
+}
