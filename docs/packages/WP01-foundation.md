@@ -70,6 +70,8 @@ Status: proposal; implementation starts under the standing owner approval. Revie
 - Acceptance checks (CLI tests): complete run activates; `--dry-run` writes nothing; an interrupted run resumes; an activated installation is refused; an invalid manifest writes nothing; the passphrase appears in no output, database or audit row; full workspace tests, fmt and clippy.
 - Budget: one session; fixtures only; no live provider calls, no paid services.
 
+Result (2026-12-28, fixture-backed; implemented, awaiting independent review): commit `ed5c45a`, PR #9, CI run `52259935962` with `checks`, `commit-policy`, `ui` and `desktop` successful. Local: fmt and clippy `-D warnings` clean; `setup_cli` 3/3 and `registry_cli` 4/4; one full workspace run with 1707 passed and 32 failed on stale migration counts, then the 28 affected targets 319/0. Token and cost use are not exposed. Also open: a passphrase short enough to occur in the manifest text by chance is refused as `secret_in_manifest`, and there is no setup reset or edit.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
