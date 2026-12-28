@@ -203,7 +203,7 @@ Local evidence (fixtures only): `cargo fmt --all --check` and `cargo clippy --lo
 
 Independent review of `cf4438b`: changes required. Fixed: a symlinked `ca_certificate_file` passed validation and dry-run and failed after all writes (now `invalid_path: ca_certificate_file` before the first write, with a test); publishing the route file could remove a staging file it had not created; the contract named the wrong audit actor for the grant. The fixes were not re-reviewed.
 
-Accepted 2026-12-28 under the standing owner approval: [CI run 52336034579](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52336034579) on `82d02a1`, all four jobs green. Fixture evidence only, no live provider call; open: wizard prompts, UI, failover, budget, privacy and extension steps, adding a provider to an activated installation. No gate or package is closed.
+Accepted 2026-12-28 under the standing owner approval: [CI run 52336034579](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52336034579) on `82d02a1`, all four jobs green (before the rebase onto the docs-only `9a200f5`). Fixture evidence only, no live provider call; open: wizard prompts, UI, failover, budget, privacy and extension steps, adding a provider to an activated installation. No gate or package is closed.
 
 ## Slice history
 
