@@ -36,9 +36,11 @@ use crate::registry_command::{
 };
 use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
 
+mod defaults;
 mod provider;
 mod wizard;
 
+use defaults::{BudgetSection, Defaults, PrivacySection, same_detail};
 use provider::{Installation, Provider, ProviderSection};
 
 type Failure = Box<dyn std::error::Error>;
@@ -91,6 +93,10 @@ struct Manifest {
     projects: Vec<ProjectDraft>,
     #[serde(default)]
     provider: Option<ProviderSection>,
+    #[serde(default)]
+    privacy: Option<PrivacySection>,
+    #[serde(default)]
+    budget: Option<BudgetSection>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,6 +280,9 @@ struct Plan {
     profiles: Vec<(AgentProfileDraft, AgentProfile, bool)>,
     projects: Vec<(ProjectDraft, PlannedProject, bool)>,
     provider: Option<Provider>,
+    defaults: Defaults,
+    /// Slugs whose route-scope row is already stored.
+    scoped: HashSet<String>,
 }
 
 impl Plan {
@@ -316,6 +325,11 @@ impl Plan {
         if manifest.projects.is_empty() {
             return Err("missing_step: projects".into());
         }
+        let defaults = Defaults::read(
+            manifest.privacy,
+            manifest.budget,
+            manifest.provider.is_some(),
+        )?;
 
         let file = |value: &str, field: &str| {
             absolute(base, value)
@@ -536,10 +550,15 @@ impl Plan {
             profiles,
             projects,
             provider: provider.take(),
+            defaults,
+            scoped: HashSet::new(),
         };
         if let Some(record) = &record {
             for (step, detail) in plan.details() {
-                if record.step(step).is_some_and(|done| done.detail != detail) {
+                if record
+                    .step(step)
+                    .is_some_and(|done| !same_detail(step, &done.detail, &detail))
+                {
                     return Err(format!("setup_conflict: {step}").into());
                 }
             }
@@ -549,6 +568,19 @@ impl Plan {
             }
             if record.step("vault").is_some() && !plan.vault_exists {
                 return Err("setup_invalid: vault".into());
+            }
+        }
+        if let Some(stored) = &stored {
+            let done = record
+                .as_ref()
+                .is_some_and(|r| r.step("projects").is_some());
+            for (_, planned, _) in &plan.projects {
+                let slug = &planned.record.slug;
+                if plan.defaults.stored(stored, slug)? {
+                    plan.scoped.insert(slug.clone());
+                } else if done && plan.defaults.writes_rows() {
+                    return Err(format!("setup_invalid: route scope {slug}").into());
+                }
             }
         }
         if let Some(provider) = &mut plan.provider {
@@ -576,6 +608,14 @@ impl Plan {
             .collect();
         profiles.sort_unstable();
         projects.sort_unstable();
+        let mut projects = json!({
+            "slugs": projects,
+            "privacy": self.defaults.privacy(),
+            "budget": self.defaults.budget(),
+        });
+        if let Some(provider) = &self.provider {
+            projects["provider"] = provider.detail();
+        }
         [
             ("deployment_mode", json!({"mode": self.deployment_mode})),
             (
@@ -591,13 +631,7 @@ impl Plan {
                 }),
             ),
             ("agent_profiles", json!({"slugs": profiles})),
-            (
-                "projects",
-                match &self.provider {
-                    Some(provider) => json!({"slugs": projects, "provider": provider.detail()}),
-                    None => json!({"slugs": projects}),
-                },
-            ),
+            ("projects", projects),
         ]
     }
 
@@ -619,14 +653,23 @@ impl Plan {
             .filter(|p| !p.2)
             .map(|p| &p.1)
             .collect();
-        json!({
+        let mut preview = json!({
             "dry_run": true,
             "steps": steps,
             "issue_enrollment_token": !self.token_exists,
             "init_vault": !self.vault_exists,
             "create": {"agent_profiles": profiles, "projects": projects},
             "activate": true,
-        })
+        });
+        self.explain_route(&mut preview);
+        preview
+    }
+
+    /// Why there is no provider route to run a task with.
+    fn explain_route(&self, report: &mut Value) {
+        if self.provider.is_none() {
+            report["no_route_reason"] = json!("no_provider_section");
+        }
     }
 
     fn apply(&self) -> Result<Value, Failure> {
@@ -636,7 +679,10 @@ impl Plan {
         // Every recorded step is compared before the first side effect.
         if let Some(recorded) = db.setup_record()? {
             for (step, detail) in self.details() {
-                if recorded.step(step).is_some_and(|d| d.detail != detail) {
+                if recorded
+                    .step(step)
+                    .is_some_and(|d| !same_detail(step, &d.detail, &detail))
+                {
                     return Err(format!("setup_conflict: {step}").into());
                 }
             }
@@ -669,6 +715,13 @@ impl Plan {
                             &self.protected,
                             &mut incomplete,
                         )?;
+                    }
+                    for (_, plan, _) in &self.projects {
+                        let slug = &plan.record.slug;
+                        if !self.scoped.contains(slug) {
+                            self.defaults
+                                .write(&mut db, &audit, slug, &mut incomplete)?;
+                        }
                     }
                     if let Some(provider) = &self.provider {
                         provider.apply(&Installation {
@@ -720,6 +773,7 @@ impl Plan {
         if let Some(provider) = &self.provider {
             report["provider_route"] = json!(provider.route_file);
         }
+        self.explain_route(&mut report);
         if !incomplete.is_empty() {
             eprintln!(
                 "warning: done, but the audit entry after the write failed: {}",

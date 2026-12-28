@@ -115,20 +115,22 @@ paid_budget_eur = 0    # only 0
 paid_fallback = false  # only false
 ```
 
-The `projects` step records both values, also when a section is omitted, with `source` `default` or `manifest`; `--dry-run` and the result show them. A record written before these keys existed counts as the defaults. Adding, removing or changing a section after that step is `setup_conflict: projects`.
+The `projects` step records both values, also when a section is omitted, with `source` `default` or `manifest`; `--dry-run`, the result and `status` show them. A record written before these keys existed counts as the defaults. Adding, removing or changing a section after that step is `setup_conflict: projects`.
 
 | Value | Omitted section | Enforced |
 |---|---|---|
-| privacy | `data_class` `confidential` (the only class a project can have), `local_only` not set, nothing written. Content can leave the machine only through a route with explicit consent. | `data_class` is stored and not yet checked against any route. |
-| `local_only = true` | not applicable | a project route-scope row per manifest project (`local_only`, policy `local_only`), applied by the chat reply gate and by failover route selection. The configured primary route of `run` and `serve --provider-route` is not checked against it. |
-| budget | zero paid budget, paid fallback off, nothing written: paid fallback needs a route file opt-in and setup writes none. | no spending-limit store exists, so the budget is a recorded value and any other amount is refused (`invalid_budget: paid_budget_eur`). |
+| privacy | `data_class` `confidential` (the only class a project can have), `local_only` not set, nothing written: no provider route, consent or grant comes from this section. Content can leave the machine only through a route with explicit consent. | `data_class` is stored and not yet checked against any route. |
+| `local_only = true` | not applicable | a project route-scope row per manifest project (`local_only`, policy `local_only`), applied by the chat reply gate and by failover route selection. A request on the configured primary route of `run` and `serve --provider-route` does not read this row. The provider client checks a separate `local_only` of the capability registry (`project_provider_constraints`) on every call, which setup does not write. |
+| budget | zero paid budget, paid fallback off, nothing written: paid fallback needs a route file opt-in and setup writes none. | the budget is a recorded value and any other amount is refused (`invalid_budget: paid_budget_eur`). The capability registry's `spending_limit_eur` column (`project_provider_constraints`, a different database) is not enforced and not written by setup. |
 | `[budget]` present | not applicable | a project route-scope row per manifest project with `paid_fallback_authorized = false`, which denies a later route file's paid fallback opt-in in `run` and `serve`. A narrower or later explicit owner setting overrides it. |
 
 The rows are written at the end of the `projects` step, each with a `policy_change` `started` and `allowed` entry (target `setup route scope`). A stored project route-scope row that differs is `setup_conflict: route scope <slug>` before the first write; nothing is replaced. A recorded section whose row is missing is `setup_invalid: route scope <slug>`. An activated project's row is changed with the [route-scope routes](product-api-contracts.md#project-route-scope-routes-contract-version-8).
 
-Without a `[provider]` section the result carries `no_route_reason` `no_provider_section` and no `provider_route`. No route file exists, so `run` and `serve` refuse to start a task without a route (`invalid run input: provider_route`, `invalid service input: provider_route`).
+Omitting `[privacy]` does not set `local_only`. This reads Q299's "most restrictive" privacy default as: `confidential` data and no route without explicit consent. A `local_only` default would be stricter, but it would refuse every `[provider]` manifest without a `[privacy]` section.
 
-Limits: the terminal wizard asks for neither section and cannot finish a partial setup whose `projects` step recorded one with `source` `manifest`.
+Without a `[provider]` section the result and `--dry-run` carry `no_route_reason` `no_provider_section` and no `provider_route`; `setup status` does not carry the reason. Setup writes no route file, and `run` and `serve` refuse to start a task when given no route (`invalid run input: provider_route`, `invalid service input: provider_route`).
+
+Limits: the terminal wizard asks for neither section and cannot finish a partial setup whose `projects` step recorded one with `source` `manifest`. A row written by an interrupted run stays when the sections that needed it are then removed before the `projects` step is recorded; it only narrows. The record can then read `local_only: false` while the stored row still restricts, for example after a `local_only` run is replaced by a `[provider]` manifest, where the row denies chat replies through that provider. Rows cover only the manifest's projects: a later `project new` gets none, so neither `local_only` nor the paid fallback denial applies to it. The `local_only` default deviates from a literal reading of Q299 (see above).
 
 ## Steps
 
@@ -172,8 +174,8 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Open
 
-Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, enforcing `local_only` on the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`, `setup_wizard.rs` and `setup_interactive.rs` (pseudo-terminal) and `setup_activation.rs`; the provider section in `operator_seeding.rs` (loopback TLS provider); `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs` (including the privacy and budget sections: `omitted_privacy_and_budget_record_the_safe_defaults_and_leave_no_route`, `privacy_and_budget_sections_are_recorded_bound_resumed_and_fixed`, `a_budget_with_a_provider_writes_a_standard_row_and_local_only_false_writes_none`, `a_record_without_privacy_and_budget_resumes_as_the_defaults` and `invalid_privacy_and_budget_values_write_nothing`), `setup_wizard.rs` and `setup_interactive.rs` (pseudo-terminal) and `setup_activation.rs`; the provider section in `operator_seeding.rs` (loopback TLS provider); `product_api_registry_is_refused_until_setup_is_activated` in `crates/impkeeper-security/src/remote.rs`.

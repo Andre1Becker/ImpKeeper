@@ -591,3 +591,270 @@ fn a_resume_refuses_a_lost_token_a_wrong_passphrase_and_another_unlock_mode() {
     std::fs::write(&vault_file, &vault).expect("restore");
     assert_eq!(json(&setup(dir, &[]))["state"], "activated");
 }
+
+/// The stored project route-scope rows as (project, local_only, paid
+/// fallback, update time, policy).
+fn scope_rows(dir: &Path) -> Vec<(String, bool, Option<bool>, i64, String)> {
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    let mut statement = db
+        .prepare(
+            "SELECT project_id, local_only, paid_fallback_authorized, updated_at, policy
+             FROM route_scope_settings",
+        )
+        .expect("prepare");
+    statement
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn projects_detail(report: &Value) -> Value {
+    report
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|step| step["step"] == "projects")
+        .expect("projects")["detail"]
+        .clone()
+}
+
+const SECTIONS: &str =
+    "\n[privacy]\nlocal_only = true\n\n[budget]\npaid_budget_eur = 0\npaid_fallback = false\n";
+
+#[test]
+fn omitted_privacy_and_budget_record_the_safe_defaults_and_leave_no_route() {
+    let dir = fixture();
+    let dir = dir.path();
+    let privacy = serde_json::json!(
+        {"data_class": "confidential", "local_only": false, "source": "default"}
+    );
+    let budget = serde_json::json!(
+        {"paid_budget_eur": 0, "paid_fallback": false, "source": "default"}
+    );
+    let plan = json(&setup(dir, &["--dry-run"]));
+    assert_eq!(plan["no_route_reason"], "no_provider_section");
+    assert_eq!(projects_detail(&plan["steps"])["privacy"], privacy);
+
+    let report = json(&setup(dir, &[]));
+    assert_eq!(report["no_route_reason"], "no_provider_section");
+    assert!(report.get("provider_route").is_none());
+    let detail = projects_detail(&status(dir)["record"]["steps"]);
+    assert_eq!(detail["privacy"], privacy);
+    assert_eq!(detail["budget"], budget);
+    assert!(scope_rows(dir).is_empty());
+    for suffix in [
+        "provider-route.json",
+        "provider-capability.sqlite",
+        "provider-grants.sqlite",
+    ] {
+        assert!(!dir.join(format!("state.db.{suffix}")).exists(), "{suffix}");
+    }
+
+    // `run` without a route refuses on any installation; it names what is
+    // missing and leaves no report.
+    let run = impkeeper(
+        dir,
+        &[
+            "run",
+            "--db",
+            "state.db",
+            "--project",
+            "app",
+            "--task",
+            "t1",
+            "--goal",
+            "goal",
+            "--project-root",
+            "app",
+            "--report",
+            "report.json",
+        ],
+    );
+    refused(&run, "invalid run input: provider_route");
+    assert!(!dir.join("app").join("report.json").exists());
+    assert!(!dir.join("report.json").exists());
+}
+
+#[test]
+fn a_budget_with_a_provider_writes_a_standard_row_and_local_only_false_writes_none() {
+    let provider = "\n[provider]\nbase_url = \"https://api.example.com/v1\"\nmodel = \"m\"\n\
+                    model_version = \"1\"\naccount_id = \"a\"\nproject = \"app\"\n\
+                    credential_file = \"provider.key\"\nconsent = true\n";
+    let dir = fixture();
+    let dir = dir.path();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("provider.key"))
+        .expect("create")
+        .write_all(b"fixture-key-not-real")
+        .expect("write");
+    let manifest = format!("{MANIFEST}{provider}\n[budget]\n");
+    std::fs::write(dir.join("setup.toml"), manifest).expect("manifest");
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    let rows = scope_rows(dir);
+    assert_eq!(rows.len(), 1);
+    let (project, local_only, paid, _, policy) = &rows[0];
+    assert_eq!(
+        (project.as_str(), *local_only, *paid, policy.as_str()),
+        ("app", false, Some(false), "standard")
+    );
+
+    let dir = fixture();
+    let dir = dir.path();
+    let manifest = format!("{MANIFEST}\n[privacy]\nlocal_only = false\n");
+    std::fs::write(dir.join("setup.toml"), manifest).expect("manifest");
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    let detail = projects_detail(&status(dir)["record"]["steps"]);
+    assert_eq!(detail["privacy"]["source"], "manifest");
+    assert!(scope_rows(dir).is_empty());
+}
+
+#[test]
+fn privacy_and_budget_sections_are_recorded_bound_resumed_and_fixed() {
+    let dir = fixture();
+    let dir = dir.path();
+    let manifest = format!("{MANIFEST}{SECTIONS}");
+    let write = |text: &str| std::fs::write(dir.join("setup.toml"), text).expect("manifest");
+    write(&manifest);
+    let plan = json(&setup(dir, &["--dry-run"]));
+    assert_eq!(
+        projects_detail(&plan["steps"])["budget"]["source"],
+        "manifest"
+    );
+    assert_eq!(names(dir), ["setup.toml", "vault.pass"]);
+
+    // Interrupted after the row is written, before the step is recorded.
+    json(&impkeeper(dir, &["migrate", "--db", "state.db"]));
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    db.execute_batch(
+        "CREATE TRIGGER no_step BEFORE INSERT ON setup_steps WHEN NEW.step = 'projects'
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .expect("trigger");
+    assert!(!setup(dir, &[]).status.success());
+    let rows = scope_rows(dir);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1, rows[0].2),
+        ("app", true, Some(false))
+    );
+    db.execute_batch("DROP TRIGGER no_step;").expect("drop");
+
+    // Another value than the stored row is refused before any write.
+    write(&manifest.replace("local_only = true", "local_only = false"));
+    refused(&setup(dir, &[]), "setup_conflict: route scope app");
+    assert_eq!(scope_rows(dir), rows);
+
+    // Then interrupted at activation, with every step recorded.
+    write(&manifest);
+    db.execute_batch(
+        "CREATE TRIGGER no_activation BEFORE UPDATE ON setup_record
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .expect("trigger");
+    assert!(!setup(dir, &[]).status.success());
+    db.execute_batch(
+        "CREATE TABLE kept AS SELECT * FROM route_scope_settings;
+         DELETE FROM route_scope_settings;",
+    )
+    .expect("remove row");
+    refused(&setup(dir, &[]), "setup_invalid: route scope app");
+    db.execute_batch("INSERT INTO route_scope_settings SELECT * FROM kept; DROP TABLE kept;")
+        .expect("restore row");
+    for changed in [
+        MANIFEST.to_string(),
+        manifest.replace("local_only = true", "local_only = false"),
+        manifest.replace("[budget]\npaid_budget_eur = 0\npaid_fallback = false\n", ""),
+    ] {
+        write(&changed);
+        refused(&setup(dir, &[]), "setup_conflict: projects");
+    }
+    db.execute_batch("DROP TRIGGER no_activation;")
+        .expect("drop");
+    write(&manifest);
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    // Neither resume wrote the row again.
+    assert_eq!(scope_rows(dir), rows);
+    for outcome in ["started", "allowed"] {
+        assert_eq!(audit_count(dir, "setup route scope", outcome), 1);
+    }
+}
+
+#[test]
+fn a_record_without_privacy_and_budget_resumes_as_the_defaults() {
+    let dir = fixture();
+    let dir = dir.path();
+    json(&impkeeper(dir, &["migrate", "--db", "state.db"]));
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    db.execute_batch(
+        "CREATE TRIGGER no_activation BEFORE UPDATE ON setup_record
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .expect("trigger");
+    assert!(!setup(dir, &[]).status.success());
+    let changed = db
+        .execute(
+            "UPDATE setup_steps SET detail = json_remove(detail, '$.privacy', '$.budget')
+             WHERE step = 'projects'",
+            [],
+        )
+        .expect("older record");
+    assert_eq!(changed, 1);
+    db.execute_batch("DROP TRIGGER no_activation;")
+        .expect("drop");
+    std::fs::write(dir.join("setup.toml"), format!("{MANIFEST}{SECTIONS}")).expect("manifest");
+    refused(&setup(dir, &[]), "setup_conflict: projects");
+    std::fs::write(dir.join("setup.toml"), MANIFEST).expect("manifest");
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+}
+
+#[test]
+fn invalid_privacy_and_budget_values_write_nothing() {
+    let dir = fixture();
+    let dir = dir.path();
+    let provider = "\n[provider]\nbase_url = \"https://api.example.com/v1\"\nmodel = \"m\"\n\
+                    model_version = \"1\"\naccount_id = \"a\"\nproject = \"app\"\n\
+                    credential_file = \"absent.key\"\nconsent = true\n";
+    for (section, label) in [
+        (
+            "[budget]\npaid_budget_eur = 5\n".to_string(),
+            "invalid_budget: paid_budget_eur",
+        ),
+        (
+            "[budget]\npaid_budget_eur = -1\n".to_string(),
+            "invalid_budget: paid_budget_eur",
+        ),
+        (
+            "[budget]\npaid_fallback = true\n".to_string(),
+            "invalid_budget: paid_fallback",
+        ),
+        (
+            "[budget]\ncurrency = \"EUR\"\n".to_string(),
+            "invalid_manifest: line",
+        ),
+        (
+            "[privacy]\nlocal_only = \"yes\"\n".to_string(),
+            "invalid_manifest: line",
+        ),
+        (
+            format!("[privacy]\nlocal_only = true\n{provider}"),
+            "invalid_privacy: local_only",
+        ),
+        (format!("[privacy]\n# {PASSPHRASE}\n"), "secret_in_manifest"),
+    ] {
+        std::fs::write(dir.join("setup.toml"), format!("{MANIFEST}\n{section}")).expect("manifest");
+        refused(&setup(dir, &[]), label);
+        assert_eq!(names(dir), ["setup.toml", "vault.pass"], "{label}");
+    }
+}
