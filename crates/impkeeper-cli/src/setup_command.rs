@@ -1,7 +1,8 @@
 //! `impkeeper setup` and `impkeeper setup status` (WP01, setup contracts).
 //! The whole manifest is validated before the first write. Each step then
 //! commits on its own through an existing audited path, so an interrupted run
-//! resumes; completed steps are checked again.
+//! resumes; completed steps are checked again. Without a manifest the
+//! [`wizard`] asks for the same values on a terminal.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -25,11 +26,14 @@ use impkeeper_storage::registry::{
 use impkeeper_storage::setup::SetupRecord;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::registry_command::{
     MANIFEST_VERSION, MAX_MANIFEST_BYTES, absolute, create_profile, create_project, record,
 };
 use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
+
+mod wizard;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -42,8 +46,9 @@ const ACTOR: &str = "operator-host";
 pub struct SetupArgs {
     #[command(subcommand)]
     command: Option<SetupCommand>,
-    /// Version 1 setup manifest (TOML).
-    #[arg(long, required = true)]
+    /// Version 1 setup manifest (TOML); without it the values are asked for
+    /// on a terminal.
+    #[arg(long)]
     manifest: Option<PathBuf>,
     /// State database.
     #[arg(long, required = true)]
@@ -98,17 +103,20 @@ pub fn run(args: SetupArgs) -> Result<Value, Failure> {
     if let Some(SetupCommand::Status { db }) = args.command {
         return status(&db);
     }
-    let (Some(manifest), Some(db), Some(audit_db)) = (args.manifest, args.db, args.audit_db) else {
-        return Err("--manifest, --db and --audit-db are required".into());
+    let (Some(db), Some(audit_db)) = (args.db, args.audit_db) else {
+        return Err("--db and --audit-db are required".into());
     };
-    let plan = Plan::validate(&manifest, &db, &audit_db)?;
+    let Some(manifest) = args.manifest else {
+        return wizard::run(&db, &audit_db, args.dry_run);
+    };
+    let plan = Plan::from_file(&manifest, &db, &audit_db)?;
     if args.dry_run {
         return Ok(plan.preview());
     }
     // The first pass keeps a refused manifest from writing even the lock file.
     // The plan that is applied is validated again while the lock is held.
     let _lock = lock(&db)?;
-    Plan::validate(&manifest, &db, &audit_db)?.apply()
+    Plan::from_file(&manifest, &db, &audit_db)?.apply()
 }
 
 fn lock_path(db: &Path) -> PathBuf {
@@ -172,23 +180,25 @@ fn stored_record(db: &Path) -> Result<Option<SetupRecord>, Failure> {
     Ok(read_only(db)?.setup_record()?)
 }
 
-/// Parse errors name the line only: the parser's message can quote a value.
-fn parse(path: &Path) -> Result<(Manifest, String), Failure> {
+fn read_manifest(path: &Path) -> Result<String, Failure> {
     let size = std::fs::metadata(path)
         .map_err(|_| "manifest unreadable")?
         .len();
     if size > MAX_MANIFEST_BYTES {
         return Err("invalid_manifest: too large".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|_| "manifest unreadable")?;
-    let manifest: Manifest = toml::from_str(&text).map_err(|error| {
+    Ok(std::fs::read_to_string(path).map_err(|_| "manifest unreadable")?)
+}
+
+/// Parse errors name the line only: the parser's message can quote a value.
+fn parse(text: &str) -> Result<Manifest, Failure> {
+    Ok(toml::from_str(text).map_err(|error| {
         let start = error.span().map_or(0, |span| span.start);
         let line = 1 + text
             .get(..start)
             .map_or(0, |head| head.matches('\n').count());
         format!("invalid_manifest: line {line}")
-    })?;
-    Ok((manifest, text))
+    })?)
 }
 
 /// A validated manifest together with what is already stored.
@@ -209,12 +219,27 @@ struct Plan {
 }
 
 impl Plan {
-    fn validate(manifest_path: &Path, db: &Path, audit_db: &Path) -> Result<Self, Failure> {
+    fn from_file(manifest: &Path, db: &Path, audit_db: &Path) -> Result<Self, Failure> {
+        let base = std::path::absolute(manifest)?;
+        let base = base.parent().unwrap_or(Path::new("/"));
+        Self::validate(|| read_manifest(manifest), base, db, audit_db, None)
+    }
+
+    /// `typed` is the passphrase of a passphrase file that is still to be
+    /// written; without it the file is read.
+    fn validate(
+        text: impl FnOnce() -> Result<String, Failure>,
+        base: &Path,
+        db: &Path,
+        audit_db: &Path,
+        typed: Option<&str>,
+    ) -> Result<Self, Failure> {
         let record = stored_record(db)?;
         if record.as_ref().is_some_and(|r| r.activated_at.is_some()) {
             return Err("already_activated".into());
         }
-        let (manifest, text) = parse(manifest_path)?;
+        let text = text()?;
+        let manifest = parse(&text)?;
         if manifest.version != MANIFEST_VERSION {
             return Err("unsupported_manifest_version".into());
         }
@@ -234,8 +259,6 @@ impl Plan {
             return Err("missing_step: projects".into());
         }
 
-        let base = std::path::absolute(manifest_path)?;
-        let base = base.parent().unwrap_or(Path::new("/"));
         let file = |value: &str, field: &str| {
             absolute(base, value)
                 .map(PathBuf::from)
@@ -261,8 +284,11 @@ impl Plan {
         )
         .map_err(|field| format!("invalid_path: {field}"))?;
 
-        let passphrase = read_owner_only_passphrase_file(&passphrase_file)
-            .map_err(|_| "invalid_path: passphrase_file")?;
+        let passphrase = match typed {
+            Some(typed) => Zeroizing::new(typed.to_string()),
+            None => read_owner_only_passphrase_file(&passphrase_file)
+                .map_err(|_| "invalid_path: passphrase_file")?,
+        };
         let token_exists = std::fs::symlink_metadata(&token_file).is_ok();
         let token = token_exists
             .then(|| read_enrollment_token_file(&token_file))

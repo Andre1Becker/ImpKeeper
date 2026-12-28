@@ -97,6 +97,80 @@ pub fn read_owner_only_passphrase_file(path: &Path) -> Result<Zeroizing<String>,
     Ok(Zeroizing::new(passphrase.to_string()))
 }
 
+/// Longest accepted terminal answer in bytes (the canonical mode line limit).
+const MAX_TERMINAL_LINE_BYTES: usize = 4095;
+
+/// Restores the terminal settings when a hidden read ends.
+struct Restore(RawFd, libc::termios);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        // SAFETY: the settings were read from this descriptor.
+        unsafe { libc::tcsetattr(self.0, libc::TCSAFLUSH, &self.1) };
+    }
+}
+
+/// Prompts on standard error and reads one line from the terminal `fd`,
+/// without read-ahead. `Ok(None)` is end of input or, for a hidden line, an
+/// interrupt. A hidden line is not echoed: echo is off before the prompt is
+/// shown, and Ctrl-C ends the read instead of signalling, so that the settings
+/// are restored.
+pub fn prompt_terminal_line(
+    fd: RawFd,
+    prompt: &str,
+    hidden: bool,
+) -> std::io::Result<Option<Zeroizing<String>>> {
+    const INTERRUPT: u8 = 0x03;
+    let restore = if hidden {
+        // SAFETY: a zeroed termios is a valid output buffer for tcgetattr.
+        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: settings is writable and fd is only inspected.
+        if unsafe { libc::tcgetattr(fd, &mut settings) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let restore = Restore(fd, settings);
+        settings.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ISIG);
+        settings.c_lflag |= libc::ICANON;
+        settings.c_cc[libc::VEOL] = INTERRUPT;
+        // SAFETY: settings is the initialised structure from above.
+        if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &settings) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Some(restore)
+    } else {
+        None
+    };
+    eprint!("{prompt}");
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_TERMINAL_LINE_BYTES));
+    let mut byte = Zeroizing::new([0u8; 1]);
+    let line = loop {
+        // SAFETY: byte is a writable region of one byte.
+        match unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) } {
+            0 => break false,
+            n if n < 0 => {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            _ if byte[0] == b'\n' => break true,
+            _ if hidden && byte[0] == INTERRUPT => break false,
+            _ if bytes.len() == MAX_TERMINAL_LINE_BYTES => {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            _ => bytes.push(byte[0]),
+        }
+    };
+    if restore.is_some() {
+        eprintln!();
+    }
+    if !line {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| std::io::ErrorKind::InvalidData)?;
+    Ok(Some(Zeroizing::new(text.to_string())))
+}
+
 /// Credential value rule: one trailing LF or CRLF is stripped, then the value
 /// must be 1..=4096 bytes, each in `0x21..=0x7e` (visible ASCII, no
 /// whitespace, control or non-ASCII bytes).

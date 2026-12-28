@@ -16,6 +16,12 @@ The non-interactive first-run setup, its durable record and its read-only status
 
 `impkeeper setup --manifest <file.toml> --db <state> --audit-db <audit> [--dry-run]` and `impkeeper setup status --db <state>`. Both print JSON.
 
+## Terminal wizard
+
+Without `--manifest` the same command asks on the terminal: deployment mode, enrollment token file, vault file, passphrase file, agent profile name, project name, root and policy preset. File defaults lie beside the state database; relative answers are relative to the working directory, and `~` is not expanded. Standard input and standard error must be terminals (`terminal_required`); standard output carries only the JSON result.
+
+The wizard creates one profile and one project from those values. They form a version 1 manifest in memory with the same validation, steps, record and audit entries. A missing passphrase file is asked for twice with echo off and created (mode 0600, never replaced) only after the confirmation; Ctrl-C or end of input during that entry restores the terminal and is `setup_aborted`. The review is the `--dry-run` result; any answer but `y` is `activation_not_confirmed` and writes nothing. `--dry-run` returns the review without asking for confirmation. Values of recorded steps are taken from the record and registry and not asked again.
+
 ## Manifest
 
 ```toml
@@ -79,8 +85,8 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Open
 
-Interactive wizard; UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run and the `setup.incomplete` check (Q302).
+Starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); UI and product API; refusing execution (Q300) and `project new`/`profile new` (Q303) before activation; unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); provider, budget, privacy, extension, migration and first-task steps (Q299, Q301); the closing `doctor` run and the `setup.incomplete` check (Q302).
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs`.
+Local fixtures only: `crates/impkeeper-cli/tests/setup_cli.rs` and `setup_wizard.rs` (pseudo-terminal).
