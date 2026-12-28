@@ -1,6 +1,7 @@
 # WP05 — Orchestrator
 
 - Status: In progress. Open remainder: a production caller for Q275 reversible file changes; Goal ETA (Q253), attempt and slot history; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Cross-package slice: [effective autonomy and persistent overrides](WP01-foundation.md#slice-14--effective-projectprofile-autonomy-and-persistent-overrides-beta-s4) (beta S4) is recorded in the WP01 brief.
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 

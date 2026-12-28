@@ -284,6 +284,34 @@ Status: accepted 2026-12-28 under the standing owner approval with fixture evide
 
 Accepted 2026-12-28 under the standing owner approval: [PR #24](https://github.com/Andre1Becker/ImpKeeper/pull/24), [CI run 52399800342](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52399800342) on `86e699a629fe26c5c5e92c71c55950425eb12a4b`, all four jobs green. Fixture evidence only, no live provider call. This closes neither the Round 25 remainder nor a gate.
 
+## Slice 14 — effective project/profile autonomy and persistent overrides (beta S4)
+
+Status: Recorded under the standing owner approval for beta S4, before implementation.
+
+**Gap analysis (code at `af1cb79`).** The items of the [beta row S4](../work-plan/beta-release-ready.md):
+
+| Item | State | Evidence |
+|---|---|---|
+| Stored level | present, unread | `agent_profiles.autonomy_level` (`migrations/0042_project_registry.sql`, `crates/impkeeper-storage/src/registry.rs:276`, default `autonomous`, `:28`). Its only readers are the record, list and audit paths (`registry.rs:730`, `:751`, `registry_command.rs:394`). |
+| Effective level | missing | No resolution exists. The one policy decision that can write takes a `Profile` declared by the caller (`crates/impkeeper-orchestrator/src/file_changes.rs:132`, `:171`, `:296`; [ADR 0183](../adr/0183-wp05-file-change-authority.md): "the library cannot prove it"), so a project with an `observer` profile can be written with `Profile::Developer`. |
+| Persistent override (Q306, Q309) | missing | No table, record, command or route. `ProjectPolicy` and `PolicyEngine::set_project_policy` (`crates/impkeeper-security/src/policy.rs:62`, `:101`) are in-memory, set by library hosts and fixtures only, and hold no profile. |
+| Audit of a change | missing | Creation writes `policy_change` (`registry_command.rs:466`); nothing can change a level. |
+| Report read of the runner and service | no gap in decisions | The dispatch evaluates `Profile::Observer` at `R0Observe` (`crates/impkeeper-runtime/src/lib.rs:836`). Every storable level allows `R0Observe` (`policy.rs:155`, `:167`), so wiring the level there changes no decision and no test could prove it. The impact admission uses `Autonomous` only to find denials (`orchestrator/src/impact.rs:87`). |
+| Other policy evaluations | no production caller | Shell, browser, dry-run and handoff dispatch take their profile from the caller and are called only by fixtures and tests (`run_dry_run` from `cli/src/dry_run.rs`, `run_shell` from `shell_fixture.rs`, `run_browser` from `browser_fixture.rs`). |
+| Invariants (Q310) | present | Cross-project, isolation and budget denials precede the profile (`policy.rs:119`–`:133`); file changes refuse secrets, emergency stop and over-budget admission independently of the profile. Provider spend and redaction take no profile input. |
+
+**Objective.** Resolve the effective level deterministically (project override, else the agent profile's override, else the agent profile's level, else `autonomous` for an id without a project record); make the file-change boundary use it instead of a caller-declared profile; store, audit and clear overrides through one CLI command ([ADR 0193](../adr/0193-wp01-effective-autonomy.md)).
+
+**Non-goals.** Wiring the level into the read-only report read (above) or into the fixture-only dispatchers; a product API route or UI (no autonomy write route exists to copy); the Q50 owner-session or passkey proof for the change; grants and security-level or preset overrides; editing profile records; provider calls.
+
+**Contracts.** [Registry](../contracts/registry-contracts.md#autonomy-overrides) (version 3, SQLite schema 48, additive migration `0048_autonomy_overrides.sql`), [orchestrator](../contracts/orchestrator-contracts.md#reversible-file-changes) (version 49: the file-change calls lose their `profile` argument), [security](../contracts/security-contracts.md#policy-and-approval-contract). Product API and interface contract unchanged.
+
+**Allowed files.** `migrations/0048_autonomy_overrides.sql`; `impkeeper-storage` `autonomy.rs`, `lib.rs`, migrations and tests; `impkeeper-core` version constants; `impkeeper-orchestrator` `file_changes.rs` and tests; a `policy.rs` test in `impkeeper-security`; `impkeeper-cli` `main.rs`, `registry_command.rs` and tests; version and schema literals in existing tests; the contracts above, their changelogs, the ADR index, this brief and the WP02/WP05 cross-references.
+
+**Acceptance checks.** Resolution order for each tier; `observer` (profile or override) cannot modify while `autonomous` writes; a changed override changes the next write in both directions; set and clear audit actor, time, previous and new value; without `--confirm` nothing is written; unknown level, project or profile is refused; an unreadable record refuses the write; at `autonomous` by override another project, the emergency stop, a secret, a project-policy denial and an over-budget admission still refuse.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Slice history
 
 - [Project root, profile inheritance, indexing filters and extension default](#slice-13--project-root-profile-inheritance-indexing-filters-and-extension-default-beta-s3) — accepted 2026-12-28 with fixture evidence; workspace 1794 passed, `setup_cli` 20, `setup_wizard` 6, `setup_interactive` 10, `registry_cli` 5, `registry_wizard` 2, storage `registry` 10, UI 562 unit and 36 e2e passed, clippy and fmt clean, pre-push 1795 passed; focused re-review approved; [CI run 52399800342](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52399800342)

@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Manifest version | 1 |
-| SQLite schema | 47 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`) |
+| SQLite schema | 48 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`, `0048_autonomy_overrides.sql`) |
 | Product API | contract 25 |
 | Owner | [WP18](../packages/WP18-conversations.md), slice 1 |
 | Decision | [ADR 0185](../adr/0185-wp18-project-registry.md) |
 
 ## Scope
 
-Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority: preset, autonomy level, data class, instructions and preferred model are stored for later slices. Only [conversations](conversation-contracts.md) read the preset, instructions and preferred model; nothing else enforces or reads them yet. There is no edit, delete, override or template. [First-run setup](setup-contracts.md) creates records through the same code.
+Records of projects and agent profiles, their CLI and their product API routes. A record grants no authority by itself: preset, data class, instructions and preferred model are stored for later slices, and the autonomy level counts only through the [effective level](#autonomy-overrides). Only [conversations](conversation-contracts.md) read the preset, instructions and preferred model; nothing else enforces or reads them yet. There is no edit, delete or template; the only override is the [autonomy override](#autonomy-overrides). [First-run setup](setup-contracts.md) creates records through the same code.
 
 ## Records
 
@@ -38,7 +38,7 @@ Slugs compare case-insensitively (ASCII) for projects and profiles; a project st
 
 ### Profile inheritance
 
-A project stores the slug of its agent profile and no override of a profile value. `instructions`, `preferred_model` and `autonomy_level` are inherited by reference: they are read from the profile when used, not copied into the project. Today only the chat service reads them (instructions and preferred model); nothing enforces the autonomy level. `policy_preset` and `data_class` belong to the project. The other Q296 profile defaults (routing mode, effort, budgets, workspace preset, enabled extensions) are not stored yet. Copying a profile (terminal only) copies the three fields into a new independent record.
+A project stores the slug of its agent profile and no override of a profile value. `instructions`, `preferred_model` and `autonomy_level` are inherited by reference: they are read from the profile when used, not copied into the project. The chat service reads instructions and preferred model; [file changes](orchestrator-contracts.md#reversible-file-changes) read the autonomy level. `policy_preset` and `data_class` belong to the project. The other Q296 profile defaults (routing mode, effort, budgets, workspace preset, enabled extensions) are not stored yet. Copying a profile (terminal only) copies the three fields into a new independent record.
 
 ### Indexing filters
 
@@ -65,6 +65,14 @@ After canonicalization a root is `invalid_root`, and no directory is created, wh
 ### Secret screen
 
 Name, slug, instructions, preferred model and indexing patterns are refused as `secret_in_record` when they hold a private key block, a JSON web token, or a token starting `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `AKIA` or `AIza` at that provider's usual length. Not detected: passwords, any other key format, encoded or split values. The API also refuses (`invalid_body`) drafts containing a secret registered with the service's redactor; the CLI has no registered secrets.
+
+## Autonomy overrides
+
+The effective level of a project id is the first of: the project's override; the override of its agent profile; the profile's `autonomy_level`; `autonomous` when the id has no project record ([ADR 0193](../adr/0193-wp01-effective-autonomy.md)). Ids compare case-insensitively (ASCII), like slugs. A state that cannot be read, a stored level outside the five or a project without its profile is an error, never a default. An override is stored in `autonomy_overrides` until it is cleared; it does not change the profile record, so record lists, the product API and setup still show the creation level.
+
+`impkeeper autonomy show --db <state> (--project|--profile <slug>)` prints the stored override and, for a project, the effective level and its source (`project_override`, `profile_override`, `profile`; for a profile `profile_override` or `profile`). `autonomy set … --level <level> --audit-db <audit>` and `autonomy clear … --audit-db <audit>` print the previous and new value and write nothing without `--confirm`. With it they write a `policy_change` entry (actor `operator-host`, target `autonomy set` or `autonomy clear`) `started` before and `allowed` after the write, each with `scope`, `slug`, `previous` (override or null) and `level` (null for clear); without the `started` entry nothing is written, and a failed `allowed` entry is reported as `audit_incomplete`. The write refuses `autonomy_conflict` when the override changed since it was read. Refusals: `invalid_autonomy_level`, `unknown_project`, `unknown_agent_profile`, `autonomy_unavailable`. Only a registered project or profile can have an override. There is no product API or UI, and `--confirm` is a host confirmation, not the Q50 owner-session proof.
+
+No level or override changes the cross-project, isolation, budget or project-policy denials, the emergency stop, secret refusals or spend gates (Q310).
 
 ## CLI
 

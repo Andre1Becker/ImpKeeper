@@ -56,3 +56,4 @@ The pre-restructure text, with one `Contract N` section per version, is kept in 
 | 46 | 2026-12-27 | [0182](../../adr/0182-wp05-reversible-file-changes.md) | Reversible worktree file changes with a recorded inverse (`867a90d`, CI 52136460340) | 41 | `0041_task_file_changes.sql` | — | — |
 | 47 | 2026-12-27 | [0183](../../adr/0183-wp05-file-change-authority.md) | Gate reversible file writes on policy and admit new changes against the impact budget (`0591507`, CI 52143164709) | 41 | — | — | — |
 | 48 | 2026-12-27 | [0184](../../adr/0184-wp05-historical-eta.md) | Historical task ETA from the active work time of completed tasks; a workflow task is projected after its run row exists | 41 | — | `ETA_CONTRACT_VERSION = 2` | — |
+| 49 | 2026-12-29 | [0193](../../adr/0193-wp01-effective-autonomy.md) | File changes use the effective autonomy level instead of a caller-declared profile | 48 | `0048_autonomy_overrides.sql` | [registry](../registry-contracts.md) 3 | — |

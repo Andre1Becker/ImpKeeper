@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 48`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 41 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 49`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 48 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 48, 2026-12-27, [ADR 0184](../adr/0184-wp05-historical-eta.md): historical ETA from completed work |
+| Latest change | Version 49, 2026-12-29, [ADR 0193](../adr/0193-wp01-effective-autonomy.md): file changes use the stored effective autonomy level |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -90,7 +90,7 @@ On success the acquire allocates the next monotonic `lease_epoch` for the projec
 - `Orchestrator::revert_file_change(root, scope, change_id, …)` restores the preimage only while the file has the recorded post digest, then drops the stored preimage. Repeating it writes nothing. An inactive task needs no lease proof.
 - `.git` components are denied. Overlapping roots share one path. An apply that knows it wrote nothing returns its error and records `reverted`.
 - States: `intent`, `applied`, `reverting`, `reverted`. `intent` and `reverting` are unresolved and are settled only by `revert_file_change`, by digest.
-- Authority ([ADR 0183](../adr/0183-wp05-file-change-authority.md), version 47): both calls take the host `Profile`; only a WP02 `Allow` for operation `file_change` writes (`file_change_approval_required`, `file_change_policy_denied`). With a configured impact budget a new change is admitted as `file_change:<change_id>` before the intent; over budget the task parks in the `budget` wait and the call returns `file_change_impact_wait`. The intent is prechecked before admission and revalidated on insert. Budgeted paths must meet the impact-value grammar (at most 512 bytes, ASCII letters, digits and `_.:/@+-`), otherwise apply returns `impact_declaration_value`.
+- Authority ([ADR 0183](../adr/0183-wp05-file-change-authority.md), version 47): both calls evaluate the project's [effective autonomy level](registry-contracts.md#autonomy-overrides), read from the state database at each call, and take no profile from the caller ([ADR 0193](../adr/0193-wp01-effective-autonomy.md)); only a WP02 `Allow` for operation `file_change` writes (`file_change_approval_required`, `file_change_policy_denied`; `file_change_autonomy_unavailable` when the level cannot be read). A changed override therefore counts from the next call, also for running tasks; a write already past the check is not stopped. With a configured impact budget a new change is admitted as `file_change:<change_id>` before the intent; over budget the task parks in the `budget` wait and the call returns `file_change_impact_wait`. The intent is prechecked before admission and revalidated on insert. Budgeted paths must meet the impact-value grammar (at most 512 bytes, ASCII letters, digits and `_.:/@+-`), otherwise apply returns `impact_declaration_value`.
 - Refusals: `file_change_path_denied`, `file_change_secret`, `file_change_too_large`, `file_change_precondition` (create of an existing or change of a missing file), `file_change_exists`, `file_change_unknown`, `file_change_unresolved`, `file_change_superseded`, `file_change_root_mismatch`, `file_change_diverged`, `file_change_io`, `file_change_task_inactive`, `file_change_schema`, the emergency-stop labels and the project, version and lease errors. A foreign task sees `file_change_unknown`.
 
 ## Per-task impact budget
