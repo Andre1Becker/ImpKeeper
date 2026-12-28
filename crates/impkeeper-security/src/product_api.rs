@@ -958,13 +958,13 @@ pub trait ProductChatSource: Send + Sync {
 }
 
 pub trait ProductDataSource: Send + Sync {
-    /// Contract-version-19 list response body of one registry collection.
     /// Contract-version-24 first-run setup progress. Sources without it
     /// answer unavailable.
     fn setup_progress(&self) -> Result<Value, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
 
+    /// Contract-version-19 list response body of one registry collection.
     fn registry_list(&self, _collection: RegistryCollection) -> Result<Value, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }

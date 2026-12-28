@@ -89,6 +89,7 @@ export async function fetchLiveSetup(input: {
   }
   let status: number;
   let value: unknown;
+  let text: string;
   try {
     const response = await (input.fetchImpl ?? fetch)(`${base.value}/api/v1/setup`, {
       method: 'GET',
@@ -97,9 +98,14 @@ export async function fetchLiveSetup(input: {
       headers: { Accept: 'application/json' },
     });
     status = response.status;
-    value = JSON.parse(await response.text());
+    text = await response.text();
   } catch {
     return { ok: false, label: 'network_error' };
+  }
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return INVALID;
   }
   if (status === 200) {
     return parseLiveSetup(value);

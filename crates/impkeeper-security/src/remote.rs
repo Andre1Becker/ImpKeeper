@@ -13264,7 +13264,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
             let mut writer = open_writer(&clock, &db_path, 61);
-            let (server, cert_dir, _audit_dir) = start_product_server_with_scope(
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
                 clock.clone(),
                 Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 62))),
                 &[],
@@ -13289,6 +13289,20 @@ mod tests {
                 let (status, _, _) = owner.send_raw("GET", "/api/v1/setup", &[], b"");
                 assert_eq!(status, expected, "{role}");
             }
+
+            // Refusals are audited; the successful owner read above added no row.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let rows = |filter: &str| -> i64 {
+                audit
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM audit_log WHERE target LIKE '/api/v1/setup%' AND {filter}"),
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            };
+            assert!(rows("action = 'blocked_action'") >= 3);
+            assert_eq!(rows("action NOT IN ('blocked_action', 'auth_failure')"), 0);
 
             let mut read = || {
                 let (status, _, body) = owner.send_raw("GET", "/api/v1/setup", &[], b"");

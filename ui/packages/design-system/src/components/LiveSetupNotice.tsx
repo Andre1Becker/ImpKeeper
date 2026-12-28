@@ -22,8 +22,17 @@ const STEP_NAMES: Record<LiveSetupStep, string> = {
 export function LiveSetupNotice({ apiBase, fetchImpl }: LiveSetupNoticeProps) {
   const [result, setResult] = useState<LiveSetupResult | null>(null);
 
+  const [checkFailed, setCheckFailed] = useState(false);
+
   const load = useCallback(
-    () => fetchLiveSetup({ apiBase, fetchImpl }).then(setResult),
+    () =>
+      fetchLiveSetup({ apiBase, fetchImpl }).then((next) => {
+        // A failed check must not hide a notice as if setup were done.
+        const answered =
+          next.ok || next.label === 'source_unavailable' || next.label === 'payload_invalid';
+        setCheckFailed(!answered);
+        setResult((previous) => (answered ? next : (previous ?? next)));
+      }),
     [apiBase, fetchImpl],
   );
   useEffect(() => {
@@ -53,8 +62,8 @@ export function LiveSetupNotice({ apiBase, fetchImpl }: LiveSetupNoticeProps) {
             </h2>
             {unreadable ? (
               <p>
-                The setup record could not be read. Run <code>impkeeper doctor</code> on the service
-                host.
+                The setup record could not be read. Run{' '}
+                <code>impkeeper doctor --db &lt;state database&gt;</code> on the service host.
               </p>
             ) : (
               <>
@@ -82,6 +91,7 @@ export function LiveSetupNotice({ apiBase, fetchImpl }: LiveSetupNoticeProps) {
                 </p>
               </>
             )}
+            {checkFailed ? <p>The last check failed. This is the previous answer.</p> : null}
             <button type="button" className="sb-live-button" onClick={() => void load()}>
               Check again
             </button>

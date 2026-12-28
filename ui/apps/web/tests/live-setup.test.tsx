@@ -38,7 +38,25 @@ describe('live setup notice', () => {
     cleanup();
     expect(await open(200, body('not_started', [], ALL))).toBeNull();
     cleanup();
-    expect(await open(503, { error: 'source_unavailable' })).toContain('unavailable');
+    expect(await open(503, { error: 'source_unavailable' })).toContain(
+      'impkeeper doctor --db <state database>',
+    );
+    cleanup();
+
+    let calls = 0;
+    const flaky = (async () => {
+      if (calls++ > 0) {
+        throw new Error('offline');
+      }
+      return { status: 200, text: async () => JSON.stringify(partial) };
+    }) as unknown as typeof fetch;
+    await act(async () => {
+      render(<LiveSetupNotice apiBase="" fetchImpl={flaky} />);
+    });
+    await act(async () => {
+      screen.getByRole('button', { name: 'Check again' }).click();
+    });
+    expect(screen.getByTestId('live-setup-notice').textContent).toContain('last check failed');
 
     for (const invalid of [
       { ...partial, detail: 'x' },
