@@ -80,6 +80,15 @@ const UNKNOWN_DECISION = [
   LIVE_CONTRACT_VERSION,
 ];
 
+const TASK_TEXT_MAX_CHARS = 512;
+/** Recorded task text, cut to a length the history can hold. */
+function bounded(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > TASK_TEXT_MAX_CHARS
+    ? `${chars.slice(0, TASK_TEXT_MAX_CHARS).join('')}… (truncated)`
+    : text;
+}
+
 const newTaskId = () =>
   `chat-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, '0'),
@@ -90,6 +99,16 @@ interface TaskDraft {
   proposal: number | null;
 }
 const NO_TASK_DRAFT: TaskDraft = { goal: '', proposal: null };
+
+/** `unread`: the history read failed, so what is shown may be missing or old. */
+type ChatStreamView = LiveChatStreamState | { phase: 'unread'; label: string };
+
+/** A decision the service confirmed to this view. */
+interface TakenDecision {
+  approvalId: string;
+  taskId: string;
+  status: string;
+}
 
 interface PendingDecision {
   approvalId: string;
@@ -130,7 +149,7 @@ export function LiveChat({
   const [selected, setSelected] = useState<string | null>(null);
   const [turns, setTurns] = useState<LiveChatTurn[]>([]);
   const [loaded, setLoaded] = useState<string | null>(null);
-  const [stream, setStream] = useState<LiveChatStreamState | null>(null);
+  const [stream, setStream] = useState<ChatStreamView | null>(null);
   const [run, setRun] = useState(0);
   const [draft, setDraft] = useState('');
   const [model, setModel] = useState('');
@@ -143,6 +162,7 @@ export function LiveChat({
   const [pendingGoal, setPendingGoal] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingDecision | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<TakenDecision[]>([]);
   // One id per conversation and goal until it is known to be started, so that
   // starting again after an unknown outcome cannot create a second task.
   const taskIds = useRef(new Map<string, string>());
@@ -179,6 +199,7 @@ export function LiveChat({
     setPendingGoal(null);
     setPending(null);
     setNotice(null);
+    setDecisions([]);
     // A suggested goal belongs to its conversation; typed text stays.
     setTaskDraft((current) => (current.proposal === null ? current : NO_TASK_DRAFT));
   }, []);
@@ -216,9 +237,10 @@ export function LiveChat({
         return;
       }
       if (!result.ok) {
-        setStream({ phase: 'failed', label: result.label });
+        setStream({ phase: 'unread', label: result.label });
         return;
       }
+      setStream(null);
       setTurns(result.value.turns);
       setTasks(result.value.tasks);
       setLoaded(selected);
@@ -303,6 +325,7 @@ export function LiveChat({
     }
   }, [pendingGoal]);
 
+  const stopped = stream?.phase === 'failed' || stream?.phase === 'unread';
   const running = turns.some((turn) => turn.status === 'streaming');
   const conversation = list?.conversations.find((entry) => entry.conversation_id === selected);
   const unloaded = selected !== null && loaded !== selected;
@@ -395,7 +418,7 @@ export function LiveChat({
       }
       if (here) {
         setModel('');
-        if (stream?.phase === 'failed') {
+        if (stopped) {
           setStream(null);
           setRun((value) => value + 1);
         }
@@ -555,7 +578,7 @@ export function LiveChat({
       setTaskOpen(false);
       setNotice('Task started.');
       atBottom.current = true;
-      if (stream?.phase === 'failed') {
+      if (stopped) {
         setStream(null);
         setRun((value) => value + 1);
       }
@@ -614,35 +637,64 @@ export function LiveChat({
           approvals: entry.approvals.filter((other) => other.approval_id !== approvalId),
         })),
       );
-      setNotice(`Approval ${result.value.approval_id} ${result.value.status}.`);
+      const { approval_id, task_id, status } = result.value;
+      setDecisions((current) => [...current, { approvalId: approval_id, taskId: task_id, status }]);
+      setNotice(`Approval ${approval_id} ${status}.`);
     });
 
   const waiting = tasks.reduce((count, entry) => count + entry.approvals.length, 0);
 
   const taskCard = (entry: LiveChatTask) => {
     const { task } = entry;
+    const goalText = entry.goal === null ? null : bounded(entry.goal);
+    const taken = decisions.filter((other) => other.taskId === task.task_id);
+    const waitsForApproval =
+      task.status === 'waiting_for_approval' ||
+      (task.status === 'waiting' && task.wait_reason === 'approval');
     return (
       <article
         key={task.task_id}
         className="sb-chat-task"
         data-testid={`chat-task-${task.task_id}`}
         data-status={task.status}
-        aria-label={`Task: ${entry.goal ?? task.task_id}`}
+        aria-label={`Task: ${goalText ?? task.task_id}`}
         tabIndex={-1}
       >
         <span className="sb-chat-who">
           Task <code>{task.task_id}</code>
         </span>
-        <div className="sb-chat-text">{entry.goal ?? 'No goal recorded.'}</div>
+        <div className="sb-chat-text">
+          <bdi>{goalText ?? 'No goal recorded.'}</bdi>
+        </div>
         <span className="sb-live-task-meta">
           Status {task.status}
           {task.wait_reason === null ? '' : ` (${task.wait_reason})`} · Step {task.step} · Attempt{' '}
           {task.attempt}
         </span>
         <span className="sb-live-task-meta">
-          Progress: {entry.progress.length === 0 ? 'none yet' : entry.progress.join('; ')}
-          {entry.next_step === null ? '' : ` · Next: ${entry.next_step}`}
+          Progress:{' '}
+          <bdi>{entry.progress.length === 0 ? 'none yet' : bounded(entry.progress.join('; '))}</bdi>
+          {entry.next_step === null ? null : (
+            <>
+              {' '}
+              · Next: <bdi>{bounded(entry.next_step)}</bdi>
+            </>
+          )}
         </span>
+        {taken.map((other) => (
+          <span
+            key={other.approvalId}
+            className="sb-live-task-meta"
+            data-testid={`chat-decision-${other.approvalId}`}
+          >
+            You decided approval <code>{other.approvalId}</code>: <strong>{other.status}</strong>.
+          </span>
+        ))}
+        {waitsForApproval && entry.approvals.length === 0 ? (
+          <span className="sb-live-hint" data-testid={`chat-no-approval-${task.task_id}`}>
+            No pending approval is listed for this task. The service does not report why.
+          </span>
+        ) : null}
         {entry.result === null ? null : (
           <div className="sb-chat-text" data-testid={`chat-result-${task.task_id}`}>
             Confirmed result of the bound report read (not a model answer): test{' '}
@@ -833,11 +885,11 @@ export function LiveChat({
       >
         {turns.length === 0 && tasks.length === 0 ? (
           <p className="sb-live-empty">
-            {!unloaded
-              ? 'No messages yet. Write one below.'
-              : stream?.phase === 'failed'
-                ? 'History not loaded.'
-                : 'Loading history…'}
+            {stream?.phase === 'unread'
+              ? 'History unavailable.'
+              : unloaded
+                ? 'Loading history…'
+                : 'No messages yet. Write one below.'}
           </p>
         ) : null}
         {history}
@@ -875,9 +927,19 @@ export function LiveChat({
           Reconnecting to the reply stream…
         </p>
       ) : null}
-      {stream?.phase === 'failed' ? (
-        <div className="sb-live-banner" role="alert" data-testid="chat-stream-failed">
-          <span>Live updates stopped: {reasonText(stream.label)}</span>
+      {stream?.phase === 'failed' || stream?.phase === 'unread' ? (
+        <div
+          className="sb-live-banner"
+          role="alert"
+          data-testid={
+            stream.phase === 'unread' ? 'chat-history-unavailable' : 'chat-stream-failed'
+          }
+        >
+          <span>
+            {stream.phase === 'unread' ? 'History unavailable' : 'Live updates stopped'}:{' '}
+            {reasonText(stream.label)}
+            {stream.phase === 'unread' && !unloaded ? ' What is shown may be out of date.' : ''}
+          </span>
           <button
             type="button"
             className="sb-live-button"

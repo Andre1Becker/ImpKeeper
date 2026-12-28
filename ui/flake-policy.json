@@ -117,7 +117,8 @@
     "live chat shows history, sends by keyboard, cancels a reply and fits a phone",
     "a task started in chat is approved by keyboard and fits a phone",
     "a suggested task is started by keyboard on a phone and stays started after reload",
-    "the confirmed report result of a chat task is shown and survives a reload"
+    "the confirmed report result of a chat task is shown and survives a reload",
+    "a denial stays at its task and a failed history read is retried by keyboard on a phone"
   ],
   "quarantined": []
 }

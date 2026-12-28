@@ -365,3 +365,73 @@ test('the confirmed report result of a chat task is shown and survives a reload'
   await page.reload();
   await expect(shown).toContainText('line 12');
 });
+
+test('a denial stays at its task and a failed history read is retried by keyboard on a phone', async ({
+  page,
+}) => {
+  await install(page);
+  let down = true;
+  let denied = false;
+  const writes: string[] = [];
+  const parked = () => ({
+    ...task,
+    task: { ...task.task, status: 'waiting', wait_reason: 'approval' },
+    approvals: denied ? [] : [approval],
+  });
+  await page.route(new RegExp(`(${ID}|/decision)$`), async (route) => {
+    const post = route.request().method() === 'POST';
+    if (post) {
+      writes.push(route.request().postData() ?? '');
+      denied = true;
+    }
+    const decided = { ...approval, status: 'denied', decided_at: 1_767_225_600 };
+    const stored = {
+      contract_version: 24,
+      conversation,
+      tasks: [parked()],
+      turns: history,
+      cursor: 'cursor-0',
+    };
+    await route.fulfill({
+      status: !post && down ? 503 : 200,
+      contentType: 'application/json',
+      body: JSON.stringify(
+        post
+          ? { contract_version: 24, approval: decided }
+          : down
+            ? { error: 'source_unavailable' }
+            : stored,
+      ),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?live=1&project=alpha');
+
+  await expect(page.getByTestId('chat-history-unavailable')).toContainText('History unavailable');
+  await expect(page.getByTestId('chat-log')).toHaveText('History unavailable.');
+  const retry = page.getByRole('button', { name: 'Reload conversation' });
+  await retry.scrollIntoViewIfNeeded();
+  await expect(retry).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  down = false;
+  await retry.press('Enter');
+  await expect(page.getByTestId('chat-turn-12')).toBeVisible();
+  expect(writes).toHaveLength(0);
+
+  await page.getByTestId('chat-approval-deny-apr-1').press('Enter');
+  await page.getByTestId('chat-approval-confirm').press('Enter');
+  await expect(page.getByTestId('chat-decision-apr-1')).toContainText('denied');
+  await expect(page.getByTestId('chat-task-task-1')).toBeFocused();
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.reload();
+  await expect(page.getByTestId('chat-no-approval-task-1')).toContainText('does not report why');
+  await expect(page.getByTestId('chat-approval-deny-apr-1')).toHaveCount(0);
+  await expect(page.getByTestId('chat-decision-apr-1')).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+});

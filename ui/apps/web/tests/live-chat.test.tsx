@@ -457,6 +457,11 @@ describe('tasks in chat', () => {
     });
     expect(screen.queryByTestId(`chat-approval-approve-${APPROVAL}`)).toBeNull();
     expect(screen.getByTestId('chat-notice').textContent).toContain('approved');
+    // The task still waits with nothing pending: the note and the explanation both show.
+    expect(screen.getByTestId(`chat-decision-${APPROVAL}`).textContent).toContain('approved');
+    expect(screen.getByTestId('chat-no-approval-task-1').textContent).toContain(
+      'does not report why',
+    );
   });
 
   it('calls a garbled decision answer an unknown outcome', async () => {
@@ -496,6 +501,106 @@ describe('tasks in chat', () => {
     expect(parseLiveChatDetail({ ...detail, tasks: [entry('t', 'queued')] }, 'alpha', ID).ok).toBe(
       true,
     );
+  });
+
+  it('keeps a denial at its task and claims none it was not told', async () => {
+    const api = await open(({ url, init }) => {
+      if (init.method === 'POST') {
+        return reply(200, {
+          contract_version: 24,
+          approval: { ...approval, status: 'denied', decided_at: 1 },
+        });
+      }
+      const parked = entry('task-2', 'waiting_for_approval');
+      return url.endsWith(ID)
+        ? reply(200, {
+            ...detail,
+            tasks: [entry('task-1', 'waiting_for_approval', [approval]), parked],
+          })
+        : undefined;
+    });
+    expect(screen.getByTestId(`chat-approval-deny-${APPROVAL}`)).toBeTruthy();
+    expect(screen.queryByTestId('chat-no-approval-task-1')).toBeNull();
+    const unlisted = screen.getByTestId('chat-no-approval-task-2').textContent;
+    expect(unlisted).toContain('does not report why');
+    expect(unlisted).not.toContain('denied');
+
+    await click(`chat-approval-deny-${APPROVAL}`);
+    await click('chat-approval-close');
+    expect(posts(api.calls)).toHaveLength(0);
+    await click(`chat-approval-deny-${APPROVAL}`);
+    await click('chat-approval-confirm');
+    expect(screen.getByTestId(`chat-decision-${APPROVAL}`).textContent).toContain('denied');
+    expect(screen.getByTestId('chat-task-task-1').textContent).toContain('denied');
+    expect(screen.queryByTestId(`chat-approval-deny-${APPROVAL}`)).toBeNull();
+    expect(screen.getByTestId('chat-no-approval-task-1').textContent).toContain(
+      'does not report why',
+    );
+    expect(posts(api.calls)).toHaveLength(1);
+    expect(JSON.parse(String(posts(api.calls)[0]!.init.body)).decision).toBe('deny');
+  });
+
+  it('shows a failed history read as unavailable and retries by reading only', async () => {
+    let down = true;
+    const api = await open(({ url }) =>
+      down && url.endsWith(ID) ? reply(503, { error: 'source_unavailable' }) : undefined,
+    );
+    const banner = () => screen.getByTestId('chat-history-unavailable');
+    expect(banner().textContent).toContain('History unavailable');
+    expect(banner().textContent).not.toContain('out of date');
+    expect(screen.getByTestId('chat-log').textContent).toBe('History unavailable.');
+    type('go');
+    await enter();
+    expect(posts(api.calls)).toHaveLength(0);
+    down = false;
+    fireEvent.click(screen.getByText('Reload conversation'));
+    await settle();
+    expect(screen.queryByTestId('chat-history-unavailable')).toBeNull();
+    expect(screen.getByTestId('chat-turn-1').textContent).toContain('hello');
+    expect(posts(api.calls)).toHaveLength(0);
+  });
+
+  it('reads back after a cancel of unknown outcome and marks an unread history old', async () => {
+    let cancelled = false;
+    const api = await open(({ url, init }) => {
+      if (init.method === 'POST') {
+        cancelled = true;
+        return reply(503, { error: 'source_unavailable' });
+      }
+      if (!url.endsWith(ID)) {
+        return undefined;
+      }
+      return cancelled
+        ? reply(503, { error: 'source_unavailable' })
+        : reply(200, {
+            ...detail,
+            turns: [turn(1, { content: 'hello' }), turn(2, { status: 'streaming' })],
+          });
+    });
+    await click('chat-cancel');
+    expect(screen.getByTestId('chat-refusal').textContent).toContain('unknown');
+    expect(screen.getByTestId('chat-history-unavailable').textContent).toContain('out of date');
+    expect(screen.getByTestId('chat-turn-1').textContent).toContain('hello');
+    fireEvent.click(screen.getByText('Reload conversation'));
+    await settle();
+    expect(posts(api.calls)).toHaveLength(1);
+  });
+
+  it('bounds recorded task text and never renders it as markup', async () => {
+    const long = `<img src=x>${'a'.repeat(600)}`;
+    const odd = { ...entry('task-1', 'queued'), goal: long, progress: [long], next_step: long };
+    await open(({ url }) =>
+      url.endsWith(ID) ? reply(200, { ...detail, tasks: [odd] }) : undefined,
+    );
+    const card = screen.getByTestId('chat-task-task-1');
+    const cut = `${long.slice(0, 512)}… (truncated)`;
+    expect([...card.querySelectorAll('bdi')].map((node) => node.textContent)).toEqual([
+      cut,
+      cut,
+      cut,
+    ]);
+    expect(card.getAttribute('aria-label')).toBe(`Task: ${cut}`);
+    expect(card.querySelector('img')).toBeNull();
   });
 
   it('refuses a task entry that carries another task\u2019s approval', () => {
