@@ -1,6 +1,6 @@
 # Confirmed task results reach the chat model as data in the system message
 
-Status: accepted (2026-12-28, standing owner approval), [WP18](../packages/WP18-conversations.md) slice 5d.
+Status: proposed (2026-12-28), [WP18](../packages/WP18-conversations.md) slice 5d.
 
 A follow-up question needs what a chat task found. The reply request appends the confirmed report citations of the conversation's tasks to its system message, labelled as untrusted tool data. Rules are in the [conversation contracts](../contracts/conversation-contracts.md#results-in-the-history).
 
