@@ -1,4 +1,4 @@
-# Conversation contracts (WP18 slices 2, 4a, 5a, 5c and 5d)
+# Conversation contracts (WP18 slices 2, 4a, 5a, 5c, 5d and H2)
 
 Product API contract 23, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
 
