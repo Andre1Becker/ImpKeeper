@@ -1553,7 +1553,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 20);
+    assert_eq!(extensions_list_value["contract_version"], 21);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),

@@ -1179,7 +1179,7 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
-    assert_eq!(applied.len(), 33);
+    assert_eq!(applied.len(), 34);
     assert_eq!(
         applied
             .iter()
@@ -1219,9 +1219,10 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "0041_task_file_changes",
             "0042_project_registry",
             "0043_conversations",
+            "0044_conversation_tasks",
         ]
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 43);
+    assert_eq!(legacy.schema_version().expect("schema"), 44);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

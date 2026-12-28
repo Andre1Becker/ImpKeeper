@@ -26,6 +26,13 @@ struct Script {
     hold: bool,
 }
 
+/// The wp04 tool call, for the project of these tests.
+const TOOL_TURN: &str = include_str!("../../../fixtures/wp04/tool-turn.sse");
+const CITATION: &str = include_str!("../../../fixtures/wp04/citation-turn.sse");
+const REPORT: &str = include_str!("../../../fixtures/mvp/project-a/reports/test-report.json");
+/// The cited source: the report worker checks the citation against it.
+const SOURCE: &str = include_str!("../../../fixtures/mvp/project-a/src/validation.rs");
+
 /// Fixture provider streaming one chunked SSE reply per request.
 struct Provider {
     addr: SocketAddr,
@@ -35,12 +42,26 @@ struct Provider {
 
 impl Provider {
     fn start(scripts: Vec<Script>) -> Self {
+        Self::with_turns(scripts, Vec::new())
+    }
+
+    /// `turns` are complete event streams of task turns, sent after `scripts`.
+    fn with_turns(scripts: Vec<Script>, turns: Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind provider");
         let addr = listener.local_addr().expect("provider addr");
         let (seen, requests) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();
         thread::spawn(move || {
-            for script in scripts {
+            let scripts = scripts.into_iter().map(Some);
+            let mut turns = turns.into_iter();
+            for script in scripts.chain(std::iter::from_fn(|| Some(None))) {
+                let turn = match &script {
+                    Some(_) => None,
+                    None => match turns.next() {
+                        Some(turn) => Some(turn),
+                        None => break,
+                    },
+                };
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut length = 0;
@@ -63,6 +84,11 @@ impl Provider {
                 stream
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
                     .ok();
+                let Some(script) = script else {
+                    chunk(&mut stream, turn.expect("task turn"));
+                    stream.write_all(b"0\r\n\r\n").ok();
+                    continue;
+                };
                 for text in script.text {
                     let delta = json!({"choices": [{"delta": {"content": text}}]});
                     chunk(&mut stream, format!("data: {delta}\n\n"));
@@ -106,6 +132,10 @@ impl Drop for Service {
 
 /// Starts `serve` with the write API and pairs a fresh browser.
 fn serve(dir: &Path, provider: &Provider, run: u32) -> Service {
+    serve_mode(dir, provider, run, &["--api-write"])
+}
+
+fn serve_mode(dir: &Path, provider: &Provider, run: u32, mode: &[&str]) -> Service {
     let token_file = dir.join(format!("token-{run}"));
     let token = format!("{TOKEN}-{run}");
     fs::write(&token_file, &token).expect("token");
@@ -128,8 +158,9 @@ fn serve(dir: &Path, provider: &Provider, run: u32) -> Service {
             "127.0.0.1:0",
             "--api-allowed-origin",
             ORIGIN,
-            "--api-write",
+            "--ask-read",
         ])
+        .args(mode)
         .arg("--db")
         .arg(dir.join("state.sqlite"))
         .arg("--project-root")
@@ -239,7 +270,8 @@ impl Service {
                 continue;
             };
             let frame: Value = serde_json::from_str(data).expect("frame");
-            let last = done(&frame["event"]);
+            // A `conversation_task` frame has no event: pass it whole.
+            let last = done(frame.get("event").unwrap_or(&frame));
             frames.push(frame);
             if last {
                 return frames;
@@ -305,7 +337,7 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
 
     let (status, created) = service.call("POST", "", r#"{"title":"Plan"}"#);
     assert_eq!(status, 201, "{created}");
-    assert_eq!(created["contract_version"], 20);
+    assert_eq!(created["contract_version"], 21);
     let id = created["conversation"]["conversation_id"]
         .as_str()
         .unwrap()
@@ -410,6 +442,16 @@ fn project_policy_and_emergency_stop_refuse_before_any_provider_call() {
     );
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(detail["turns"], json!([]));
+    let task = json!({"task_id": "task-denied", "goal": "x"}).to_string();
+    let (status, refused) = service.call("POST", &format!("/{id}/tasks"), &task);
+    assert_eq!(
+        (status, &refused["error"]),
+        (403, &json!("provider_policy_denied"))
+    );
+    let mut random = DeterministicRandom::new(2);
+    let db = Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
+        .expect("db");
+    assert!(db.list_tasks("demo").expect("tasks").is_empty());
     drop(service);
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -482,4 +524,118 @@ fn a_quiet_stream_notices_a_closed_client_and_the_emergency_stop_ends_a_reply() 
     let data = &frames.last().unwrap()["event"]["data"];
     assert_eq!(data["status"], "cancelled");
     assert!(data.to_string().contains("emergency_stop_active"), "{data}");
+}
+
+/// The task entry of a `conversation_task` frame in one of these states.
+fn task_is<'a>(status: &'a str) -> impl Fn(&Value) -> bool + 'a {
+    move |frame| frame["task"]["task"]["status"] == status
+}
+
+#[test]
+fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    register(dir.path(), "standard");
+    fs::create_dir_all(dir.path().join("demo/src")).expect("root");
+    fs::write(dir.path().join("demo/src/validation.rs"), SOURCE).expect("source");
+    fs::write(dir.path().join("demo/report.json"), REPORT).expect("report");
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    // Ask, then after the approval: ask again and answer.
+    let provider = Provider::with_turns(Vec::new(), vec![tool.clone(), tool, CITATION.to_string()]);
+    let service = serve(dir.path(), &provider, 1);
+    let (_, created) = service.call("POST", "", "{}");
+    let id = created["conversation"]["conversation_id"].as_str().unwrap();
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"], json!([]));
+    let start = detail["cursor"].as_str().unwrap().to_string();
+
+    let body = json!({"task_id": "task-chat", "goal": "Cite the failing test."}).to_string();
+    let (status, started) = service.call("POST", &format!("/{id}/tasks"), &body);
+    assert_eq!(status, 201, "{started}");
+    assert_eq!(started["task"]["goal"], "Cite the failing test.");
+    assert_eq!(started["task"]["after_turn_no"], 0);
+    let (status, refused) = service.call("POST", &format!("/{id}/tasks"), &body);
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("task_already_exists"))
+    );
+    let (status, refused) = service.call(
+        "POST",
+        "/c-00000000000000000000000000000000/tasks",
+        &json!({"task_id": "task-lost", "goal": "x"}).to_string(),
+    );
+    assert_eq!((status, &refused["error"]), (404, &json!("not_found")));
+    let foreign = format!(
+        "{}Content-Length: {}\r\n\r\n{body}",
+        service
+            .head("POST", &format!("/{id}/tasks"))
+            .replace("/projects/demo/", "/projects/other/"),
+        body.len()
+    );
+    assert_eq!(http(service.addr, &foreign).0, 403);
+
+    // The runner asks for the report read; the stream shows the approval.
+    let waiting = service.events(id, &start, |frame| {
+        frame["task"]["approvals"][0]["status"] == "pending"
+    });
+    let entry = waiting.last().unwrap()["task"].clone();
+    assert_eq!(entry["task"]["task_id"], "task-chat");
+    assert_eq!(entry["approvals"][0]["tool"], "read_test_report");
+    provider.request();
+
+    // The link and the pending approval are stored.
+    drop(service);
+    let service = serve(dir.path(), &provider, 2);
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    let approval = &detail["tasks"][0]["approvals"][0];
+    assert_eq!(approval, &entry["approvals"][0]);
+    let decision =
+        json!({"decision": "approve", "expected_scope_hash": approval["scope_hash"]}).to_string();
+    let request = format!(
+        "{}Content-Length: {}\r\n\r\n{decision}",
+        service.head("POST", "").replace(
+            "/conversations ",
+            &format!(
+                "/approvals/{}/decision ",
+                approval["approval_id"].as_str().unwrap()
+            )
+        ),
+        decision.len()
+    );
+    let (status, _, decided) = http(service.addr, &request);
+    assert_eq!(status, 200, "{decided}");
+    service.events(id, &start, task_is("completed"));
+
+    drop(service);
+    let service = serve(dir.path(), &provider, 3);
+    let replayed = service.events(id, &start, task_is("completed"));
+    let entry = &replayed.last().unwrap()["task"];
+    assert_eq!(entry["approvals"], json!([]));
+    let progress = entry["progress"].as_array().unwrap();
+    assert!(progress.contains(&json!("citation_verified")), "{entry}");
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(&detail["tasks"], &json!([entry]));
+
+    // The emergency stop refuses the start and nothing is written.
+    let mut random = DeterministicRandom::new(4);
+    let mut db =
+        Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
+            .expect("db");
+    db.activate_emergency_stop("test", &SystemClock)
+        .expect("stop");
+    let body = json!({"task_id": "task-stopped", "goal": "x"}).to_string();
+    let (status, refused) = service.call("POST", &format!("/{id}/tasks"), &body);
+    assert_eq!(
+        (status, &refused["error"]),
+        (409, &json!("emergency_stop_active"))
+    );
+    assert_eq!(db.list_tasks("demo").expect("tasks").len(), 1);
+
+    // A read-only service serves no conversation route.
+    drop(service);
+    let service = serve_mode(dir.path(), &provider, 4, &[]);
+    let (status, refused) = service.call("POST", &format!("/{id}/tasks"), &body);
+    assert_eq!(
+        (status, &refused["error"]),
+        (403, &json!("route_not_allowed"))
+    );
 }

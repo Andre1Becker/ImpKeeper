@@ -62,7 +62,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 20;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 21;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -268,7 +268,7 @@ pub struct ProductTask {
 }
 
 impl ProductTask {
-    fn from_storage(task: Task) -> Self {
+    pub fn from_storage(task: Task) -> Self {
         Self {
             task_id: task.task_id,
             status: task.status.as_str().to_string(),
@@ -868,6 +868,28 @@ pub trait ProductChatSource: Send + Sync {
         model: Option<&str>,
     ) -> Result<Value, ProductChatError>;
     fn cancel(&self, project_id: &str, conversation_id: &str) -> Result<Value, ProductChatError>;
+    /// Contract version 21: submits a goal task like the task submit route and
+    /// links it to the conversation. The body is `{"task": <entry>}`.
+    fn start_task(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        task_id: &str,
+        goal: &str,
+    ) -> Result<(), ProductChatError>;
+    /// The entry of one linked task.
+    fn task_entry(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        task_id: &str,
+    ) -> Result<Value, ProductChatError>;
+    /// The conversation's task entries with their current state.
+    fn tasks(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<Value>, ProductChatError>;
     /// One page of events after `cursor` as `(seq, cursor, event)`.
     fn events(
         &self,

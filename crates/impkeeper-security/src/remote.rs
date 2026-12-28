@@ -3443,6 +3443,13 @@ struct ChatMessageBody {
 #[serde(deny_unknown_fields)]
 struct ChatCancelBody {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatTaskBody {
+    task_id: String,
+    goal: String,
+}
+
 /// Contract-version-20 conversation routes below
 /// `/api/v1/projects/{project}/conversations`; the caller has checked that the
 /// session may see the project. Writes need the owner; the audit never holds
@@ -3469,6 +3476,8 @@ fn handle_product_chat(
         return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
     };
     let invalid = || deny(400, PRODUCT_ERROR_INVALID_BODY);
+    let mut committed = false;
+    let mut task_id = None;
     let (status, action, result) = match (request.method.as_str(), rest) {
         ("GET", []) => (200, None, chat.list(project_id)),
         ("GET", [id]) => (200, None, chat.detail(project_id, id)),
@@ -3490,6 +3499,24 @@ fn handle_product_chat(
                 Err(_) => return invalid(),
             }
         }
+        ("POST", [id, "tasks"]) => {
+            // The same token and goal rules as the task submit route.
+            match serde_json::from_slice::<ChatTaskBody>(&request.body) {
+                Ok(body)
+                    if valid_product_task_id(&body.task_id) && valid_product_goal(&body.goal) =>
+                {
+                    task_id = Some(body.task_id.clone());
+                    let started = chat.start_task(project_id, id, &body.task_id, &body.goal);
+                    committed = started.is_ok();
+                    (
+                        201,
+                        Some("conversation_task"),
+                        started.and_then(|()| chat.task_entry(project_id, id, &body.task_id)),
+                    )
+                }
+                _ => return invalid(),
+            }
+        }
         ("POST", [id, "cancel"]) => {
             if serde_json::from_slice::<ChatCancelBody>(&request.body).is_err() {
                 return invalid();
@@ -3502,20 +3529,30 @@ fn handle_product_chat(
         }
         _ => return HttpResponse::json(404, json!({"error": "not found"})),
     };
-    let mut body = match result {
-        Ok(body) => body,
-        Err(error) => return deny(error.status, error.label),
-    };
+    // A committed write is audited as allowed even if reading it back fails.
+    if let Err(error) = &result
+        && !committed
+    {
+        return deny(error.status, error.label);
+    }
     if let Some(action) = action {
+        let mut detail = json!({"action": action});
+        if let Some(task_id) = task_id {
+            detail["task_id"] = json!(task_id);
+        }
         shared.audit(
             Some(project_id),
             &auth.session.device_id,
             AuditAction::RemoteSession,
             path,
             "allowed",
-            json!({"action": action}),
+            detail,
         );
     }
+    let mut body = match result {
+        Ok(body) => body,
+        Err(error) => return HttpResponse::json(error.status, json!({"error": error.label})),
+    };
     body["contract_version"] = json!(PRODUCT_API_CONTRACT_VERSION);
     let Ok(body) = shared.redactor.redact_json(&body) else {
         return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
@@ -3530,7 +3567,11 @@ const CHAT_STREAM_PING_INTERVAL: Duration = Duration::from_secs(3);
 const CHAT_STREAM_BUSY_POLL: Duration = Duration::from_millis(20);
 const CHAT_STREAM_IDLE_POLL: Duration = Duration::from_millis(500);
 
-/// Live conversation events from the replay cursor on, one SSE frame each.
+/// How often a conversation stream looks for changed task state.
+const CHAT_STREAM_TASK_POLL: Duration = Duration::from_millis(500);
+
+/// Live conversation events from the replay cursor on, one SSE frame each,
+/// and the current state of its tasks whenever it changes.
 fn handle_product_chat_stream(
     shared: &Arc<Shared>,
     stream: &mut Connection,
@@ -3574,6 +3615,9 @@ fn handle_product_chat_stream(
     }
     let mut written = Instant::now();
     let mut pause = CHAT_STREAM_BUSY_POLL;
+    // Task state has no cursor: every connection starts with all entries.
+    let mut sent_tasks: HashMap<String, String> = HashMap::new();
+    let mut tasks_read: Option<Instant> = None;
     loop {
         if events.is_empty() {
             pause = (pause * 2).min(CHAT_STREAM_IDLE_POLL);
@@ -3595,6 +3639,33 @@ fn handle_product_chat_stream(
                 return audit("write_failed");
             }
             cursor = Some(next);
+        }
+        if tasks_read.is_none_or(|at| at.elapsed() >= CHAT_STREAM_TASK_POLL) {
+            tasks_read = Some(Instant::now());
+            let tasks = match chat.tasks(project_id, conversation_id) {
+                Ok(tasks) => tasks,
+                Err(error) => return audit(error.label),
+            };
+            for task in tasks {
+                let id = task["task"]["task_id"].to_string();
+                let frame = json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "conversation_id": conversation_id,
+                    "task": task,
+                });
+                let Ok(data) = shared.redactor.redact_json(&frame) else {
+                    return audit("redaction_failed");
+                };
+                let frame = format!("event: conversation_task\ndata: {data}\n\n");
+                if sent_tasks.get(&id) == Some(&frame) {
+                    continue;
+                }
+                if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                    return audit("write_failed");
+                }
+                written = Instant::now();
+                sent_tasks.insert(id, frame);
+            }
         }
         if written.elapsed() >= CHAT_STREAM_PING_INTERVAL {
             if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
@@ -11360,7 +11431,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 20);
+            assert_eq!(value["contract_version"], 21);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11444,7 +11515,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 20);
+            assert_eq!(member["contract_version"], 21);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11666,7 +11737,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 20,
+                        "contract_version": 21,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

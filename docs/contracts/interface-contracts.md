@@ -1,5 +1,7 @@
 # Interface contracts
 
+The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
+
 **Interface contract 50 (2026-12-27, [ADR 0186](../adr/0186-wp18-conversation-core.md)):** the connected live view has a [chat window](interface-live-contracts.md#live-chat) for the project's conversations; it is the first centre view when the service serves them. The live product API mirror is version 20.
 
 **Interface contract 49 (2026-12-27, [ADR 0185](../adr/0185-wp18-project-registry.md)):** the connected live view has a "Projects" card, loaded on demand, that lists projects and agent profiles of the [registry](registry-contracts.md), creates them and links to a project this session serves; other projects are marked as not served. The live product API mirror is version 19.
@@ -12,7 +14,7 @@
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
 | Interface contract | `UI_CONTRACT_VERSION = 50` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 20` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 21` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
 | Latest change | Version 50, 2026-12-27, [ADR 0186](../adr/0186-wp18-conversation-core.md): chat window in the live view |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |

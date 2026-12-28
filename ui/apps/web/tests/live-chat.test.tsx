@@ -35,21 +35,36 @@ const turn = (turn_no: number, over: Partial<LiveChatTurn> = {}): LiveChatTurn =
   ...over,
 });
 const list = {
-  contract_version: 20,
+  contract_version: 21,
   conversations: [conversation],
   models: ['model-a', 'model-b'],
   profile_model: null,
 };
 const detail = {
-  contract_version: 20,
+  contract_version: 21,
   conversation,
+  tasks: [],
   turns: [turn(1, { content: 'hello' })],
   cursor: 'cursor-0',
 };
 
+const taskFrame = `event: conversation_task\ndata: ${JSON.stringify({
+  contract_version: 21,
+  conversation_id: ID,
+  task: {
+    after_turn_no: 0,
+    created_at: 1,
+    goal: 'Cite the failing test.',
+    task: { task_id: 'task-1' },
+    progress: [],
+    next_step: null,
+    approvals: [],
+  },
+})}\n\n`;
+
 const frame = (seq: number, turn_no: number, kind: 'turn' | 'delta', data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 20,
+    contract_version: 21,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -181,7 +196,7 @@ describe('live chat client', () => {
       streams += 1;
       // The second connection repeats one frame; it must not apply twice.
       return streams === 1
-        ? stream([': ping\n\n', first, second])
+        ? stream([': ping\n\n', taskFrame, first, second])
         : stream([': pi', 'ng\n\n', second + frame(3, 2, 'delta', { text: 'there' })], true);
     });
     const urls = api.calls.filter((call) => call.url.includes('/events')).map((call) => call.url);
@@ -213,13 +228,13 @@ describe('live chat client', () => {
     const api = await open(({ url, init }) => {
       if (url.endsWith('/messages')) {
         return reply(202, {
-          contract_version: 20,
+          contract_version: 21,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: { ...running, role: 'assistant' },
         });
       }
       return init.method === 'POST'
-        ? reply(200, { contract_version: 20, turn: turn(3, { status: 'cancelled' }) })
+        ? reply(200, { contract_version: 21, turn: turn(3, { status: 'cancelled' }) })
         : undefined;
     });
     fireEvent.change(screen.getByTestId('chat-model'), { target: { value: 'model-b' } });
@@ -241,7 +256,7 @@ describe('live chat client', () => {
       if (url.endsWith('/messages')) {
         down = false;
         return reply(202, {
-          contract_version: 20,
+          contract_version: 21,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: turn(3, { role: 'assistant', status: 'streaming' }),
         });
@@ -292,7 +307,7 @@ describe('live chat client', () => {
       }
       if (url.endsWith('/tasks')) {
         return reply(200, {
-          contract_version: 20,
+          contract_version: 21,
           project_id: 'alpha',
           tasks: [],
           truncated: false,

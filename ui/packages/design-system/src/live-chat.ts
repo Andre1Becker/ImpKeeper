@@ -1,6 +1,6 @@
 /**
  * Conversations of the live view (conversation contracts, product API version
- * 20): strict parsers, requests and the replayable reply stream. No write is
+ * 21): strict parsers, requests and the replayable reply stream. No write is
  * ever retried.
  */
 import {
@@ -45,8 +45,20 @@ export interface LiveChatList {
   profile_model: string | null;
 }
 
+/** A task started from the conversation; the chat window does not show it yet. */
+export interface LiveChatTask {
+  after_turn_no: number;
+  created_at: number;
+  goal: string | null;
+  task: Record<string, unknown>;
+  progress: unknown[];
+  next_step: string | null;
+  approvals: unknown[];
+}
+
 export interface LiveChatDetail {
   conversation: LiveConversation;
+  tasks: LiveChatTask[];
   turns: LiveChatTurn[];
   cursor: string;
 }
@@ -112,6 +124,18 @@ const TURN: Record<keyof LiveChatTurn, Check> = {
   updated_at: isInteger,
 };
 const isTurn: Check = (value) => exact(value, TURN) !== null;
+const isRecord: Check = (value) =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const TASK_ENTRY: Record<keyof LiveChatTask, Check> = {
+  after_turn_no: isInteger,
+  created_at: isInteger,
+  goal: optional(isString),
+  task: isRecord,
+  progress: Array.isArray,
+  next_step: optional(isString),
+  approvals: Array.isArray,
+};
+const isTask: Check = (value) => exact(value, TASK_ENTRY) !== null;
 const conversationOf =
   (project: string): Check =>
   (value) =>
@@ -145,6 +169,7 @@ export function parseLiveChatDetail(
 ): LiveChatResult<LiveChatDetail> {
   const result = parse<LiveChatDetail>(value, {
     conversation: conversationOf(project),
+    tasks: listOf(isTask),
     turns: listOf(isTurn),
     cursor: (cursor) => typeof cursor === 'string' && isLiveCursorToken(cursor),
   });
@@ -287,7 +312,7 @@ export const cancelLiveChatReply = (input: LiveChatRequest, conversationId: stri
     {},
   );
 
-/** One SSE block; `null` for a comment such as the stream's ping. */
+/** One SSE block; `null` for a comment such as the stream's ping or a task. */
 function parseFrame(
   block: string,
   conversationId: string,
@@ -311,6 +336,15 @@ function parseFrame(
     value = JSON.parse(fields.data ?? '');
   } catch {
     return 'invalid';
+  }
+  // Task state carries no sequence or cursor.
+  if (fields.event === 'conversation_task') {
+    const found = exact(value, {
+      contract_version: version,
+      conversation_id: (id) => id === conversationId,
+      task: isTask,
+    });
+    return found === null ? 'invalid' : null;
   }
   const frame = exact(value, {
     contract_version: version,

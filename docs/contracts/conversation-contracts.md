@@ -1,6 +1,6 @@
-# Conversation contracts (WP18 slice 2)
+# Conversation contracts (WP18 slices 2 and 4a)
 
-Product API contract 20, SQLite schema 43. Text only: no tools, tasks, attachments or branching.
+Product API contract 21, SQLite schema 44. Replies are text only: no tool runs inside a reply; no attachments or branching. The owner can [start a task](#tasks) from a conversation.
 
 ## Scope
 
@@ -22,9 +22,10 @@ All below `/api/v1/projects/{project}/conversations`, owner session only, no que
 |---|---|---|
 | `GET` | — | 200 `conversations` (newest first), `models` (selectable ids), `profile_model` |
 | `POST` | `{"title"?}` | 201 `conversation` |
-| `GET /{id}` | — | 200 `conversation`, `turns`, `cursor` |
+| `GET /{id}` | — | 200 `conversation`, `turns`, `tasks`, `cursor` |
 | `POST /{id}/messages` | `{"text", "model"?}` | 202 `user_turn`, `turn` |
 | `POST /{id}/cancel` | `{}` | 200 `turn` |
+| `POST /{id}/tasks` | `{"task_id", "goal"}` | 201 `task` (one [task entry](#tasks)) |
 | `GET /{id}/events?cursor=` | — | event stream |
 
 Unknown body fields are refused.
@@ -42,9 +43,34 @@ The selectable models are the route's model and each `serve --chat-model ID@VERS
 
 Sequences ascend and may skip numbers. The cursor is signed with the database's cursor key and bound to project and conversation. Without a cursor the stream starts at the first event. To reload, read `GET /{id}` and subscribe with its `cursor`; to reconnect, send the last received cursor. A foreign, altered or future cursor is `invalid_cursor`. Events are not pruned in this contract version, so there is no resync frame. A quiet stream sends the SSE comment `: ping` about every 3 seconds, which clients ignore; a failed write closes the stream.
 
+## Tasks
+
+The owner starts a task with `POST /{id}/tasks`; a model reply never starts one. `task_id` and `goal` follow the rules of the [task submit route](product-api-contracts.md), and the task is created by the same storage submission (`queued`, with the goal in its step-0 checkpoint). The task, its link to the conversation and the emergency-stop check are one transaction. From then on it is an ordinary task: the service loop, runner, policy, approvals, budgets, emergency stop and task controls treat it like any other. The conversation adds no permission.
+
+Unlike the task submit route, this route needs the conversation's registry project, refuses while the emergency stop is active, and applies the reply [gates](#gates) to the project before writing: preset and stored route policy, breaker, persistent fault and quota stage for the service's default chat model, with `task_id` as the task scope. A refusal (`provider_policy_denied`, `no_eligible_route`, `new_work_moved`) writes nothing. If the task is committed but reading it back fails, the answer is `source_unavailable` and the write is audited as allowed; read the conversation before retrying. A task id that exists answers `task_already_exists` and nothing is linked, so a client with an unknown outcome reads the conversation instead of choosing a new id. A conversation holds at most 32 tasks.
+
+A task entry is read from the existing records on every request; only the link is stored:
+
+| Key | Content |
+|---|---|
+| `after_turn_no` | turns the conversation held when the task was started (position in the history) |
+| `created_at` | when it was started |
+| `goal` | goal of the latest checkpoint (owner-only route; the task routes do not return it) |
+| `task` | the nine-key task summary of the task routes (status, step, version, wait reason) |
+| `progress`, `next_step` | from the latest checkpoint |
+| `approvals` | this task's pending approvals in the sixteen-key shape of the approval inbox |
+
+`GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the task's answer or tool results; those stay with the task routes and events. Tasks are not sent to the model as history.
+
+The stream sends `conversation_task` events, `data` being `{"contract_version", "conversation_id", "task": <entry>}`: all entries after connecting, then an entry whenever it differs from the last one sent (checked about every 500 ms). They have no `id` and no sequence and do not move the cursor. They are current state, not history: states between two checks are not sent.
+
+### What a task can do under `serve`
+
+The service loop runs one task at a time through the report runner. Its only tool is `read_test_report` on the file bound by `serve --report`; the goal does not select another tool or file, and a task whose model answers without a verified report citation fails. The read is approved automatically unless the service runs with `--ask-read`, so only then does an approval appear. Delegation, shell, browser, file-change and MCP tools are not reachable from such a task.
+
 ## Gates
 
-Checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route (`provider_policy_denied`); `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.
+Gates for replies and task starts (task specifics: see [Tasks](#tasks)). A reply is checked at send, before anything is stored: registry project, model, message, project preset and stored route policy, breaker, persistent fault and quota stage (global, project and task scopes, the conversation id standing for the task id), and the emergency stop. The preset `local_only` excludes the external route (`provider_policy_denied`); `approved_providers` and `restricted` need a stored allowed-provider list that contains the route's provider.
 
 At call time the reply uses the service's credential source, broker grant and consent gate with agent `synapbench-runner`, tool `provider`, operation `generate` and the conversation id as `task_id`. A grant bound to one task id does not cover a conversation. No tools are sent. An emergency stop during a reply ends it as `cancelled` with `emergency_stop_active`.
 
@@ -54,10 +80,10 @@ Request messages, reply text and responses pass the service redactor; reply text
 
 | Status | Labels |
 |---|---|
-| 400 | `invalid_body`, `invalid_query`, `invalid_cursor`, `model_not_available`, `secret_in_message` |
+| 400 | `invalid_body`, `invalid_query`, `invalid_cursor`, `model_not_available`, `secret_in_message` (message or title; a goal with a secret is `invalid_body`) |
 | 403 | `owner_required`, `provider_policy_denied` |
 | 404 | `unknown_project`, `not_found` |
-| 409 | `reply_in_progress`, `no_reply_running`, `reply_limit`, `conversation_limit`, `conversation_full`, `no_eligible_route`, `new_work_moved`, `emergency_stop_active` |
+| 409 | `reply_in_progress`, `no_reply_running`, `reply_limit`, `conversation_limit`, `conversation_full`, `no_eligible_route`, `new_work_moved`, `emergency_stop_active`, `task_already_exists`, `task_limit` |
 | 503 | `source_unavailable` |
 
 ## Limits
@@ -66,4 +92,4 @@ Request messages, reply text and responses pass the service redactor; reply text
 
 ## Not covered
 
-No failover, quota reservation or cost evidence for replies; `spending_limit_eur` is not enforced here or for tasks. Provider failures of replies are not written to the breaker or quota state, so later admission does not learn from them. The provider's idle timeout applies. The registry preset is applied to conversations only, not to tasks, and the registry's project root is not compared with `serve --project-root`.
+No failover, quota reservation or cost evidence for replies; `spending_limit_eur` is not enforced here or for tasks. Provider failures of replies are not written to the breaker or quota state, so later admission does not learn from them. The provider's idle timeout applies. The registry preset is checked for replies and at the start of a task from a conversation; the plain task submit route ignores it, and the runner does not re-check it. An agent profile's `autonomy_level` is enforced nowhere. Stream polling loads the whole approvals table about every 500 ms, a task read error closes the whole stream, and the approval list behind the entries is capped at 256 per project. The registry's project root is not compared with `serve --project-root`.

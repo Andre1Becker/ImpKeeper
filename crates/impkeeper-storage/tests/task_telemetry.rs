@@ -2645,7 +2645,7 @@ fn schema_34_upgrade_adds_empty_policy_table_and_preserves_rows() {
     let mut random = DeterministicRandom::new(9);
     let mut upgraded =
         Database::open_migrated(&db_path, &clock, &mut random).expect("upgrade to schema 39");
-    assert_eq!(upgraded.schema_version().expect("schema"), 43);
+    assert_eq!(upgraded.schema_version().expect("schema"), 44);
     assert_eq!(
         upgraded.get_task(PROJECT, TASK).expect("task").task_id,
         TASK

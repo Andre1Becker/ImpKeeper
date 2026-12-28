@@ -383,6 +383,21 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<Task, StorageError> {
+        self.submit_goal_task(project_id, task_id, goal, clock, redactor, |_, _| Ok(()))
+    }
+
+    /// The one goal submission: [`Database::create_task_with_goal`], with
+    /// `also` run in the same transaction after the task exists, so a refusal
+    /// there leaves no task.
+    pub(crate) fn submit_goal_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        goal: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+        also: impl FnOnce(&Transaction<'_>, i64) -> Result<(), StorageError>,
+    ) -> Result<Task, StorageError> {
         if goal.is_empty()
             || goal.chars().count() > MAX_TASK_GOAL_CHARS
             || goal.chars().any(char::is_control)
@@ -401,6 +416,7 @@ impl Database {
         create_task_tx(&tx, project_id, task_id, now, redactor)?;
         let task = load_task(&tx, project_id, task_id)?;
         save_checkpoint_tx(&tx, project_id, task_id, &task, 0, &state, clock, redactor)?;
+        also(&tx, now)?;
         tx.commit()?;
         load_task(&self.conn, project_id, task_id)
     }

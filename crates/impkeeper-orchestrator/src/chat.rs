@@ -2,7 +2,8 @@
 //!
 //! A reply uses the service's provider route, credential source, consent gate
 //! and stored route policy, exactly as the runner does. It offers no tools,
-//! creates no task and grants nothing.
+//! creates no task and grants nothing. The owner may start a task from a
+//! conversation (slice 4a); that is the ordinary goal submission plus a link.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +23,10 @@ use impkeeper_providers::contract::{
 use impkeeper_providers::quota_failover::{
     ExclusionReason, QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
 };
-use impkeeper_security::product_api::{ProductChatError, ProductChatSource};
-use impkeeper_storage::conversations::{Conversation, Turn, TurnEnd};
+use impkeeper_security::product_api::{
+    ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask,
+};
+use impkeeper_storage::conversations::{Conversation, ConversationTask, Turn, TurnEnd};
 use impkeeper_storage::registry::{AgentProfile, Project};
 use impkeeper_storage::{Database, StorageError};
 use serde_json::{Value, json};
@@ -89,6 +92,7 @@ pub struct ChatService {
     shared: Arc<Shared>,
     cursor_secret: Vec<u8>,
     running: Mutex<Running>,
+    approvals: Option<Arc<dyn ProductApprovalSource>>,
 }
 
 fn fail(status: u16, label: &'static str) -> ProductChatError {
@@ -104,6 +108,10 @@ fn storage(error: StorageError) -> ProductChatError {
     match error {
         StorageError::Conversation(label) => fail(409, label),
         StorageError::Emergency(label) => fail(409, label),
+        StorageError::TaskAlreadyExists { .. } => fail(409, "task_already_exists"),
+        StorageError::InvalidInput(label) if label == "goal" || label == "goal_redaction" => {
+            fail(400, "invalid_body")
+        }
         _ => UNAVAILABLE,
     }
 }
@@ -130,7 +138,65 @@ impl ChatService {
             }),
             cursor_secret,
             running: Mutex::new(Running::default()),
+            approvals: None,
         })
+    }
+
+    /// The approval inbox whose pending records task entries show. Deciding
+    /// stays with the approval decision route.
+    pub fn with_approvals(mut self, approvals: Arc<dyn ProductApprovalSource>) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
+    /// Current task, checkpoint and pending-approval state of linked tasks,
+    /// read from their own records.
+    fn task_entries(
+        &self,
+        project_id: &str,
+        links: &[ConversationTask],
+    ) -> Result<Vec<Value>, ProductChatError> {
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pending = match &self.approvals {
+            Some(approvals) => {
+                approvals
+                    .list_pending(project_id)
+                    .map_err(|_| UNAVAILABLE)?
+                    .approvals
+            }
+            None => Vec::new(),
+        };
+        let db = self.shared.db();
+        links
+            .iter()
+            .map(|link| {
+                let task = db.get_task(project_id, &link.task_id).map_err(storage)?;
+                let checkpoint = db
+                    .latest_checkpoint_version(project_id, &link.task_id)
+                    .map_err(storage)?;
+                let state = |key: &str| {
+                    checkpoint
+                        .as_ref()
+                        .and_then(|checkpoint| checkpoint.state.get(key))
+                        .cloned()
+                };
+                Ok(json!({
+                    "after_turn_no": link.after_turn_no,
+                    "created_at": link.created_at,
+                    "goal": state("goal"),
+                    "task": ProductTask::from_storage(task).to_json(),
+                    "progress": state("progress").unwrap_or_else(|| json!([])),
+                    "next_step": state("next_step"),
+                    "approvals": pending
+                        .iter()
+                        .filter(|approval| approval.task_id == link.task_id)
+                        .map(|approval| approval.to_json())
+                        .collect::<Vec<_>>(),
+                }))
+            })
+            .collect()
     }
 
     /// Stops and awaits every running reply.
@@ -192,7 +258,7 @@ impl ChatService {
     fn admit_route(
         &self,
         project: &Project,
-        conversation_id: &str,
+        scope_id: &str,
         account_id: &str,
         model: &ChatModel,
         chosen: bool,
@@ -219,7 +285,7 @@ impl ChatService {
         };
         let db = self.shared.db();
         let requirements =
-            effective_route_requirements(&db, &project.slug, conversation_id, &request, false)
+            effective_route_requirements(&db, &project.slug, scope_id, &request, false)
                 .map_err(|_| DENIED)?;
         if approved_only && requirements.allowed_providers.is_empty() {
             return Err(DENIED);
@@ -380,8 +446,10 @@ impl ProductChatSource for ChatService {
             .db()
             .conversation_snapshot(project_id, conversation_id)
             .map_err(storage)?;
+        let tasks = self.tasks(project_id, conversation_id)?;
         Ok(json!({
             "conversation": conversation,
+            "tasks": tasks,
             "turns": turns,
             "cursor": self.cursor(project_id, conversation_id, seq)?,
         }))
@@ -502,6 +570,69 @@ impl ProductChatSource for ChatService {
             }
         }
         Ok(json!({ "turn": turn }))
+    }
+
+    fn start_task(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        task_id: &str,
+        goal: &str,
+    ) -> Result<(), ProductChatError> {
+        let (project, _) = self.project(project_id)?;
+        self.conversation(project_id, conversation_id)?;
+        // The same route gates as a reply, for the service's default model.
+        let config = &self.shared.config;
+        let model = config
+            .models
+            .first()
+            .ok_or(fail(400, "model_not_available"))?;
+        let active = active_route(
+            &config.provider_auth,
+            &config.base_url,
+            &model.id,
+            &model.version,
+        );
+        self.admit_route(&project, task_id, &active.account_id, model, false)?;
+        self.shared
+            .db()
+            .create_conversation_task(
+                project_id,
+                conversation_id,
+                task_id,
+                goal,
+                self.shared.clock.as_ref(),
+                &self.shared.redactor,
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn task_entry(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        task_id: &str,
+    ) -> Result<Value, ProductChatError> {
+        let entry = self
+            .tasks(project_id, conversation_id)?
+            .into_iter()
+            .find(|entry| entry["task"]["task_id"] == task_id)
+            .ok_or(UNAVAILABLE)?;
+        Ok(json!({ "task": entry }))
+    }
+
+    fn tasks(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<Value>, ProductChatError> {
+        let links = self
+            .shared
+            .db()
+            .conversation_tasks(project_id, conversation_id)
+            .map_err(storage)?;
+        self.task_entries(project_id, &links)
     }
 
     fn events(

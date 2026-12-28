@@ -976,7 +976,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             }
             // Conversations are writes: only the write-capable service has them.
             if options.write_enabled {
-                let chat = Arc::new(ChatService::open(
+                let mut chat = ChatService::open(
                     &args.db,
                     clock.clone(),
                     redactor.clone(),
@@ -987,7 +987,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                         models: chat_models.clone(),
                         max_output_tokens: args.chat_max_output_tokens,
                     },
-                )?);
+                )?;
+                if let Some(store) = approvals.as_ref() {
+                    chat =
+                        chat.with_approvals(Arc::new(ApprovalStoreSource::new(Arc::clone(store))));
+                }
+                let chat = Arc::new(chat);
                 if !server.attach_chat(chat.clone()) {
                     return Err("product API startup failed: chat".into());
                 }

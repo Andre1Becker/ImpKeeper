@@ -3,6 +3,8 @@
 //! Every change of a turn appends its event in the same transaction, so the
 //! event log and the stored turns cannot diverge. Events are never pruned.
 
+use impkeeper_core::clock::Clock;
+use impkeeper_core::redaction::PayloadRedactor;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -13,6 +15,7 @@ use crate::error::StorageError;
 
 pub const MAX_CONVERSATIONS_PER_PROJECT: i64 = 200;
 pub const MAX_TURNS_PER_CONVERSATION: i64 = 500;
+pub const MAX_TASKS_PER_CONVERSATION: i64 = 32;
 /// Events returned by one [`Database::conversation_events`] call.
 pub const CONVERSATION_EVENT_PAGE: i64 = 256;
 
@@ -47,6 +50,15 @@ pub struct ConversationEvent {
     pub turn_no: i64,
     pub kind: String,
     pub data: Value,
+}
+
+/// A task started from a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationTask {
+    pub task_id: String,
+    /// Turns the conversation held when the task was started.
+    pub after_turn_no: i64,
+    pub created_at: i64,
 }
 
 /// How a streaming assistant turn ends.
@@ -192,6 +204,64 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok((turns, seq))
+    }
+
+    /// Submits a goal task and links it to the conversation in one
+    /// transaction. Refused while the emergency stop is active, and, like
+    /// [`Database::create_task_with_goal`], for a task id that exists.
+    pub fn create_conversation_task(
+        &mut self,
+        project_id: &str,
+        conversation_id: &str,
+        task_id: &str,
+        goal: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(), StorageError> {
+        self.submit_goal_task(project_id, task_id, goal, clock, redactor, |tx, now| {
+            require_emergency_not_active(tx)?;
+            let inserted = tx.execute(
+                "INSERT INTO conversation_tasks
+                     (project_id, conversation_id, task_id, after_turn_no, created_at)
+                 SELECT ?1, ?2, ?3,
+                     (SELECT COUNT(*) FROM conversation_turns
+                      WHERE project_id = ?1 AND conversation_id = ?2), ?4
+                 WHERE (SELECT COUNT(*) FROM conversation_tasks
+                        WHERE project_id = ?1 AND conversation_id = ?2) < ?5",
+                params![
+                    project_id,
+                    conversation_id,
+                    task_id,
+                    now,
+                    MAX_TASKS_PER_CONVERSATION
+                ],
+            )?;
+            if inserted == 0 {
+                return Err(StorageError::Conversation("task_limit"));
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// The tasks started from this conversation, oldest first.
+    pub fn conversation_tasks(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<ConversationTask>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT task_id, after_turn_no, created_at FROM conversation_tasks
+             WHERE project_id = ?1 AND conversation_id = ?2 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![project_id, conversation_id], |row| {
+            Ok(ConversationTask {
+                task_id: row.get(0)?,
+                after_turn_no: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Stores a user message and opens the assistant turn that answers it.

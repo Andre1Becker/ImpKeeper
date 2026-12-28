@@ -2112,7 +2112,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 35);
+    assert_eq!(applied.len(), 36);
     assert_eq!(
         applied
             .iter()
@@ -2154,6 +2154,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0041_task_file_changes",
             "0042_project_registry",
             "0043_conversations",
+            "0044_conversation_tasks",
         ]
     );
     let claim = db
