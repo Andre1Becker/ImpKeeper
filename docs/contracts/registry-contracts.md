@@ -4,7 +4,7 @@
 |---|---|
 | Manifest version | 1 |
 | SQLite schema | 47 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`) |
-| Product API | contract 19 |
+| Product API | contract 25 |
 | Owner | [WP18](../packages/WP18-conversations.md), slice 1 |
 | Decision | [ADR 0185](../adr/0185-wp18-project-registry.md) |
 
@@ -42,7 +42,7 @@ A project stores the slug of its agent profile and no override of a profile valu
 
 ### Indexing filters
 
-Knowledge indexing is opt-in (Q304). A project without `indexing` has not opted in. `indexing` is `{include, exclude}`: two lists of at most 32 glob patterns each, both optional, default empty. A pattern is 1–256 characters without control characters, surrounding whitespace or backslash, is relative (no leading `/`, no `..` segment, no `://`) and is stored as written; otherwise `invalid_indexing`, or `secret_in_record` by the secret screen below. In a manifest:
+Knowledge indexing is opt-in (Q304). A project without `indexing` has not opted in. `indexing` is `{include, exclude}`: two lists of at most 32 glob patterns each, both optional, default empty. A pattern is 1–256 characters without control characters, surrounding whitespace or backslash, is relative (no leading `/`, no `..` segment, no `://`) and is stored as written; otherwise `invalid_indexing`, or `secret_in_record` by the secret screen below. An empty `include` is still an opt-in (`{}`, or `y` with two empty answers): no include pattern narrows the project, so it means every file that `exclude` and the default exclusions leave. The terminal splits each answer at commas, so a pattern containing a comma, such as `src/{a,b}/**`, needs a manifest. In a manifest:
 
 ```toml
 [projects.indexing]
@@ -70,7 +70,7 @@ Name, slug, instructions, preferred model and indexing patterns are refused as `
 
 `impkeeper project|profile new --db <state> --audit-db <audit> [--dry-run]` with either field flags (`--name --slug --root --policy-preset --agent-profile --adopt`; `--name --slug --instructions --preferred-model --autonomy-level`) or `--manifest <file.toml>`. `impkeeper project|profile list --db <state>` prints JSON with at most 1000 records and `truncated`. A flag `root` is relative to the current directory, a manifest `root` to the manifest.
 
-Without `--manifest` and any field flag, `new` asks on the terminal (standard input and error, otherwise `terminal_required`); with some field flags a missing required one is `missing_option: <flag>`. `profile new` creates a profile or copies instructions, preferred model and autonomy level of a stored one into a new name. `project new` asks name, root and policy preset, then selects, copies or newly creates its agent profile. All records are validated and shown before the confirmation; `n` or an empty answer is `not_confirmed` and writes nothing (another answer is asked again), and `--dry-run` returns them without asking. End of input is `setup_aborted`. A refused value is reported only after the questions. A new profile stays when the project creation after it fails.
+Without `--manifest` and any field flag, `new` asks on the terminal (standard input and error, otherwise `terminal_required`); with some field flags a missing required one is `missing_option: <flag>`. `profile new` creates a profile or copies instructions, preferred model and autonomy level of a stored one into a new name. `project new` asks name, root and policy preset, then selects, copies or newly creates its agent profile, then whether to index project knowledge (default no) and, if so, comma-separated include and exclude patterns. All records are validated and shown before the confirmation; `n` or an empty answer is `not_confirmed` and writes nothing (another answer is asked again), and `--dry-run` returns them without asking. End of input is `setup_aborted`. A refused value is reported only after the questions. A new profile stays when the project creation after it fails.
 
 Manifest ([`setup`](setup-contracts.md) reuses these sections):
 
@@ -97,11 +97,11 @@ Creation writes a `policy_change` entry `started` (actor `operator-host`) before
 
 - `GET` returns `{contract_version, projects|agent_profiles, truncated}`, at most 200 records by slug.
 - `POST` takes the draft as JSON with the manifest field names and returns `201 {contract_version, project|agent_profile, audit_recorded}`; `audit_recorded: false` means the record exists but its `allowed` entry failed. A `root` is a path on the service host.
-- Errors: `invalid_body`, `invalid_name`, `invalid_slug`, `invalid_root`, `invalid_policy_preset`, `invalid_autonomy_level`, `invalid_instructions`, `invalid_preferred_model`, `secret_in_record`, `invalid_query` (`400`), `unknown_agent_profile`, `already_exists`, `project_has_state`, `setup.incomplete` (`409`, [before setup activation](setup-contracts.md#activation-enforcement)), `owner_required` (`403`), `source_unavailable` (`503`). A draft the redactor would change is `invalid_body`. A response redacts affected values per record.
+- Errors: `invalid_body`, `invalid_name`, `invalid_slug`, `invalid_root`, `invalid_indexing`, `invalid_policy_preset`, `invalid_autonomy_level`, `invalid_instructions`, `invalid_preferred_model`, `secret_in_record`, `invalid_query` (`400`), `unknown_agent_profile`, `already_exists`, `project_has_state`, `setup.incomplete` (`409`, [before setup activation](setup-contracts.md#activation-enforcement)), `owner_required` (`403`), `source_unavailable` (`503`). A draft the redactor would change is `invalid_body`. A response redacts affected values per record.
 - Creation is audited as for the CLI, with the device id as actor. A refused draft has a `blocked_action` entry only.
 
 Creating a project grants no session any project: the routes under `/api/v1/projects/{project}/…` still answer only for the service's configured `allowed_projects`.
 
 ## Proven by
 
-Local fixtures only: `crates/impkeeper-storage/tests/registry.rs`, `crates/impkeeper-cli/tests/registry_cli.rs`, `product_api_registry_is_owner_only_audited_and_validated` in `crates/impkeeper-security/src/remote.rs`, `ui/apps/web/tests/live-registry.test.tsx`.
+Local fixtures only: `crates/impkeeper-storage/tests/registry.rs`, `crates/impkeeper-cli/tests/registry_cli.rs`, `registry_wizard.rs`, `setup_cli.rs` and `setup_wizard.rs` in the same directory, `product_api_registry_is_owner_only_audited_and_validated` in `crates/impkeeper-security/src/remote.rs`, `ui/apps/web/tests/live-registry.test.tsx`.

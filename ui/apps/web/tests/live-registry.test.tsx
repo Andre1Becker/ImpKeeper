@@ -17,6 +17,7 @@ const project = (slug: string) => ({
   policy_preset: 'standard',
   data_class: 'confidential',
   agent_profile: 'helper',
+  indexing: slug === 'beta' ? { include: ['src/**'], exclude: [] } : null,
   created_at: 1_767_225_600,
 });
 
@@ -46,16 +47,16 @@ function open(answer: (call: Call) => unknown = () => undefined) {
     }
     if (init.method === 'POST') {
       return url.endsWith('/projects')
-        ? reply(201, { contract_version: 24, project: project('delta') })
-        : reply(201, { contract_version: 24, agent_profile: profile });
+        ? reply(201, { contract_version: 25, project: project('delta') })
+        : reply(201, { contract_version: 25, agent_profile: profile });
     }
     return url.endsWith('/projects')
       ? reply(200, {
-          contract_version: 24,
+          contract_version: 25,
           projects: [project('alpha'), project('beta'), project('gamma')],
           truncated: false,
         })
-      : reply(200, { contract_version: 24, agent_profiles: [profile], truncated: false });
+      : reply(200, { contract_version: 25, agent_profiles: [profile], truncated: false });
   }) as unknown as typeof fetch;
   render(
     <LiveRegistry
@@ -131,5 +132,19 @@ describe('live projects and agent profiles', () => {
     );
     await click('live-registry-load');
     expect(screen.getByRole('alert').textContent).toContain('payload_invalid');
+  });
+
+  it('rejects a project with a missing or malformed indexing key', async () => {
+    const { indexing: _, ...missing } = project('alpha');
+    for (const bad of [missing, { ...missing, indexing: { include: [1], exclude: [] } }]) {
+      open((call) =>
+        call.url.endsWith('/projects')
+          ? reply(200, { contract_version: 25, projects: [bad], truncated: false })
+          : undefined,
+      );
+      await click('live-registry-load');
+      expect(screen.getByRole('alert').textContent).toContain('payload_invalid');
+      cleanup();
+    }
   });
 });

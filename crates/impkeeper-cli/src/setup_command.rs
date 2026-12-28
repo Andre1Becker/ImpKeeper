@@ -32,7 +32,8 @@ use zeroize::Zeroizing;
 
 use crate::doctor;
 use crate::registry_command::{
-    MANIFEST_VERSION, MAX_MANIFEST_BYTES, absolute, create_profile, create_project, record,
+    MANIFEST_VERSION, MAX_MANIFEST_BYTES, absolute, create_profile, create_project, project_root,
+    record,
 };
 use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
 
@@ -486,7 +487,7 @@ impl Plan {
         let mut roots: Vec<PathBuf> = Vec::new();
         let mut projects = Vec::new();
         for mut draft in manifest.projects {
-            draft.root = absolute(base, &draft.root)?;
+            draft.root = project_root(base, &draft.root)?;
             let resolved = draft.resolve(now)?;
             if !slugs.insert(resolved.slug.to_ascii_lowercase()) {
                 return Err("already_exists".into());
@@ -499,6 +500,7 @@ impl Plan {
                     let same = found.slug == resolved.slug
                         && found.name == resolved.name
                         && found.policy_preset == resolved.policy_preset
+                        && found.indexing == resolved.indexing
                         && found
                             .agent_profile
                             .eq_ignore_ascii_case(&resolved.agent_profile)
@@ -612,6 +614,7 @@ impl Plan {
             "slugs": projects,
             "privacy": self.defaults.privacy(),
             "budget": self.defaults.budget(),
+            "extensions": defaults::extensions(),
         });
         if let Some(provider) = &self.provider {
             projects["provider"] = provider.detail();

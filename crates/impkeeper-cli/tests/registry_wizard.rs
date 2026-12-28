@@ -39,6 +39,7 @@ fn a_project_takes_a_new_or_copied_profile_and_a_profile_can_be_copied() {
     session.answer("Instructions", "Answer briefly.");
     session.answer("Preferred model", "");
     session.answer("Autonomy level", "developer");
+    session.answer("Index project knowledge", "");
     session.answer("Create", "y");
     let report = created(session);
     assert_eq!(report["projects"][0]["agent_profile"], "helper");
@@ -52,6 +53,7 @@ fn a_project_takes_a_new_or_copied_profile_and_a_profile_can_be_copied() {
     session.answer("Copy which profile", "missing");
     session.answer("Copy which profile", "helper");
     session.answer("New agent profile name", "Second");
+    session.answer("Index project knowledge", "");
     session.answer("Create", "y");
     let report = created(session);
     assert_eq!(report["projects"][0]["agent_profile"], "second");
@@ -66,6 +68,7 @@ fn a_project_takes_a_new_or_copied_profile_and_a_profile_can_be_copied() {
     session.answer("Policy preset", "local_only");
     session.answer("Agent profile (", "");
     session.answer("Agent profile", "second");
+    session.answer("Index project knowledge", "");
     session.answer("Create", "y");
     let report = created(session);
     assert_eq!(report["projects"][0]["agent_profile"], "second");
@@ -91,6 +94,7 @@ fn a_declined_review_no_terminal_and_partial_flags_write_nothing() {
     session.answer("Instructions", "");
     session.answer("Preferred model", "");
     session.answer("Autonomy level", "");
+    session.answer("Index project knowledge", "");
     session.answer("Create", "");
     let (success, ..) = session.finish("not_confirmed");
     assert!(!success);
@@ -104,6 +108,7 @@ fn a_declined_review_no_terminal_and_partial_flags_write_nothing() {
     session.answer("Instructions", "");
     session.answer("Preferred model", "");
     session.answer("Autonomy level", "");
+    session.answer("Index project knowledge", "");
     let (success, ..) = session.finish("invalid_root");
     assert!(!success);
 

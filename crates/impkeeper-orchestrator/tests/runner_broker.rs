@@ -2158,6 +2158,7 @@ fn chat_reply_needs_consent_and_shutdown_refuses_new_replies() {
             policy_preset: "standard".into(),
             agent_profile: "helper".into(),
             adopt: false,
+            indexing: None,
         },
         NOW,
         &[],

@@ -160,7 +160,13 @@ fn source(given: bool) -> &'static str {
     if given { "manifest" } else { "default" }
 }
 
-/// A `projects` record written before these sections existed has the defaults.
+/// The Q299 skip default. Setup has no extension section and installs or
+/// activates nothing.
+pub(super) fn extensions() -> Value {
+    json!({"enabled": [], "source": source(false)})
+}
+
+/// A `projects` record written before these values existed has the defaults.
 pub(super) fn same_detail(step: &str, recorded: &Value, wanted: &Value) -> bool {
     let mut recorded = recorded.clone();
     if step == "projects"
@@ -175,6 +181,7 @@ pub(super) fn same_detail(step: &str, recorded: &Value, wanted: &Value) -> bool 
             .entry("privacy")
             .or_insert_with(|| omitted.privacy());
         recorded.entry("budget").or_insert_with(|| omitted.budget());
+        recorded.entry("extensions").or_insert_with(extensions);
     }
     recorded == *wanted
 }

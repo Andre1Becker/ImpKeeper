@@ -163,3 +163,55 @@ fn a_failed_audit_entry_after_the_write_still_reports_the_record() {
     assert_eq!(listed["agent_profiles"].as_array().expect("rows").len(), 2);
     assert_eq!(listed["truncated"], false);
 }
+
+#[test]
+fn remote_roots_are_refused_from_flags_and_manifests() {
+    let dir = tempdir().expect("dir");
+    let dir = dir.path();
+    json(&run(dir, &["profile", "new", "--name", "Helper"]));
+    let before = std::fs::read(dir.join("audit.db")).expect("audit");
+    for root in [
+        "ssh://host/path",
+        r"\\host\share",
+        "//host/share",
+        "user@host:/path",
+        "host:path",
+    ] {
+        let flags = [
+            "project",
+            "new",
+            "--name",
+            "App",
+            "--root",
+            root,
+            "--policy-preset",
+            "standard",
+            "--agent-profile",
+            "helper",
+        ];
+        refused(&run(dir, &flags), "invalid_root");
+        // The first entry is valid: nothing of the manifest is applied.
+        let entry = |name: &str, root: &str| {
+            format!(
+                "[[projects]]\nname = '{name}'\nroot = '{root}'\n\
+                 policy_preset = 'standard'\nagent_profile = 'helper'\n"
+            )
+        };
+        let manifest = format!("version = 1\n{}{}", entry("Ok", "ok"), entry("App", root));
+        std::fs::write(dir.join("p.toml"), manifest).expect("manifest");
+        refused(
+            &run(dir, &["project", "new", "--manifest", "p.toml"]),
+            "invalid_root",
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("audit.db")).expect("audit"), before);
+    let listed = json(&run(dir, &["project", "list"]));
+    assert_eq!(listed["projects"], serde_json::json!([]));
+    let mut left: Vec<String> = std::fs::read_dir(dir)
+        .expect("read")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("state.db") && !name.starts_with("audit.db"))
+        .collect();
+    left.sort();
+    assert_eq!(left, ["p.toml"]);
+}

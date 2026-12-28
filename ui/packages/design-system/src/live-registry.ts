@@ -34,6 +34,8 @@ export interface LiveProject {
   policy_preset: string;
   data_class: string;
   agent_profile: string;
+  /** `null`: not opted in to knowledge indexing. */
+  indexing: { include: string[]; exclude: string[] } | null;
   created_at: number;
 }
 
@@ -45,7 +47,7 @@ export interface LiveRegistryList {
 
 export type LiveRegistryResult<T> = { ok: true; value: T } | { ok: false; label: string };
 
-type Kind = 'string' | 'number' | 'optional';
+type Kind = 'string' | 'number' | 'optional' | 'indexing';
 
 const PROJECT: Record<keyof LiveProject, Kind> = {
   slug: 'string',
@@ -54,6 +56,7 @@ const PROJECT: Record<keyof LiveProject, Kind> = {
   policy_preset: 'string',
   data_class: 'string',
   agent_profile: 'string',
+  indexing: 'indexing',
   created_at: 'number',
 };
 const PROFILE: Record<keyof LiveAgentProfile, Kind> = {
@@ -75,14 +78,29 @@ function record(value: unknown, keys: string[]): Record<string, unknown> | null 
     : null;
 }
 
+function indexing(value: unknown): boolean {
+  if (value === null) {
+    return true;
+  }
+  const found = record(value, ['include', 'exclude']);
+  return (
+    found !== null &&
+    Object.values(found).every(
+      (list) => Array.isArray(list) && list.every((entry) => typeof entry === 'string'),
+    )
+  );
+}
+
 function row(value: unknown, fields: Record<string, Kind>): boolean {
   const found = record(value, Object.keys(fields));
   return (
     found !== null &&
     Object.entries(fields).every(([key, kind]) =>
-      kind === 'optional'
-        ? found[key] === null || typeof found[key] === 'string'
-        : typeof found[key] === kind,
+      kind === 'indexing'
+        ? indexing(found[key])
+        : kind === 'optional'
+          ? found[key] === null || typeof found[key] === 'string'
+          : typeof found[key] === kind,
     )
   );
 }

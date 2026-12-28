@@ -34,6 +34,66 @@ const MAX_NAME_CHARS: usize = 80;
 const MAX_INSTRUCTIONS_CHARS: usize = 8000;
 const MAX_MODEL_CHARS: usize = 128;
 const MAX_ROOT_CHARS: usize = 4096;
+const MAX_INDEXING_PATTERNS: usize = 32;
+const MAX_PATTERN_CHARS: usize = 256;
+
+/// Q304 knowledge indexing opt-in of a project. Stored only: nothing indexes a
+/// project yet, so nothing reads the patterns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Indexing {
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl Indexing {
+    /// Bounded relative patterns without credential shapes.
+    fn validate(&self) -> Result<(), RegistryError> {
+        const REFUSED: RegistryError = RegistryError::Invalid("invalid_indexing");
+        for list in [&self.include, &self.exclude] {
+            if list.len() > MAX_INDEXING_PATTERNS {
+                return Err(REFUSED);
+            }
+            for pattern in list {
+                if pattern.is_empty()
+                    || pattern.trim() != pattern
+                    || pattern.chars().count() > MAX_PATTERN_CHARS
+                    || pattern.chars().any(|c| c.is_control() || c == '\\')
+                    || pattern.starts_with('/')
+                    || pattern.contains("://")
+                    || pattern.split('/').any(|segment| segment == "..")
+                {
+                    return Err(REFUSED);
+                }
+                screen(pattern)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuses the remote forms of a root: two leading slashes or backslashes
+/// (network and UNC) and a `:` before the first `/` (URL scheme, `host:path`).
+/// Call it on the given value, before it is joined to a base directory.
+pub fn check_local_root(root: &str) -> Result<(), RegistryError> {
+    let root = root.trim_start();
+    let network = root
+        .chars()
+        .take(2)
+        .filter(|c| matches!(c, '/' | '\\'))
+        .count()
+        == 2;
+    let host = root
+        .split('/')
+        .next()
+        .is_some_and(|first| first.contains(':'));
+    if network || host {
+        return Err(RegistryError::Invalid("invalid_root"));
+    }
+    Ok(())
+}
 
 /// Input for a new agent profile; also the `[[agent_profiles]]` manifest
 /// section.
@@ -64,6 +124,8 @@ pub struct ProjectDraft {
     /// Take over state already stored under this project id.
     #[serde(default)]
     pub adopt: bool,
+    #[serde(default)]
+    pub indexing: Option<Indexing>,
 }
 
 /// A validated project and whether it takes over stored state.
@@ -92,6 +154,8 @@ pub struct Project {
     pub policy_preset: String,
     pub data_class: String,
     pub agent_profile: String,
+    /// `null`: not opted in.
+    pub indexing: Option<Indexing>,
     pub created_at: i64,
 }
 
@@ -230,6 +294,7 @@ impl AgentProfileDraft {
 /// An existing directory, or a missing one whose parent exists.
 fn check_root(root: &str) -> Result<PathBuf, RegistryError> {
     const REFUSED: RegistryError = RegistryError::Invalid("invalid_root");
+    check_local_root(root)?;
     let path = Path::new(root);
     if root.chars().count() > MAX_ROOT_CHARS
         || root.chars().any(char::is_control)
@@ -264,6 +329,9 @@ impl ProjectDraft {
             return Err(RegistryError::Invalid("invalid_policy_preset"));
         }
         check_root(&self.root)?;
+        if let Some(indexing) = &self.indexing {
+            indexing.validate()?;
+        }
         Ok(Project {
             slug,
             name,
@@ -271,6 +339,7 @@ impl ProjectDraft {
             policy_preset: self.policy_preset.clone(),
             data_class: DEFAULT_DATA_CLASS.to_string(),
             agent_profile: self.agent_profile.clone(),
+            indexing: self.indexing.clone(),
             created_at,
         })
     }
@@ -466,6 +535,31 @@ fn plan(
     })
 }
 
+/// The column to select for `indexing`: a database opened read-only may
+/// predate schema 47.
+fn indexing_column(conn: &Connection) -> Result<&'static str, rusqlite::Error> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = 'indexing')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(if exists { "indexing" } else { "NULL" })
+}
+
+fn read_indexing(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<Indexing>> {
+    row.get::<_, Option<String>>(index)?
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+}
+
 fn unique(error: rusqlite::Error) -> RegistryError {
     match error.sqlite_error() {
         Some(e) if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
@@ -563,11 +657,17 @@ impl Database {
         if created {
             std::fs::create_dir(path).map_err(|_| RegistryError::Invalid("invalid_root"))?;
         }
+        let indexing = project
+            .indexing
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| RegistryError::Invalid("invalid_indexing"))?;
         let inserted = tx
             .execute(
                 "INSERT INTO projects (slug, name, root_path, policy_preset,
-                     data_class, agent_profile, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     data_class, agent_profile, created_at, indexing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     project.slug,
                     project.name,
@@ -575,7 +675,8 @@ impl Database {
                     project.policy_preset,
                     project.data_class,
                     project.agent_profile,
-                    project.created_at
+                    project.created_at,
+                    indexing
                 ],
             )
             .map_err(unique)
@@ -594,14 +695,20 @@ impl Database {
         &self,
         slug: &str,
     ) -> Result<Option<(Project, AgentProfile)>, RegistryError> {
+        let indexing = match indexing_column(&self.conn)? {
+            "NULL" => "NULL",
+            _ => "p.indexing",
+        };
         Ok(self
             .conn
             .query_row(
-                "SELECT p.slug, p.name, p.root_path, p.policy_preset, p.data_class,
+                &format!(
+                    "SELECT p.slug, p.name, p.root_path, p.policy_preset, p.data_class,
                      p.agent_profile, p.created_at, a.slug, a.name, a.instructions,
-                     a.preferred_model, a.autonomy_level, a.created_at
+                     a.preferred_model, a.autonomy_level, a.created_at, {indexing}
                  FROM projects p JOIN agent_profiles a ON a.slug = p.agent_profile
-                 WHERE p.slug = ?1",
+                 WHERE p.slug = ?1"
+                ),
                 [slug],
                 |row| {
                     Ok((
@@ -613,6 +720,7 @@ impl Database {
                             data_class: row.get(4)?,
                             agent_profile: row.get(5)?,
                             created_at: row.get(6)?,
+                            indexing: read_indexing(row, 13)?,
                         },
                         AgentProfile {
                             slug: row.get(7)?,
@@ -649,10 +757,12 @@ impl Database {
 
     /// At most `limit` projects in ascending slug order.
     pub fn list_projects(&self, limit: usize) -> Result<Vec<Project>, RegistryError> {
-        let mut statement = self.conn.prepare(
-            "SELECT slug, name, root_path, policy_preset, data_class, agent_profile, created_at
-             FROM projects ORDER BY slug LIMIT ?1",
-        )?;
+        let indexing = indexing_column(&self.conn)?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT slug, name, root_path, policy_preset, data_class, agent_profile, created_at,
+                 {indexing}
+             FROM projects ORDER BY slug LIMIT ?1"
+        ))?;
         let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
             Ok(Project {
                 slug: row.get(0)?,
@@ -662,6 +772,7 @@ impl Database {
                 data_class: row.get(4)?,
                 agent_profile: row.get(5)?,
                 created_at: row.get(6)?,
+                indexing: read_indexing(row, 7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

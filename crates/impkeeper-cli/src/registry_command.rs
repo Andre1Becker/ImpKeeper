@@ -14,12 +14,12 @@ use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
 use impkeeper_storage::db::Database;
 use impkeeper_storage::error::StorageError;
 use impkeeper_storage::registry::{
-    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, paths_overlap,
+    AgentProfile, AgentProfileDraft, PlannedProject, ProjectDraft, check_local_root, paths_overlap,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-mod wizard;
+pub(crate) mod wizard;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -157,6 +157,13 @@ pub(crate) fn absolute(base: &Path, root: &str) -> Result<String, Failure> {
         .ok_or_else(|| "invalid_root".into())
 }
 
+/// A project root: a remote form is refused before it could pass as a
+/// relative name under `base`.
+pub(crate) fn project_root(base: &Path, root: &str) -> Result<String, Failure> {
+    check_local_root(root)?;
+    absolute(base, root)
+}
+
 pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
     let new = match args.command {
         ProjectCommand::List { db } => {
@@ -197,12 +204,13 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
                 policy_preset: new.policy_preset.unwrap_or_default(),
                 agent_profile: new.agent_profile.unwrap_or_default(),
                 adopt: new.adopt,
+                indexing: None,
             }],
             PathBuf::new(),
         ),
     };
     for draft in &mut drafts {
-        draft.root = absolute(&base, &draft.root)?;
+        draft.root = project_root(&base, &draft.root)?;
     }
 
     // Validate every entry before the first write.

@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_storage::db::Database;
 use impkeeper_storage::registry::{
-    AUTONOMY_LEVELS, AgentProfile, AgentProfileDraft, DEFAULT_AUTONOMY_LEVEL, POLICY_PRESETS,
-    PlannedProject, ProjectDraft,
+    AUTONOMY_LEVELS, AgentProfile, AgentProfileDraft, DEFAULT_AUTONOMY_LEVEL, Indexing,
+    POLICY_PRESETS, PlannedProject, ProjectDraft,
 };
 use serde_json::{Value, json};
 
 use super::{
-    Failure, LIST_LIMIT, Target, absolute, apply_report, create_profile, create_project, existing,
-    read,
+    Failure, LIST_LIMIT, Target, apply_report, create_profile, create_project, existing,
+    project_root, read,
 };
 use crate::prompt::{ask, choose, discard_input, line, require_terminal};
 
@@ -21,6 +21,26 @@ fn optional(question: &str) -> Result<Option<String>, Failure> {
     let answer = line(&format!("{question} (empty for none): "), false)?;
     let answer = answer.trim();
     Ok((!answer.is_empty()).then(|| answer.to_string()))
+}
+
+/// Comma-separated patterns, so a pattern with a comma needs a manifest.
+fn patterns(question: &str) -> Result<Vec<String>, Failure> {
+    Ok(optional(&format!("{question}, comma separated"))?
+        .iter()
+        .flat_map(|answer| answer.split(','))
+        .map(|pattern| pattern.trim().to_string())
+        .filter(|pattern| !pattern.is_empty())
+        .collect())
+}
+
+pub(crate) fn indexing() -> Result<Option<Indexing>, Failure> {
+    if choose("Index project knowledge", &["y", "n"], "n")? != "y" {
+        return Ok(None);
+    }
+    Ok(Some(Indexing {
+        include: patterns("Include patterns")?,
+        exclude: patterns("Exclude patterns")?,
+    }))
 }
 
 fn profiles(db: Option<&Database>) -> Result<Vec<AgentProfile>, Failure> {
@@ -118,7 +138,7 @@ pub(super) fn project(target: &Target) -> Result<Value, Failure> {
     let db = existing(&target.db)?;
     let stored = profiles(db.as_ref())?;
     let name = ask("Project name", None)?;
-    let root = absolute(Path::new(""), &ask("Project root directory", None)?)?;
+    let root = project_root(Path::new(""), &ask("Project root directory", None)?)?;
     let policy_preset = choose("Policy preset", &POLICY_PRESETS, "standard")?;
     let choice = if stored.is_empty() {
         "new".to_string()
@@ -136,11 +156,13 @@ pub(super) fn project(target: &Target) -> Result<Value, Failure> {
         let plan = plan_profile(&draft, db.as_ref())?;
         (plan.slug.clone(), Some((draft, plan)))
     };
+    let indexing = indexing()?;
     let draft = ProjectDraft {
         name,
         root,
         policy_preset,
         agent_profile,
+        indexing,
         ..Default::default()
     };
     // The session store is named here: the empty planner has no database path.

@@ -100,18 +100,22 @@ fn stored_projects(db: &Path, slugs: &[String]) -> Result<Vec<Toml>, Failure> {
     let projects = read_only(db)?.list_projects(LIST_LIMIT)?;
     slugs
         .iter()
-        .map(|slug| {
+        .map(|slug| -> Result<Toml, Failure> {
             let project = projects
                 .iter()
                 .find(|p| &p.slug == slug)
                 .ok_or("setup_invalid: projects")?;
-            Ok(Toml::Table(table([
+            let mut entry = table([
                 ("name", &project.name),
                 ("slug", &project.slug),
                 ("root", &project.root),
                 ("policy_preset", &project.policy_preset),
                 ("agent_profile", &project.agent_profile),
-            ])))
+            ]);
+            if let Some(indexing) = &project.indexing {
+                entry.insert("indexing".into(), Toml::try_from(indexing)?);
+            }
+            Ok(Toml::Table(entry))
         })
         .collect()
 }
@@ -173,6 +177,7 @@ pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Fa
                 .and_then(|p| p.get("slug").or_else(|| p.get("name")))
                 .and_then(Toml::as_str)
                 .ok_or("missing_step: agent_profiles")?;
+            let indexing = crate::registry_command::wizard::indexing()?;
             // A new profile has no slug yet: resolve it as the registry does.
             let profile = AgentProfileDraft {
                 name: first.to_string(),
@@ -180,12 +185,16 @@ pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Fa
             }
             .resolve(0)?
             .slug;
-            vec![Toml::Table(table([
+            let mut entry = table([
                 ("name", &name),
                 ("root", &root),
                 ("policy_preset", &preset),
                 ("agent_profile", &profile),
-            ]))]
+            ]);
+            if let Some(indexing) = &indexing {
+                entry.insert("indexing".into(), Toml::try_from(indexing)?);
+            }
+            vec![Toml::Table(entry)]
         }
     };
 

@@ -243,6 +243,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0046_setup_record",
         sql: include_str!("../../../migrations/0046_setup_record.sql"),
     },
+    Migration {
+        version: 47,
+        name: "0047_project_indexing",
+        sql: include_str!("../../../migrations/0047_project_indexing.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

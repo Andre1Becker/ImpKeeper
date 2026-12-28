@@ -46,6 +46,7 @@ fn answers_after_passphrase(session: &mut Session) {
     session.answer("Project name", "App");
     session.answer("Project root", "app");
     session.answer("Policy preset", "");
+    session.answer("Index project knowledge", "");
 }
 
 fn setup_answers(session: &mut Session) {
@@ -137,6 +138,7 @@ fn a_partial_setup_in_the_default_data_directory_resumes() {
     session.answer("Project name", "App");
     session.answer("Project root", "app");
     session.answer("Policy preset", "");
+    session.answer("Index project knowledge", "");
     let (success, stdout, shown) = activate(session);
     assert!(success, "{shown}");
     assert!(

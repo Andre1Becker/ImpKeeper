@@ -11457,7 +11457,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 24);
+            assert_eq!(value["contract_version"], 25);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11541,7 +11541,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 24);
+            assert_eq!(member["contract_version"], 25);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11763,7 +11763,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 24,
+                        "contract_version": 25,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -13103,6 +13103,44 @@ mod tests {
             assert!(root.is_dir());
             assert!(writer.has_project("app").unwrap());
 
+            // Remote roots and unknown filter keys are refused; filters are kept.
+            let mut draft = json!({
+                "name": "Web", "root": "ssh://host/path", "policy_preset": "standard",
+                "agent_profile": "helper",
+                "indexing": {"include": ["src/**"]}
+            });
+            let remote = format!("/{}/web", dir.path().display());
+            for root in [
+                "ssh://host/path",
+                r"\\host\share",
+                "user@host:/path",
+                &remote,
+            ] {
+                draft["root"] = json!(root);
+                let (status, body) = post(&mut owner, "/api/v1/projects", &draft.to_string());
+                assert_eq!(
+                    (status, body),
+                    (400, json!({"error": "invalid_root"})),
+                    "{root}"
+                );
+            }
+            assert!(!dir.path().join("web").exists());
+            draft["root"] = json!(dir.path().join("web"));
+            draft["indexing"] = json!({"globs": []});
+            let (status, body) = post(&mut owner, "/api/v1/projects", &draft.to_string());
+            assert_eq!((status, body), (400, json!({"error": "invalid_body"})));
+            draft["indexing"] = json!({"include": ["/etc"]});
+            let (status, body) = post(&mut owner, "/api/v1/projects", &draft.to_string());
+            assert_eq!((status, body), (400, json!({"error": "invalid_indexing"})));
+            assert!(!writer.has_project("web").unwrap());
+            draft["indexing"] = json!({"include": ["src/**"]});
+            let (status, body) = post(&mut owner, "/api/v1/projects", &draft.to_string());
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(
+                body["project"]["indexing"],
+                json!({"include": ["src/**"], "exclude": []})
+            );
+
             let secret = json!({"name": "Leak", "instructions": CANARY}).to_string();
             // Refused before anything is stored, whoever's secret it is.
             let shaped = format!("ghp_{}", "b2".repeat(18));
@@ -13177,7 +13215,7 @@ mod tests {
                 assert_eq!(status, 200);
                 let value: Value = serde_json::from_slice(&response).unwrap();
                 assert_keys(&value, &["contract_version", key, "truncated"]);
-                let expected = if key == "projects" { 2 } else { 3 };
+                let expected = 3;
                 assert_eq!(value[key].as_array().unwrap().len(), expected);
             }
 
@@ -13203,7 +13241,7 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(created, 3);
+            assert_eq!(created, 4);
             let details: Vec<(String, String)> = audit
                 .prepare(
                     "SELECT project_id, detail_json FROM audit_log

@@ -25,6 +25,7 @@ fn project(root: &std::path::Path) -> ProjectDraft {
         policy_preset: "standard".into(),
         agent_profile: "helper".into(),
         adopt: false,
+        indexing: None,
     }
 }
 
@@ -242,4 +243,112 @@ fn a_protected_file_is_out_of_reach_and_stored_state_needs_adoption() {
     assert!(!roots.path().join("app").exists());
     draft.adopt = true;
     assert!(db.create_project(&draft, 2, &[]).expect("adopt").adopted);
+}
+
+#[test]
+fn remote_roots_are_refused_before_anything_is_created() {
+    use impkeeper_storage::registry::check_local_root;
+    for root in [
+        "ssh://host/path",
+        "file:///srv/app",
+        "\\\\host\\share",
+        "//host/share",
+        "\\/host",
+        " //host/share",
+        "user@host:/path",
+        "host:path",
+        "host:",
+    ] {
+        assert!(check_local_root(root).is_err(), "{root}");
+    }
+    for root in ["/srv/a:b", "app", "./a:b", "../app", "/srv//app"] {
+        assert!(check_local_root(root).is_ok(), "{root}");
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let mut db = database(dir.path());
+    db.create_agent_profile(&profile("Helper"), 1)
+        .expect("profile");
+    // Absolute, so only the remote check can refuse it.
+    let remote = format!("/{}/app", dir.path().display());
+    let draft = named("App", std::path::Path::new(&remote));
+    let error = db.create_project(&draft, 1, &[]).expect_err("refused");
+    assert_eq!(error.label(), "invalid_root");
+    assert!(!dir.path().join("app").exists());
+    assert!(db.list_projects(10).expect("list").is_empty());
+}
+
+#[test]
+fn indexing_filters_are_stored_and_invalid_ones_write_nothing() {
+    use impkeeper_storage::registry::Indexing;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut db = database(dir.path());
+    db.create_agent_profile(&profile("Helper"), 1)
+        .expect("profile");
+    let mut draft = named("App", &dir.path().join("app"));
+    let exclude = |value: String| {
+        Some(Indexing {
+            include: vec![],
+            exclude: vec![value],
+        })
+    };
+    let token = format!("docs/ghp_{}", "a".repeat(36));
+    for (value, label) in [
+        (String::new(), "invalid_indexing"),
+        ("/etc/**".into(), "invalid_indexing"),
+        ("a/../b".into(), "invalid_indexing"),
+        ("a\\b".into(), "invalid_indexing"),
+        ("a\nb".into(), "invalid_indexing"),
+        (" a".into(), "invalid_indexing"),
+        ("ssh://host".into(), "invalid_indexing"),
+        ("a".repeat(257), "invalid_indexing"),
+        (token, "secret_in_record"),
+    ] {
+        draft.indexing = exclude(value.clone());
+        let error = db.create_project(&draft, 1, &[]).expect_err("refused");
+        assert_eq!(error.label(), label, "{value:?}");
+    }
+    draft.indexing = Some(Indexing {
+        include: vec!["a".into(); 33],
+        exclude: vec![],
+    });
+    assert!(db.create_project(&draft, 1, &[]).is_err());
+    assert!(!dir.path().join("app").exists());
+
+    let wanted = Some(Indexing {
+        include: vec!["src/**".into()],
+        exclude: vec!["**/*.snap".into()],
+    });
+    draft.indexing = wanted.clone();
+    db.create_project(&draft, 1, &[]).expect("created");
+    assert_eq!(db.list_projects(10).expect("list")[0].indexing, wanted);
+    let (project, _) = db.project_with_profile("app").expect("read").expect("row");
+    assert_eq!(project.indexing, wanted);
+}
+
+#[test]
+fn an_empty_opt_in_is_kept_and_older_schemas_read_as_not_opted_in() {
+    use impkeeper_storage::registry::Indexing;
+    let dir = tempdir().expect("dir");
+    let mut db = database(dir.path());
+    db.create_agent_profile(&profile("Helper"), 1)
+        .expect("profile");
+    let mut draft = named("App", &dir.path().join("app"));
+    draft.indexing = Some(serde_json::from_str::<Indexing>("{}").expect("empty"));
+    db.create_project(&draft, 1, &[]).expect("created");
+    let empty = Some(Indexing {
+        include: vec![],
+        exclude: vec![],
+    });
+    assert_eq!(db.list_projects(10).expect("list")[0].indexing, empty);
+
+    // A database before migration 0047, which a read-only open cannot migrate.
+    let path = dir.path().join("state.db");
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute("ALTER TABLE projects DROP COLUMN indexing", [])
+        .expect("drop");
+    let old = Database::open_read_only(&path).expect("read only");
+    assert_eq!(old.list_projects(10).expect("list")[0].indexing, None);
+    let (project, _) = old.project_with_profile("app").expect("read").expect("row");
+    assert_eq!(project.indexing, None);
 }

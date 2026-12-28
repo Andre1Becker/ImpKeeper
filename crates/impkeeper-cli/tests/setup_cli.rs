@@ -805,7 +805,7 @@ fn a_record_without_privacy_and_budget_resumes_as_the_defaults() {
     assert!(!setup(dir, &[]).status.success());
     let changed = db
         .execute(
-            "UPDATE setup_steps SET detail = json_remove(detail, '$.privacy', '$.budget')
+            "UPDATE setup_steps SET detail = json_remove(detail, '$.privacy', '$.budget', '$.extensions')
              WHERE step = 'projects'",
             [],
         )
@@ -857,4 +857,88 @@ fn invalid_privacy_and_budget_values_write_nothing() {
         refused(&setup(dir, &[]), label);
         assert_eq!(names(dir), ["setup.toml", "vault.pass"], "{label}");
     }
+}
+
+#[test]
+fn a_remote_root_in_the_manifest_writes_nothing() {
+    let dir = fixture();
+    let dir = dir.path();
+    for root in [
+        "ssh://host/path",
+        r"\\host\share",
+        "//host/share",
+        "user@host:/path",
+        "host:path",
+    ] {
+        let manifest = MANIFEST.replace("root = \"app\"", &format!("root = '{root}'"));
+        std::fs::write(dir.join("setup.toml"), manifest).expect("manifest");
+        refused(&setup(dir, &["--dry-run"]), "invalid_root");
+        refused(&setup(dir, &[]), "invalid_root");
+        assert_eq!(names(dir), ["setup.toml", "vault.pass"], "{root}");
+    }
+}
+
+#[test]
+fn an_extension_section_is_refused_and_the_empty_selection_is_recorded() {
+    let dir = fixture();
+    let dir = dir.path();
+    for manifest in [
+        format!("{MANIFEST}\n[extensions]\nenabled = [\"alpha\"]\n"),
+        format!("{MANIFEST}extensions = [\"alpha\"]\n"),
+        MANIFEST.replace(
+            "name = \"Helper\"",
+            "name = \"Helper\"\nenabled_extensions = []",
+        ),
+    ] {
+        std::fs::write(dir.join("setup.toml"), manifest).expect("manifest");
+        refused(&setup(dir, &[]), "invalid_manifest");
+        assert_eq!(names(dir), ["setup.toml", "vault.pass"]);
+    }
+    std::fs::write(dir.join("setup.toml"), MANIFEST).expect("manifest");
+    let report = json(&setup(dir, &[]));
+    assert_eq!(
+        projects_detail(&report["record"]["steps"])["extensions"],
+        serde_json::json!({"enabled": [], "source": "default"})
+    );
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    for table in ["extension_installs", "extension_activations"] {
+        let rows: i64 = db
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(rows, 0, "{table}");
+    }
+}
+
+#[test]
+fn indexing_filters_are_shown_stored_and_compared_on_resume() {
+    let dir = fixture();
+    let dir = dir.path();
+    let write = |pattern: &str| {
+        let manifest = format!("{MANIFEST}\n[projects.indexing]\ninclude = ['{pattern}']\n");
+        std::fs::write(dir.join("setup.toml"), manifest).expect("manifest");
+    };
+    let token = format!("ghp_{}", "a".repeat(36));
+    for (pattern, label) in [
+        ("../up", "invalid_indexing"),
+        (token.as_str(), "secret_in_record"),
+    ] {
+        write(pattern);
+        refused(&setup(dir, &[]), label);
+        assert_eq!(names(dir), ["setup.toml", "vault.pass"]);
+    }
+    write("src/**");
+    let wanted = serde_json::json!({"include": ["src/**"], "exclude": []});
+    let plan = json(&setup(dir, &["--dry-run"]));
+    assert_eq!(plan["create"]["projects"][0]["indexing"], wanted);
+
+    json(&impkeeper(dir, &["migrate", "--db", "state.db"]));
+    let db = block_step(dir, "projects");
+    assert!(!setup(dir, &[]).status.success());
+    db.execute_batch("DROP TRIGGER no_step;").expect("drop");
+    write("docs/**");
+    refused(&setup(dir, &[]), "setup_conflict: project app");
+    write("src/**");
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    let listed = json(&impkeeper(dir, &["project", "list", "--db", "state.db"]));
+    assert_eq!(listed["projects"][0]["indexing"], wanted);
 }

@@ -609,9 +609,9 @@ fn schema_40_refuses_and_upgrades() {
         Err(StorageError::InvalidInput(label)) if label == "file_change_schema"
     ));
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 6);
+    assert_eq!(applied.len(), 7);
     assert_eq!(applied[0].name, "0041_task_file_changes");
-    assert_eq!(db.schema_version().expect("schema"), 46);
+    assert_eq!(db.schema_version().expect("schema"), 47);
     assert_eq!(db.file_change(PROJECT, TASK, "c").expect("lookup"), None);
     db.get_task(PROJECT, TASK).expect("legacy task");
 }
