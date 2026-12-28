@@ -813,7 +813,6 @@ fn check_canary_scan(data_dir: &Path, canaries: &[String]) -> DoctorCheck {
     }
 }
 
-/// Recorded steps and activation; `None` while no step has been recorded.
 /// First-run setup state (Q300). The recorded files are not checked.
 fn check_setup(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
     let progress = match database.connection() {

@@ -4,14 +4,6 @@
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
-## Slice 8 — Shared first-run progress
-
-Proposal under standing owner approval (Round 25 Q297/Q301): give the future UI renderer a shared, read-only view of setup progress, and use it in `doctor.setup` without changing the existing doctor output. Distinguish not started, partial, awaiting activation (partial with no mandatory steps left), and activated. Publish only step names and phase; never read step details. Preserve legacy missing-record behavior and propagate unreadable records as errors. No browser route, new authentication path, setup writes, schema change, or UI integration in this slice.
-
-Scope: `impkeeper-storage` setup module and its focused tests, CLI doctor, setup contract and WP01 status. Budget: one local implementation and independent review, targeted Rust tests and CI; no live provider calls or paid product use. Acceptance: check absent, partial, ready-for-activation, activated, unreadable and no-disclosure cases in a local SQLite fixture and run the existing doctor setup tests.
-
-Local evidence: `cargo test --locked -p impkeeper-storage --lib progress_tests` (2 passed) and `cargo test --locked -p impkeeper-cli --test doctor setup` (1 passed). The doctor regression test also verifies that a missing steps table fails after activation. Review and CI pending.
-
 ## Objective and non-goals
 
 Establish the reproducible foundation the later packages build on: a Rust workspace, typed and versioned public contracts, SQLite migrations with FTS5, the atomic state-plus-event store with replay, deterministic fixtures and CI gates that enforce the accepted quality and security policy. Per the [decision review](../discovery/3-decision-review.md) and [ADR 0011](../adr/0011-runtime-dependency-budget.md), this confirms the Rust toolchain, SQLite integration and CI; the WP00 spikes are disposable fixtures, not a production language precedent.
@@ -178,6 +170,14 @@ Recorded before implementation under the standing owner approval.
 Result (2026-12-28, fixture-backed): commits `58a7652` and `e36d281` (PR #15 head before the rebase merge: `fd79038`, `b29e78c`), CI run 52311464011, all four jobs green. Independent review of `fd79038`: changes required. Fixed in `b29e78c`, not re-reviewed: the default data directory is resolved with `canonicalize` before the state and audit files are derived (a symlinked ancestor made the audit database open fail after all questions) and must pass the trusted-parent rule before the first question; the activated test waits bounded for exit and asserts the drained terminal shows no prompt; `finish` drains the terminal after exit; tests added for a terminal on one stream only, a file as the data directory, a group-writable directory, an empty `XDG_DATA_HOME` and a symlinked `XDG_DATA_HOME`; the data directory is named on standard error and `--help` names the bare start. Local: fmt, CLI clippy `-D warnings`, `setup_interactive` 10/10, `setup_wizard` 4/4, `setup_cli` 10/10, `setup_activation` 1/1, `docs_links` 1/1. Open: no flag overrides the default data directory; the wizard was not tried by hand on a real terminal.
 
 Accepted 2026-12-28 under the standing owner approval: PR #15, CI run `52311464011` on `b29e78c` and `52313802855` on the acceptance commit `f40625d`, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the Round 25 remainder nor a gate.
+
+## Slice 8 — Shared first-run progress
+
+Proposal under standing owner approval (Round 25 Q297/Q301): give the future UI renderer a shared, read-only view of setup progress, and use it in `doctor.setup` without changing the existing doctor output. Distinguish not started, partial, awaiting activation (partial with no mandatory steps left), and activated. Publish only step names and phase; never read step details. Preserve legacy missing-record behavior and propagate unreadable records as errors. No browser route, new authentication path, setup writes, schema change, or UI integration in this slice.
+
+Scope: `impkeeper-storage` setup module and its focused tests, CLI doctor, setup contract and WP01 status. Budget: one local implementation and independent review, targeted Rust tests and CI; no live provider calls or paid product use. Acceptance: check absent, partial, ready-for-activation, activated, unreadable and no-disclosure cases in a local SQLite fixture and run the existing doctor setup tests.
+
+Local evidence: `cargo test --locked -p impkeeper-storage --lib progress_tests` (2 passed) and `cargo test --locked -p impkeeper-cli --test doctor setup` (1 passed). The doctor regression test also verifies that a missing steps table fails after activation. Independent review approved; two documentation nits addressed. CI pending.
 
 ## Slice history
 
