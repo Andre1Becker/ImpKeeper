@@ -63,6 +63,8 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Open work (ordered)
 
+[Beta Release Ready](work-plan/beta-release-ready.md) breaks this priority order into candidate slices, dependencies, evidence checks and a proposed Linux beta cut. It does not change full gate exits.
+
 **Implementation priority:** [WP18 Conversations](packages/WP18-conversations.md) → [WP01 first-run wizard](packages/WP01-foundation.md) → remaining work below. This follows the [post-MVP decision](mvp-task-list.md#after-the-mvp-not-mvp-blocking). Finish the named scope, not every remainder in its package.
 
 The list ranks remaining work, not mandatory start dates. Dependencies take precedence: for example, schedule required WP16/WP17 work before WP15 release sign-off. Apply the [slice selection and parallel work rules](work-plan.md#slice-selection-and-parallel-work) at each handoff.
