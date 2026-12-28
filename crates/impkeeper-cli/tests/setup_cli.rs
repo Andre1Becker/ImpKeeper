@@ -4,7 +4,10 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::Arc;
 
+use impkeeper_core::clock::SystemClock;
+use impkeeper_security::vault::{UnlockMode, VaultPath};
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
@@ -382,5 +385,209 @@ fn reordered_entries_resume_a_partial_setup() {
     db.execute_batch("DROP TRIGGER no_project;")
         .expect("drop trigger");
     std::fs::write(dir.join("setup.toml"), reordered).expect("manifest");
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+}
+
+const STEPS: [&str; 5] = [
+    "deployment_mode",
+    "owner_authentication",
+    "vault",
+    "agent_profiles",
+    "projects",
+];
+
+fn block_step(dir: &Path, step: &str) -> rusqlite::Connection {
+    json(&impkeeper(dir, &["migrate", "--db", "state.db"]));
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    db.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS no_step;
+         CREATE TRIGGER no_step BEFORE INSERT ON setup_steps WHEN NEW.step = '{step}'
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;"
+    ))
+    .expect("trigger");
+    db
+}
+
+fn refuses_new_profile(dir: &Path) {
+    let args = [
+        "profile",
+        "new",
+        "--db",
+        "state.db",
+        "--audit-db",
+        "audit.db",
+        "--name",
+        "Early",
+    ];
+    refused(&impkeeper(dir, &args), "setup.incomplete");
+}
+
+fn audit_count(dir: &Path, target: &str, outcome: &str) -> i64 {
+    rusqlite::Connection::open(dir.join("audit.db"))
+        .expect("audit")
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log
+             WHERE action = 'policy_change' AND target = ?1 AND outcome = ?2",
+            [target, outcome],
+            |row| row.get(0),
+        )
+        .expect("count")
+}
+
+/// Each run does the write of one step and fails to record it; the next run
+/// takes that write over and stops one step later. A last interruption fails
+/// the activation write itself.
+#[test]
+fn setup_interrupted_at_every_step_resumes_without_initializing_again() {
+    let dir = fixture();
+    let dir = dir.path();
+    let token_file = dir.join("owner.token");
+    let vault_file = dir.join("vault.bin");
+    let mut token: Option<Vec<u8>> = None;
+    let mut vault: Option<Vec<u8>> = None;
+    let mut recorded: Vec<Value> = Vec::new();
+    let mut shown_output = Vec::new();
+
+    for (index, step) in STEPS.into_iter().enumerate() {
+        let db = block_step(dir, step);
+        let output = setup(dir, &[]);
+        refused(&output, "setup_record_unavailable");
+        shown_output.extend([output.stdout, output.stderr].concat());
+
+        let shown = status(dir);
+        let steps = shown["record"]["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(steps.len(), index, "{step}");
+        assert_eq!(steps[..recorded.len()], recorded[..], "{step}");
+        recorded = steps;
+        if index == 0 {
+            // Nothing is recorded yet, so there is no setup record at all.
+            assert_eq!(shown["state"], "not_started");
+        } else {
+            assert_eq!(shown["state"], "partial", "{step}");
+            assert!(shown["record"]["activated_at"].is_null(), "{step}");
+            refuses_new_profile(dir);
+        }
+        assert_eq!(token_file.exists(), index >= 1, "{step}");
+        assert_eq!(vault_file.exists(), index >= 2, "{step}");
+        if let Some(token) = &token {
+            assert_eq!(&std::fs::read(&token_file).expect("token"), token);
+        }
+        if let Some(vault) = &vault {
+            assert_eq!(&std::fs::read(&vault_file).expect("vault"), vault);
+        }
+        token = std::fs::read(&token_file).ok();
+        vault = std::fs::read(&vault_file).ok();
+        assert_eq!(audit_count(dir, &format!("setup {step}"), "started"), 1);
+        assert_eq!(audit_count(dir, &format!("setup {step}"), "allowed"), 0);
+        assert_eq!(audit_count(dir, "setup activation", "started"), 0);
+        db.execute_batch("DROP TRIGGER no_step;").expect("drop");
+    }
+
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    db.execute_batch(
+        "CREATE TRIGGER no_activation BEFORE UPDATE ON setup_record
+         WHEN NEW.activated_at IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .expect("trigger");
+    let output = setup(dir, &[]);
+    refused(&output, "setup_record_unavailable");
+    shown_output.extend([output.stdout, output.stderr].concat());
+    let shown = status(dir);
+    assert_eq!(shown["state"], "partial");
+    assert!(shown["record"]["activated_at"].is_null());
+    let all_steps = shown["record"]["steps"].clone();
+    assert_eq!(all_steps.as_array().expect("steps").len(), STEPS.len());
+    assert_eq!(all_steps.as_array().expect("steps")[..4], recorded[..]);
+    refuses_new_profile(dir);
+    assert_eq!(audit_count(dir, "setup activation", "started"), 1);
+    assert_eq!(audit_count(dir, "setup activation", "allowed"), 0);
+    db.execute_batch("DROP TRIGGER no_activation;")
+        .expect("drop");
+
+    let output = setup(dir, &[]);
+    assert_eq!(json(&output)["state"], "activated");
+    shown_output.extend([output.stdout, output.stderr].concat());
+    let token = token.expect("token");
+    let vault = vault.expect("vault");
+    assert_eq!(std::fs::read(&token_file).expect("token"), token);
+    assert_eq!(std::fs::read(&vault_file).expect("vault"), vault);
+    assert_eq!(status(dir)["record"]["steps"], all_steps);
+    assert_eq!(audit_count(dir, "vault", "intent"), 1);
+    // One entry for the interrupted attempt, one for the run that recorded it.
+    for step in STEPS {
+        let target = format!("setup {step}");
+        assert_eq!(audit_count(dir, &target, "started"), 2, "{step}");
+        assert_eq!(audit_count(dir, &target, "allowed"), 1, "{step}");
+    }
+    assert_eq!(audit_count(dir, "setup activation", "started"), 2);
+    assert_eq!(audit_count(dir, "setup activation", "allowed"), 1);
+    let secret = token.trim_ascii();
+    assert!(secret.len() > 32);
+    let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|w| w == value);
+    assert!(!holds(&shown_output, secret));
+    for name in names(dir) {
+        if !dir.join(&name).is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(dir.join(&name)).expect("read");
+        assert!(name == "owner.token" || !holds(&bytes, secret), "{name}");
+        assert!(
+            name == "vault.pass" || !holds(&bytes, PASSPHRASE.as_bytes()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_resume_refuses_a_lost_token_a_wrong_passphrase_and_another_unlock_mode() {
+    let dir = fixture();
+    let dir = dir.path();
+    let db = block_step(dir, "agent_profiles");
+    refused(&setup(dir, &[]), "setup_record_unavailable");
+    db.execute_batch("DROP TRIGGER no_step;").expect("drop");
+    let token_file = dir.join("owner.token");
+    let vault_file = dir.join("vault.bin");
+    let vault = std::fs::read(&vault_file).expect("vault");
+    let steps = status(dir)["record"]["steps"].clone();
+    let started = audit_count(dir, "setup agent_profiles", "started");
+    let unchanged = || {
+        let shown = status(dir);
+        assert_eq!(shown["state"], "partial");
+        assert_eq!(shown["record"]["steps"], steps);
+        assert_eq!(audit_count(dir, "setup agent_profiles", "started"), started);
+        assert_eq!(audit_count(dir, "vault", "intent"), 1);
+    };
+
+    std::fs::rename(&token_file, dir.join("token.away")).expect("move");
+    refused(&setup(dir, &[]), "setup_invalid: owner_authentication");
+    assert!(!token_file.exists());
+    unchanged();
+    std::fs::rename(dir.join("token.away"), &token_file).expect("move");
+
+    std::fs::write(dir.join("vault.pass"), "another-passphrase-0042").expect("write");
+    refused(&setup(dir, &[]), "setup_invalid: vault");
+    assert_eq!(std::fs::read(&vault_file).expect("vault"), vault);
+    unchanged();
+    std::fs::write(dir.join("vault.pass"), PASSPHRASE).expect("write");
+
+    let mut opened = VaultPath::bind(&vault_file)
+        .expect("bind")
+        .open(Arc::new(SystemClock))
+        .expect("open");
+    opened.unlock(PASSPHRASE.as_bytes()).expect("unlock");
+    opened
+        .set_unlock_mode(UnlockMode::Unattended)
+        .expect("mode");
+    drop(opened);
+    let other = std::fs::read(&vault_file).expect("vault");
+    refused(&setup(dir, &[]), "setup_invalid: vault");
+    assert_eq!(std::fs::read(&vault_file).expect("vault"), other);
+    unchanged();
+
+    std::fs::write(&vault_file, &vault).expect("restore");
     assert_eq!(json(&setup(dir, &[]))["state"], "activated");
 }
