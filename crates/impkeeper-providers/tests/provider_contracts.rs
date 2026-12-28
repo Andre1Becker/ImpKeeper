@@ -1740,6 +1740,148 @@ fn broker_credential_injection_redacts_echo_and_audit_is_secret_free() {
 }
 
 #[test]
+fn broker_credential_split_across_tool_arguments_drops_the_call() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = open_registry(&temp);
+    let (model_id, model_version) = fixture_model_id(ProviderKind::OpenAiCompatible);
+    let mut capabilities = ModelCapabilities::fixture_for(ProviderKind::OpenAiCompatible);
+    capabilities.streaming = true;
+    registry
+        .apply_refresh(
+            ProviderKind::OpenAiCompatible,
+            "acct-1",
+            "fixture",
+            Ok(vec![ModelDescriptor {
+                provider: ProviderKind::OpenAiCompatible,
+                account_id: "acct-1".into(),
+                model_id: model_id.into(),
+                model_version: model_version.into(),
+                capabilities: capabilities.clone(),
+            }]),
+        )
+        .unwrap();
+    registry
+        .decide_consent(
+            ProviderKind::OpenAiCompatible,
+            "acct-1",
+            model_id,
+            model_version,
+            ConsentDecision::Enabled,
+        )
+        .unwrap();
+
+    let server = {
+        let (head, tail) = CANARY_KEY.split_at(CANARY_KEY.len() / 2);
+        let chunk = |value: serde_json::Value| value.to_string();
+        let call = |name: &str, index: u64, arguments: String| {
+            chunk(serde_json::json!({"choices": [{"delta": {"tool_calls": [
+                {"index": index, "id": name, "function": {"name": name, "arguments": arguments}}
+            ]}}]}))
+        };
+        let body = sse_data_body(&[
+            call("leaking", 0, format!("{{\"goal\":\"{head}")).as_str(),
+            call("leaking", 0, format!("{tail}\"}}")).as_str(),
+            call("clean", 1, "{\"goal\":\"read the report\"}".into()).as_str(),
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ]);
+        FixtureServer::start(vec![FixtureResponse::sse(body)])
+    };
+    let port = server.port();
+
+    let fixed = Arc::new(FixedClock::new(1_767_225_600));
+    struct SharedClock(Arc<FixedClock>);
+    impl Clock for SharedClock {
+        fn now_unix_seconds(&self) -> i64 {
+            self.0.now_unix_seconds()
+        }
+    }
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(&fixed)));
+    let audit_path = temp.path().join("audit.db");
+    let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone()).unwrap());
+    let vault_path = temp.path().join("vault.syn");
+    let mut random = DeterministicRandom::new(31);
+    let kdf = KdfParams::fixture(&mut random).unwrap();
+    let mut vault = Vault::create(
+        &vault_path,
+        b"owner-pass",
+        &mut random,
+        clock_dyn.clone(),
+        kdf,
+        UnlockMode::Manual,
+    )
+    .unwrap();
+    vault
+        .put_secret(
+            "project-a",
+            "provider-key",
+            "provider_key",
+            "Provider fixture key",
+            CANARY_KEY.as_bytes(),
+        )
+        .unwrap();
+    vault.unlock(b"owner-pass").unwrap();
+    let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(
+        &fixed,
+    )))));
+    let broker = Arc::new(Broker::new(
+        vault,
+        approvals,
+        Arc::clone(&audit),
+        clock_dyn,
+        Redactor::new([CANARY_KEY]).unwrap(),
+    ));
+    broker
+        .store_grant(Grant {
+            id: "grant-wp03".into(),
+            credential_ref: "provider-key".into(),
+            project_id: "project-a".into(),
+            agent: "agent-fixture".into(),
+            tool: "http".into(),
+            operation: "generate".into(),
+            target: TargetRule {
+                allowed_hosts: vec!["127.0.0.1".into()],
+                allowed_ports: vec![port],
+                allowed_path_prefix: Some("/v1/".into()),
+                allowed_resolved_ips: vec!["127.0.0.1".into()],
+            },
+            task_id: Some("task-fixture".into()),
+            workflow: None,
+            expires_at: None,
+            one_time: true,
+            approval_id: None,
+            created_at: 1_767_225_600,
+            revoked: false,
+            consumed: false,
+        })
+        .unwrap();
+
+    let adapter = ProviderAdapter::openai_compatible(server.base_url());
+    let client = client_for(
+        adapter,
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(BrokerCredentialSource::new(broker)),
+        registry,
+        capabilities,
+    );
+    let mut request = fixture_request(ProviderKind::OpenAiCompatible, model_id, model_version);
+    request.effort = None;
+    let context = CallContext::fixture("project-a", "acct-1");
+    let events = client
+        .call_streaming(&context, &request, &|| false, &mut |_| {})
+        .unwrap();
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            NormalizedEvent::ToolCall { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["clean"]);
+    assert!(!event_json(&events).contains(CANARY_KEY));
+}
+
+#[test]
 fn broker_credential_source_midstream_abort_is_cancelled_without_leaking_the_canary() {
     let temp = tempfile::tempdir().unwrap();
     let adapter = ProviderAdapter::openai();

@@ -433,12 +433,19 @@ impl Database {
         project_id: &str,
         conversation_id: &str,
         turn_no: i64,
-        end: TurnEnd<'_>,
+        mut end: TurnEnd<'_>,
         now: i64,
     ) -> Result<Option<Turn>, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The caller's stop check is throttled: a stop it has not seen yet
+        // must not leave a proposal that is startable after release.
+        if end.proposal.is_some() && require_emergency_not_active(&tx).is_err() {
+            end.status = "cancelled";
+            end.reason = Some("emergency_stop_active");
+            end.proposal = None;
+        }
         let updated = tx.execute(
             "UPDATE conversation_turns SET status = ?4, reason = ?5,
                  input_tokens = ?6, output_tokens = ?7, updated_at = ?8

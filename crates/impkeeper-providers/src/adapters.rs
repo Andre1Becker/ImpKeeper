@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::capability::ModelCapabilities;
 use crate::contract::{
-    Effort, ErrorKind, MAX_TEXT_BYTES, MAX_TOOL_ARGUMENTS_BYTES, Message, Modality,
+    Effort, ErrorKind, MAX_TEXT_BYTES, MAX_TOOL_ARGUMENTS_BYTES, MAX_TOOLS, Message, Modality,
     NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role, RouteClass, UsageSource,
 };
 use crate::gemini_cloudcode::{
@@ -15,6 +15,9 @@ use crate::gemini_cloudcode::{
 };
 use crate::transport::{HttpRequest, HttpResponse, TransportError, split_base_url};
 use impkeeper_core::live::strict_json_without_duplicate_keys;
+
+/// Longest tool name or call id a provider may stream.
+const MAX_TOOL_IDENT_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireFamily {
@@ -1122,8 +1125,15 @@ impl Collector {
             return;
         }
         let tools = std::mem::take(&mut self.tools);
+        if tools.len() > MAX_TOOLS {
+            self.fail(ErrorKind::Malformed);
+            return;
+        }
         for (index, tool) in tools {
-            if tool.name.is_empty() {
+            if tool.name.is_empty()
+                || tool.name.len() > MAX_TOOL_IDENT_BYTES
+                || tool.id.len() > MAX_TOOL_IDENT_BYTES
+            {
                 self.fail(ErrorKind::Malformed);
                 return;
             }
@@ -1144,7 +1154,7 @@ impl Collector {
                 }
             };
             let id = if tool.id.is_empty() {
-                format!("tool-{}", index + 1)
+                format!("tool-{}", index.saturating_add(1))
             } else {
                 tool.id
             };

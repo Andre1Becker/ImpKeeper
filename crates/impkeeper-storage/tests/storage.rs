@@ -3382,3 +3382,40 @@ fn a_guarded_claim_never_takes_the_next_task() {
         .expect("task");
     assert_eq!(claimed.task.task_id, "second");
 }
+
+#[test]
+fn a_reply_ending_under_an_unseen_emergency_stop_stores_no_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, clock, _) = open_db(&dir);
+    db.create_conversation(&impkeeper_storage::conversations::Conversation {
+        conversation_id: "c-1".into(),
+        project_id: "p".into(),
+        title: "t".into(),
+        model: None,
+        created_at: NOW,
+    })
+    .unwrap();
+    let (_, reply) = db
+        .begin_exchange("p", "c-1", "hi", "m", "1", false, NOW)
+        .unwrap();
+    db.activate_emergency_stop("owner", &clock).unwrap();
+    let turn = db
+        .finish_turn(
+            "p",
+            "c-1",
+            reply.turn_no,
+            impkeeper_storage::conversations::TurnEnd {
+                status: "complete",
+                reason: None,
+                input_tokens: None,
+                output_tokens: None,
+                proposal: Some("read the report"),
+            },
+            NOW,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.status, "cancelled");
+    assert_eq!(turn.reason.as_deref(), Some("emergency_stop_active"));
+    assert!(turn.proposal.is_none());
+}
