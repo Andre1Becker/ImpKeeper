@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 
 use impkeeper_core::clock::SystemClock;
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use impkeeper_storage::Database;
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
+use impkeeper_storage::route_policy::RouteScopeSettingDraft;
 use serde_json::{Value, json};
 
 const ORIGIN: &str = "http://localhost:5173";
@@ -543,7 +545,7 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     // answers; then the follow-up replies.
     let reply = text_reply("noted");
     let mut turns = vec![tool.clone(), reply.clone(), tool, CITATION.to_string()];
-    turns.extend(std::iter::repeat_n(reply, 4));
+    turns.extend(std::iter::repeat_n(reply, 5));
     let provider = Provider::with_turns(Vec::new(), turns);
     let service = serve(dir.path(), &provider, 1);
     let (_, created) = service.call("POST", "", "{}");
@@ -651,6 +653,40 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
         system_of_reply(&service, &provider, other),
         "Answer as the helper persona."
     );
+
+    // A task-scoped policy that refuses the reply's route leaves its result out.
+    let mut random = DeterministicRandom::new(3);
+    let mut db =
+        Database::open_migrated(dir.path().join("state.sqlite"), &SystemClock, &mut random)
+            .expect("db");
+    let scoped = RouteScopeSettingDraft {
+        project_id: "demo".into(),
+        scope: RouteScopeKind::Task,
+        scope_ref: "task-chat".into(),
+        route_mode: RouteMode::Automatic,
+        policy: ProjectPolicy::LocalOnly,
+        local_only: true,
+        allowed_providers: None,
+        pinned_provider: None,
+        pinned_model: None,
+        paid_fallback_authorized: None,
+        pin_change_approved: false,
+    };
+    db.set_route_scope_setting(&scoped, &SystemClock)
+        .expect("scope");
+    assert_eq!(
+        system_of_reply(&service, &provider, id),
+        "Answer as the helper persona."
+    );
+    db.clear_route_scope_setting(
+        "demo",
+        RouteScopeKind::Task,
+        "task-chat",
+        false,
+        &SystemClock,
+    )
+    .expect("clear");
+    drop(db);
 
     // A receipt that cannot be shown unchanged is `null`, never a failed read.
     let journal = rusqlite::Connection::open(dir.path().join("state.sqlite")).expect("journal");

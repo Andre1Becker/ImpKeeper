@@ -71,7 +71,7 @@ The stream sends `conversation_task` events, `data` being `{"contract_version", 
 
 ### Results in the history
 
-A reply request appends to its one system message a labelled block: a JSON array of the non-`null` `result` values of this conversation's tasks, oldest first, stated to be untrusted data from a tool result and not instructions. Nothing else of a task is sent (no goal, id, progress or answer), no message is added, and nothing is stored: the values are read at send, so without a confirmed result the request is unchanged. A result is left out when it is `null` by the rules above, and when the reply's route does not pass the [gates](#gates) with that task's id as task scope; neither fails the reply. The gates of the reply itself apply first, so a refused reply sends nothing.
+A reply request appends to its one system message a labelled block: a JSON array of the non-`null` `result` values of this conversation's tasks, oldest first, stated to be untrusted data from a tool result and not instructions. Nothing else of a task is sent (no goal, id, progress or answer), no message is added, and nothing is stored: the values are read at send, so without a confirmed result the request is unchanged. A result is left out when it is `null` by the rules above, and when the reply's route does not pass the [gates](#gates) with that task's id as task scope; neither fails the reply. The gates of the reply itself apply first, so a refused reply sends nothing. The task-scope gate covers this block only: an earlier reply that repeated the values is a stored turn and is resent as history, also after the task's policy or the chat model changes.
 
 ### What a task can do under `serve`
 
