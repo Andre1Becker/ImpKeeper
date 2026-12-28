@@ -59,7 +59,7 @@ use crate::product_api::{
     ProductEvent, ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
     ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
     ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys,
-    pin_change_approval_scope, valid_product_goal,
+    passes_redaction, pin_change_approval_scope, valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -2415,13 +2415,9 @@ fn handle_product_tool_result(
         "project_id": project_id,
         "task_id": task_id,
         "seq": seq,
-        "report": {"test": report.test, "file": report.file, "line": report.line},
+        "report": report.to_json(),
     });
-    if !shared
-        .redactor
-        .redact_json(&body)
-        .is_ok_and(|redacted| redacted == body)
-    {
+    if !passes_redaction(&shared.redactor, &body) {
         return product_error_response(
             shared,
             auth,
@@ -11421,7 +11417,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 22);
+            assert_eq!(value["contract_version"], 23);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11505,7 +11501,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 22);
+            assert_eq!(member["contract_version"], 23);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11727,7 +11723,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 22,
+                        "contract_version": 23,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

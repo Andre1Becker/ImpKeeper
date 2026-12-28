@@ -1,6 +1,6 @@
-# Conversation contracts (WP18 slices 2, 4a and 5a)
+# Conversation contracts (WP18 slices 2, 4a, 5a and 5c)
 
-Product API contract 22, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
+Product API contract 23, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
 
 ## Scope
 
@@ -59,10 +59,15 @@ A task entry is read from the existing records on every request; only the link i
 | `task` | the nine-key task summary of the task routes (status, step, version, wait reason) |
 | `progress`, `next_step` | from the latest checkpoint |
 | `approvals` | this task's pending approvals in the sixteen-key shape of the approval inbox |
+| `result` | `null`, or `{"test", "file", "line"}`: the [confirmed report citation](#confirmed-result) |
 
-`GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the task's answer or tool results; those stay with the task routes and events. Tasks are not sent to the model as history.
+`GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the model's answer text, which is not stored, or any tool result other than `result`. Tasks are not sent to the model as history.
 
 The stream sends `conversation_task` events, `data` being `{"contract_version", "conversation_id", "task": <entry>}`: all entries after connecting, then an entry whenever it differs from the last one sent (checked about every 500 ms). They have no `id` and no sequence and do not move the cursor. They are current state, not history: states between two checks are not sent.
+
+### Confirmed result
+
+`result` is the report citation behind the newest `effect_confirmed` event of a `completed` task, read with the code of the [contract-17 result route](product-api-contracts.md): confirmed journal state, at most `PRODUCT_RESULT_MAX_BYTES` (4096) bytes, exactly the key `report` with valid citation fields, and unchanged by the redactor. It is `null` while the task is not completed and whenever the receipt is missing, unconfirmed, unsupported, unreadable or would be redacted; that never fails the detail response or the stream. It is what the bound report read confirmed, not a model answer, and it is not sent to the model.
 
 ### What a task can do under `serve`
 

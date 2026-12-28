@@ -62,7 +62,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 22;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 23;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -81,10 +81,43 @@ pub struct ProductToolReport {
     pub line: u32,
 }
 
+impl ProductToolReport {
+    pub fn to_json(&self) -> Value {
+        json!({"test": self.test, "file": self.file, "line": self.line})
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReportReceipt {
     report: ProductToolReport,
+}
+
+/// The report citation behind one `effect_confirmed` event, within the size
+/// bound and field rules. The caller still has to check that the redactor
+/// leaves its response unchanged ([`passes_redaction`]).
+pub fn confirmed_tool_report(
+    db: &Database,
+    project_id: &str,
+    task_id: &str,
+    seq: i64,
+) -> Result<ProductToolReport, ProductDataError> {
+    let receipt = db
+        .confirmed_receipt_json(project_id, task_id, seq, PRODUCT_RESULT_MAX_BYTES)
+        .map_err(map_storage_error)?
+        .ok_or(ProductDataError::NotFound)?;
+    receipt
+        .and_then(|json| serde_json::from_str::<ReportReceipt>(&json).ok())
+        .map(|receipt| receipt.report)
+        .filter(|report| valid_citation(&report.test, &report.file, report.line))
+        .ok_or(ProductDataError::ResultUnsupported)
+}
+
+/// A tool result is returned unchanged or not at all.
+pub fn passes_redaction(redactor: &Redactor, value: &Value) -> bool {
+    redactor
+        .redact_json(value)
+        .is_ok_and(|redacted| redacted == *value)
 }
 
 pub const PRODUCT_ERROR_INVALID_CURSOR: &str = "invalid_cursor";
@@ -1080,15 +1113,7 @@ impl ProductDataSource for StorageProductData {
         seq: i64,
     ) -> Result<ProductToolReport, ProductDataError> {
         let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
-        let receipt = db
-            .confirmed_receipt_json(project_id, task_id, seq, PRODUCT_RESULT_MAX_BYTES)
-            .map_err(map_storage_error)?
-            .ok_or(ProductDataError::NotFound)?;
-        receipt
-            .and_then(|json| serde_json::from_str::<ReportReceipt>(&json).ok())
-            .map(|receipt| receipt.report)
-            .filter(|report| valid_citation(&report.test, &report.file, report.line))
-            .ok_or(ProductDataError::ResultUnsupported)
+        confirmed_tool_report(&db, project_id, task_id, seq)
     }
 
     fn emergency_stop_report(

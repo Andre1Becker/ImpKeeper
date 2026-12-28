@@ -682,6 +682,20 @@ impl Database {
             .optional()?)
     }
 
+    /// Sequence of this task's newest `effect_confirmed` event.
+    pub fn latest_confirmed_effect_seq(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        Ok(self.conn.query_row(
+            "SELECT max(seq) FROM events
+             WHERE project_id = ?1 AND task_id = ?2 AND type = 'effect_confirmed'",
+            params![project_id, task_id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn prepare_effect(
         &mut self,
         effect: &NewEffect<'_>,

@@ -337,7 +337,7 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
 
     let (status, created) = service.call("POST", "", r#"{"title":"Plan"}"#);
     assert_eq!(status, 201, "{created}");
-    assert_eq!(created["contract_version"], 22);
+    assert_eq!(created["contract_version"], 23);
     let id = created["conversation"]["conversation_id"]
         .as_str()
         .unwrap()
@@ -583,6 +583,7 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     let entry = waiting.last().unwrap()["task"].clone();
     assert_eq!(entry["task"]["task_id"], "task-chat");
     assert_eq!(entry["approvals"][0]["tool"], "read_test_report");
+    assert_eq!(entry["result"], Value::Null, "{entry}");
     provider.request();
 
     // The link and the pending approval are stored.
@@ -615,6 +616,11 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     assert_eq!(entry["approvals"], json!([]));
     let progress = entry["progress"].as_array().unwrap();
     assert!(progress.contains(&json!("citation_verified")), "{entry}");
+    // The confirmed report citation, not the model's answer text.
+    let result = &entry["result"];
+    assert_eq!(result.as_object().expect("result").len(), 3, "{entry}");
+    assert!(result["test"].is_string() && result["file"].is_string());
+    assert!(result["line"].as_u64().is_some_and(|line| line > 0));
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     assert_eq!(&detail["tasks"], &json!([entry]));
 

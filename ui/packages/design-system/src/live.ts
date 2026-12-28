@@ -29,7 +29,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 22;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 23;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -1292,7 +1292,7 @@ const LIVE_TOOL_RESULT_KEYS = ['contract_version', 'project_id', 'task_id', 'seq
 const LIVE_TOOL_REPORT_KEYS = ['test', 'file', 'line'];
 
 /** The report citation rules of the product API contract. */
-function parseLiveToolReport(value: unknown): LiveToolReport | null {
+export function parseLiveToolReport(value: unknown): LiveToolReport | null {
   if (!isRecord(value) || !hasExactKeys(value, LIVE_TOOL_REPORT_KEYS)) {
     return null;
   }

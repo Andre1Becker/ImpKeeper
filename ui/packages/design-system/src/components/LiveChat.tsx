@@ -643,6 +643,13 @@ export function LiveChat({
           Progress: {entry.progress.length === 0 ? 'none yet' : entry.progress.join('; ')}
           {entry.next_step === null ? '' : ` · Next: ${entry.next_step}`}
         </span>
+        {entry.result === null ? null : (
+          <div className="sb-chat-text" data-testid={`chat-result-${task.task_id}`}>
+            Confirmed result of the bound report read (not a model answer): test{' '}
+            <bdi>{entry.result.test}</bdi> in <bdi>{entry.result.file}</bdi>, line{' '}
+            {entry.result.line}
+          </div>
+        )}
         {entry.approvals.map((approval) => (
           <div key={approval.approval_id} className="sb-live-approval">
             <LiveApprovalCard

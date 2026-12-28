@@ -17,6 +17,7 @@ use impkeeper_core::cursor::{decode_cursor, encode_cursor};
 use impkeeper_core::ids::{RandomSource, SystemRandom};
 use impkeeper_core::quota::{ProjectPolicy, ThresholdStage};
 use impkeeper_core::redaction::{Redactor, StreamRedactor};
+use impkeeper_core::task::TaskStatus;
 use impkeeper_providers::contract::{
     ErrorKind, Message, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role,
     RouteClass, ToolSpec,
@@ -25,7 +26,8 @@ use impkeeper_providers::quota_failover::{
     ExclusionReason, QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
 };
 use impkeeper_security::product_api::{
-    ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask, valid_product_goal,
+    ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask, confirmed_tool_report,
+    passes_redaction, valid_product_goal,
 };
 use impkeeper_storage::conversations::{
     Conversation, ConversationTask, MAX_TASKS_PER_CONVERSATION, Turn, TurnEnd,
@@ -224,7 +226,20 @@ impl ChatService {
                         .and_then(|checkpoint| checkpoint.state.get(key))
                         .cloned()
                 };
+                // An outcome is optional: anything unreadable is `null`.
+                let result = (task.status == TaskStatus::Completed)
+                    .then(|| {
+                        let seq = db
+                            .latest_confirmed_effect_seq(project_id, &link.task_id)
+                            .ok()??;
+                        let report =
+                            confirmed_tool_report(&db, project_id, &link.task_id, seq).ok()?;
+                        Some(report.to_json())
+                    })
+                    .flatten()
+                    .filter(|result| passes_redaction(&self.shared.redactor, result));
                 Ok(json!({
+                    "result": result,
                     "after_turn_no": link.after_turn_no,
                     "created_at": link.created_at,
                     "goal": state("goal"),

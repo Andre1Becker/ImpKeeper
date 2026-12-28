@@ -33,7 +33,7 @@ const history = Array.from({ length: 12 }, (_, i) =>
 );
 const frame = (seq: number, turn_no: number, kind: string, data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 22,
+    contract_version: 23,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -53,7 +53,7 @@ async function install(page: Page): Promise<string[]> {
       });
     }
     if (url.pathname.endsWith('/tasks')) {
-      return json(200, { contract_version: 22, project_id: 'alpha', tasks: [], truncated: false });
+      return json(200, { contract_version: 23, project_id: 'alpha', tasks: [], truncated: false });
     }
     if (url.pathname.endsWith('/events')) {
       const running = sent.length > 0 && url.searchParams.get('cursor') === 'cursor-0';
@@ -68,20 +68,20 @@ async function install(page: Page): Promise<string[]> {
     if (url.pathname.endsWith('/messages')) {
       sent.push(route.request().postData() ?? '');
       return json(202, {
-        contract_version: 22,
+        contract_version: 23,
         user_turn: turn(13, 'Add it'),
         turn: turn(14, '', 'streaming'),
       });
     }
     if (url.pathname.endsWith('/cancel')) {
       return json(200, {
-        contract_version: 22,
+        contract_version: 23,
         turn: turn(14, 'Drafting the step', 'cancelled'),
       });
     }
     if (url.pathname.endsWith('/conversations') && !post) {
       return json(200, {
-        contract_version: 22,
+        contract_version: 23,
         conversations: [conversation],
         models: ['model-a', 'model-b'],
         profile_model: null,
@@ -89,7 +89,7 @@ async function install(page: Page): Promise<string[]> {
     }
     if (url.pathname.endsWith(ID)) {
       return json(200, {
-        contract_version: 22,
+        contract_version: 23,
         conversation,
         tasks: [],
         turns: history,
@@ -184,6 +184,7 @@ const task = {
   progress: [],
   next_step: 'execute the bound goal',
   approvals: [approval],
+  result: null,
 };
 
 test('a task started in chat is approved by keyboard and fits a phone', async ({ page }) => {
@@ -203,7 +204,7 @@ test('a task started in chat is approved by keyboard and fits a phone', async ({
       body: JSON.stringify(
         decision
           ? {
-              contract_version: 22,
+              contract_version: 23,
               approval: {
                 ...approval,
                 task_id: JSON.parse(writes[0]!).task_id,
@@ -213,7 +214,7 @@ test('a task started in chat is approved by keyboard and fits a phone', async ({
               },
             }
           : {
-              contract_version: 22,
+              contract_version: 23,
               task: {
                 ...task,
                 task: { ...task.task, task_id: taskId },
@@ -280,9 +281,9 @@ test('a suggested task is started by keyboard on a phone and stays started after
       contentType: 'application/json',
       body: JSON.stringify(
         post
-          ? { contract_version: 22, task: entry() }
+          ? { contract_version: 23, task: entry() }
           : {
-              contract_version: 22,
+              contract_version: 23,
               conversation,
               tasks: taskId === null ? [] : [entry()],
               turns: [
@@ -325,4 +326,42 @@ test('a suggested task is started by keyboard on a phone and stays started after
   await expect(card).toHaveAttribute('data-state', 'started');
   await expect(page.getByTestId('chat-proposal-start-12')).toHaveCount(0);
   expect(writes).toHaveLength(1);
+});
+
+test('the confirmed report result of a chat task is shown and survives a reload', async ({
+  page,
+}) => {
+  await install(page);
+  const result = { test: 'validation::rejects_empty', file: 'src/validation.rs', line: 12 };
+  const done = {
+    ...task,
+    approvals: [],
+    next_step: null,
+    task: { ...task.task, status: 'completed' },
+    result,
+  };
+  await page.route(new RegExp(`${ID}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        contract_version: 23,
+        conversation,
+        tasks: [done],
+        turns: history,
+        cursor: 'cursor-0',
+      }),
+    }),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?live=1&project=alpha');
+
+  const shown = page.getByTestId('chat-result-task-1');
+  await expect(shown).toContainText('not a model answer');
+  await expect(shown).toContainText('validation::rejects_empty in src/validation.rs, line 12');
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  await page.reload();
+  await expect(shown).toContainText('line 12');
 });

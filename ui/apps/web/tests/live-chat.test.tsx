@@ -37,13 +37,13 @@ const turn = (turn_no: number, over: Partial<LiveChatTurn> = {}): LiveChatTurn =
   ...over,
 });
 const list = {
-  contract_version: 22,
+  contract_version: 23,
   conversations: [conversation],
   models: ['model-a', 'model-b'],
   profile_model: null,
 };
 const detail = {
-  contract_version: 22,
+  contract_version: 23,
   conversation,
   tasks: [],
   turns: [turn(1, { content: 'hello' })],
@@ -88,17 +88,18 @@ const entry = (taskId: string, status: string, approvals: unknown[] = []) => ({
   progress: status === 'completed' ? ['report read'] : [],
   next_step: null,
   approvals,
+  result: null as unknown,
 });
 const taskFrame = (task: unknown) =>
   `event: conversation_task\ndata: ${JSON.stringify({
-    contract_version: 22,
+    contract_version: 23,
     conversation_id: ID,
     task,
   })}\n\n`;
 
 const frame = (seq: number, turn_no: number, kind: 'turn' | 'delta', data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 22,
+    contract_version: 23,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -262,13 +263,13 @@ describe('live chat client', () => {
     const api = await open(({ url, init }) => {
       if (url.endsWith('/messages')) {
         return reply(202, {
-          contract_version: 22,
+          contract_version: 23,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: { ...running, role: 'assistant' },
         });
       }
       return init.method === 'POST'
-        ? reply(200, { contract_version: 22, turn: turn(3, { status: 'cancelled' }) })
+        ? reply(200, { contract_version: 23, turn: turn(3, { status: 'cancelled' }) })
         : undefined;
     });
     fireEvent.change(screen.getByTestId('chat-model'), { target: { value: 'model-b' } });
@@ -290,7 +291,7 @@ describe('live chat client', () => {
       if (url.endsWith('/messages')) {
         down = false;
         return reply(202, {
-          contract_version: 22,
+          contract_version: 23,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: turn(3, { role: 'assistant', status: 'streaming' }),
         });
@@ -341,7 +342,7 @@ describe('live chat client', () => {
       }
       if (url.endsWith('/tasks')) {
         return reply(200, {
-          contract_version: 22,
+          contract_version: 23,
           project_id: 'alpha',
           tasks: [],
           truncated: false,
@@ -430,7 +431,7 @@ describe('tasks in chat', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         return reply(200, {
-          contract_version: 22,
+          contract_version: 23,
           approval: { ...approval, status: 'approved', decided_at: 1, decided_by: 'owner' },
         });
       }
@@ -478,6 +479,25 @@ describe('tasks in chat', () => {
     expect(posts(api.calls)).toHaveLength(1);
   });
 
+  it('shows the confirmed report result from the stream as plain text', async () => {
+    const result = { test: 'suite::<b>', file: 'src/a.rs', line: 7 };
+    const done = { ...entry('task-1', 'completed'), result: { ...result, test: 'suite::case' } };
+    await open(({ url }) =>
+      url.includes('/events') ? stream([taskFrame(done)], true) : undefined,
+    );
+    const shown = screen.getByTestId('chat-result-task-1').textContent;
+    expect(shown).toContain('not a model answer');
+    expect(shown).toContain('suite::case in src/a.rs, line 7');
+    const parsed = (value: unknown) =>
+      parseLiveChatDetail({ ...detail, tasks: [{ ...done, result: value }] }, 'alpha', ID).ok;
+    expect(parsed(null)).toBe(true);
+    expect(parsed(result)).toBe(false);
+    expect(parsed({ ...done.result, extra: 1 })).toBe(false);
+    expect(parseLiveChatDetail({ ...detail, tasks: [entry('t', 'queued')] }, 'alpha', ID).ok).toBe(
+      true,
+    );
+  });
+
   it('refuses a task entry that carries another task\u2019s approval', () => {
     const foreign = entry('task-2', 'waiting_for_approval', [approval]);
     expect(parseLiveChatDetail({ ...detail, tasks: [foreign] }, 'alpha', ID).ok).toBe(false);
@@ -495,7 +515,7 @@ describe('task proposals', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         const sent = JSON.parse(String(init.body));
-        return reply(201, { contract_version: 22, task: entry(sent.task_id, 'queued') });
+        return reply(201, { contract_version: 23, task: entry(sent.task_id, 'queued') });
       }
       return url.includes('/events') ? stream([frame(1, 2, 'turn', proposing())], true) : undefined;
     });

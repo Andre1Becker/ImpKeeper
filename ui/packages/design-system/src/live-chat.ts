@@ -1,6 +1,6 @@
 /**
  * Conversations of the live view (conversation contracts, product API version
- * 22): strict parsers, requests and the replayable reply stream. No write is
+ * 23): strict parsers, requests and the replayable reply stream. No write is
  * ever retried.
  */
 import {
@@ -9,9 +9,10 @@ import {
   liveStreamRetryDelayMs,
   parseLiveApprovalSummary,
   parseLiveTaskSummary,
+  parseLiveToolReport,
   validateLiveApiBase,
 } from './live';
-import type { LiveApprovalSummary, LiveTaskSummary } from './live';
+import type { LiveApprovalSummary, LiveTaskSummary, LiveToolReport } from './live';
 
 export const LIVE_CHAT_MESSAGE_MAX_CHARS = 32_000;
 /** A turn frame holds a whole reply; anything larger is not this service. */
@@ -59,6 +60,8 @@ export interface LiveChatTask {
   progress: string[];
   next_step: string | null;
   approvals: LiveApprovalSummary[];
+  /** Confirmed result of a completed task's report read; not a model answer. */
+  result: LiveToolReport | null;
 }
 
 export interface LiveChatDetail {
@@ -140,6 +143,7 @@ const TASK_ENTRY: Record<keyof LiveChatTask, Check> = {
   progress: listOf(isString),
   next_step: optional(isString),
   approvals: Array.isArray,
+  result: optional((value) => parseLiveToolReport(value) !== null),
 };
 /** A task entry whose approvals are all of this project and this task. */
 const taskOf =

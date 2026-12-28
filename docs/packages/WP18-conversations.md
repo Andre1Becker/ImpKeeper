@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461)
+- Status: in progress — slice 1 (projects and agent profiles) accepted with fixture evidence (CI 52168292320); slice 2 (conversation core) accepted with fixture evidence (CI 52177616022); slice 3 (chat window) accepted with fixture evidence (CI 52185801553); slice 4a (tasks from chat, backend) accepted with fixture evidence (CI 52194390241); slice 4b (tasks and approvals in chat) accepted with fixture evidence (CI 52199299506); model-initiated tools still open; slice 5a (task proposals, backend) accepted with fixture evidence (CI 52235184374); slice 5b (proposals in the chat window) accepted with fixture evidence (CI 52239385461); slice 5c (confirmed task results in chat) implemented, not accepted
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -133,6 +133,22 @@ Recorded before implementation under the standing owner approval.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
+## Slice 5c proposal — confirmed task results in the chat window
+
+Recorded before implementation under the standing owner approval.
+
+**Objective.** A task entry gets one nullable key `result` = `{test, file, line}`, read from the existing confirmed receipt with the validation, size bound and fail-closed redaction of the contract-17 result route (shared code). A missing, unconfirmed or unsupported receipt is `null` and never fails the conversation read or stream. The chat window shows it as plain text, labelled as the confirmed result of the bound report read, not a model answer, live and after reload.
+
+**Non-goals.** Persisting the model answer, sending results to the model, new routes, tools or task types, schema or runner contract changes.
+
+**Contracts.** [Conversation contracts](../contracts/conversation-contracts.md#confirmed-result). Product API contract 23, UI contract 53, SQLite schema 45 unchanged. No ADR: no trade-off beyond [ADR 0169](../adr/0169-wp13-live-confirmed-tool-result.md).
+
+**Allowed files.** `crates/impkeeper-security`, `-storage` (one read query), `-orchestrator`, `-cli` tests; version expectations in existing tests, `scripts/mvp/` and `ui/`; `ui/` strict chat parser and result line; contract docs and this brief.
+
+**Acceptance checks.** A real `serve` with a loopback provider: `result` is `null` before completion and shown in the detail after completion and restart. One unit test in `live-chat.test.tsx`, one e2e case in `chat.spec.ts`. Format, clippy, lint, typecheck, unit and end-to-end tests pass.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Acceptance tests
 
 - A conversation and its history survive a browser reload and a service restart, and belong to exactly one project.
@@ -161,6 +177,7 @@ Agreed per slice before execution.
 - Slice 5a, 2026-12-28: implemented on `wp18/chat-task-proposals` as proposed ([conversation contracts](../contracts/conversation-contracts.md#proposals), [ADR 0190](../adr/0190-wp18-task-proposals.md)); implemented. Local fixture tests only (`cargo test -p impkeeper-cli --test conversations`: real `serve`, loopback provider); no live evidence, so whether a real model uses the tool sensibly is unknown. Not exercised by a test: the offer being withheld, the broker-credential route, a cancelled reply with a tool call. Open: the chat window shows no proposal, and a reply with a proposal and no text appears empty until slice 5b; the registry preset is still not re-checked by the runner.
 - Slice 5a review, 2026-12-28: independent review accepted without blockers. Fixed: a stop unseen by the throttled check could still store a proposal; tool-call count, name and id were unbounded; a provider index could overflow; contract wording; tests added for the stop and for a credential split across argument deltas. The fixes were not re-reviewed. Open risk: `tools` is offered to every chat model without a capability check, so an OpenAI-compatible model that rejects `tools` would fail every reply, text-only ones included (not tried live).
 - Slice 5b, 2026-12-28: implemented on `wp18/chat-proposals-ui` as proposed ([interface contract 52](../contracts/interface-contracts.md), [tasks in chat](../contracts/interface-live-contracts.md#tasks-and-approvals-in-chat)); implemented; independent review 2026-12-28 approved, low findings fixed (emptied goal, start elsewhere, buttons during a start, overwritten goal, tests), fixes not re-reviewed. No Rust, schema or API change, no new ADR. Fixtures only (`ui/apps/web/tests/live-chat.test.tsx`, `ui/apps/web/e2e/chat.spec.ts`); not tried against a running `serve` or a real model.
+- Slice 5c, 2026-12-28: implemented on `wp18/chat-task-result` as proposed ([conversation contracts](../contracts/conversation-contracts.md#confirmed-result), product API 23, UI contract 53); implemented, not accepted, not reviewed. Fixtures only (`cargo test -p impkeeper-cli --test conversations`, `live-chat.test.tsx`, `chat.spec.ts`); not tried against a real model. Not exercised by a test: an unsupported, oversized or redacted receipt in a task entry (the shared reader is covered through the result route). Open: the model's answer text is still not stored.
 
 ## Result
 
