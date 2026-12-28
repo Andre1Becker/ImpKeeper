@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [implemented, review findings fixed and not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); interactive wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); interactive wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -74,11 +74,13 @@ Result (2026-12-28, fixture-backed; implemented, awaiting independent review): c
 
 Independent review of head `b1eb720` (PR #9, 2026-12-28): changes required. Fixed, each with a regression test: (High) concurrent runs could activate a record that did not match the side effects, now an exclusive `<db>.setup-lock` across validation and writes and a comparison of every recorded step before the first side effect; stored projects, listed or not, could contain the token, vault or passphrase files, including through a link; a fresh dry run accepted `<db>.sessions` as a root; TOML escapes bypassed `secret_in_manifest`; an existing token file was accepted with any mode; `project new` and the product API accepted roots holding the recorded secret files; low: reordered manifest entries were a `setup_conflict`. Low, contract corrected instead: a dry run on an existing WAL database may create `-wal`/`-shm`. The fixes have not been re-reviewed. Local after the fixes: fmt and workspace clippy `-D warnings` clean, `setup_cli`, `registry_cli`, `impkeeper-storage` and `impkeeper-cli` unit tests passing; no full local workspace run. CI is recorded on PR #9.
 
+Accepted 2026-12-28 under the standing owner approval: `7778f04`, PR #9, CI 52267792222, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the Round 25 wizard remainder nor a gate.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
-- [Setup record and non-interactive `impkeeper setup`](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal) — implemented 2026-12-28; review findings fixed, fixes not re-reviewed
+- [Setup record and non-interactive `impkeeper setup`](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Accepted slice — Round 23 installation doctor core checks (`impkeeper doctor`)](evidence/WP01-foundation-slices.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor)
 
 ## Result
