@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; `project new`/`profile new` wizards, UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 (Q296–Q311; profile templates deferred, Q307): non-interactive `impkeeper setup` with a durable setup record [accepted with fixture evidence; review fixes not re-reviewed](#slice-2026-12-28--setup-record-and-non-interactive-impkeeper-setup-proposal); the [interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) accepted likewise; the [`doctor.setup` check](#slice-3--doctor-setup-check-proposal) accepted likewise; the [`project new`/`profile new` wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) accepted likewise; UI and activation enforcement open. The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -115,9 +115,12 @@ Recorded before implementation under the standing owner approval.
 - Acceptance checks (pseudo-terminal): project with a new profile; project with a copied profile; profile copy; a declined review writes nothing; no terminal is refused; partial flags are refused; `registry_cli`, `setup_wizard`, fmt and clippy.
 - Budget: one implementation session, one independent review; fixtures only, no live calls.
 
+Result (2026-12-28, fixture-backed): `9dac42f` and `e98e15c`, PR #12, CI run `52286564804` with all four jobs green. Local: `registry_wizard`, `registry_cli`, `setup_wizard` and CLI clippy `-D warnings` clean. Independent review: changes required (the review on a database without a registry skipped checks that creation applies and left a profile behind; the contract misstated the confirmation). Both fixed with a regression test for the session-store root; the fixes were not re-reviewed, and the older-than-schema-42 case is not tested. Not tried by hand on a real terminal. Accepted under the standing owner approval; this closes neither the Round 25 remainder nor a gate.
+
 ## Slice history
 
 - [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence
+- [`project new` and `profile new` terminal wizards](#slice-4--project-new-and-profile-new-terminal-wizards-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
 - [Interactive `impkeeper setup` wizard](#slice-2--interactive-impkeeper-setup-wizard-proposal) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed

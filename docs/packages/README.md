@@ -5,7 +5,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | Brief | State |
 |---|---|
 | [WP00 — Discovery](WP00-discovery.md) | Complete |
-| [WP01 — Foundation](WP01-foundation.md) | Complete; Round 25 non-interactive and terminal `impkeeper setup` accepted with fixture evidence (review fixes not re-reviewed) and the `doctor.setup` check likewise |
+| [WP01 — Foundation](WP01-foundation.md) | Complete; Round 25 non-interactive and terminal `impkeeper setup` accepted with fixture evidence (review fixes not re-reviewed) the `doctor.setup` check and the `project new`/`profile new` terminal wizards likewise |
 | [WP02 — Security and vault](WP02-security-vault.md) | Complete |
 | [WP03 — Provider adapters](WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) |
 | [WP04 — Runtime and tools](WP04-runtime-tools.md) | Complete (fixture scope) |
