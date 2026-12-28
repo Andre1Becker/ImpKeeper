@@ -127,7 +127,9 @@ Recorded before delivery under the standing owner approval.
 - Acceptance checks: `setup_cli`, `setup_wizard`, `doctor`, fmt, CLI clippy, CI.
 - Budget: one session; fixtures only, no live calls. Low-risk read-only addition: no independent review.
 
-Result (2026-12-28, fixture-backed): local `doctor` 26/26, `setup_cli` 10/10, `setup_wizard` 4/4, fmt and CLI clippy `-D warnings` clean. The failing-check warning path has no test. PR and CI run: see the slice history.
+Result (2026-12-28, fixture-backed): local `doctor` 26/26, `setup_cli` 10/10, `setup_wizard` 4/4, fmt and CLI clippy `-D warnings` clean. The failing-check warning path has no test. PR and CI run: see below.
+
+Accepted 2026-12-28 under the standing owner approval: PR #13, CI run `52290792738`, all four jobs green. Fixture evidence only; no independent review. This closes neither the Round 25 remainder nor a gate.
 
 ## Slice history
 
