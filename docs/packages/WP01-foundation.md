@@ -76,6 +76,19 @@ Independent review of head `b1eb720` (PR #9, 2026-12-28): changes required. Fixe
 
 Accepted 2026-12-28 under the standing owner approval: `7778f04`, PR #9, CI 52267792222, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the Round 25 wizard remainder nor a gate.
 
+## Slice 2 — interactive `impkeeper setup` wizard proposal
+
+Status: proposal; implementation starts under the standing owner approval. Reviewer: independent review pending.
+
+- Objective ([Q297, Q299–Q301](../round-25-decisions.md)): `impkeeper setup --db <state> --audit-db <audit>` without `--manifest` on a terminal asks for the mandatory Q299 values, shows the review (the `--dry-run` diff), asks for confirmation and then runs the same validation and steps as the manifest path. Without a terminal it is refused and writes nothing.
+- Secrets: an existing passphrase file is used as is; a missing one is created (mode 0600, never overwritten) from a passphrase typed twice with echo off, and only after the review is confirmed. The passphrase never reaches output, the manifest, a database or an audit row.
+- Resume: a partial record is not asked again for recorded steps; the wizard continues at the first missing one.
+- Reuse: `Plan::validate`/`apply` and the version 1 manifest model; no second setup logic, no new step contract, no schema or API change, no new dependency unless one is unavoidable.
+- Open (non-goals): starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); skippable steps (providers, budgets, privacy, extensions, migration, first task) and the closing `doctor` run; `project new`/`profile new` wizards (Q302, Q303); activation enforcement (Q300, Q303); unlock modes other than `manual`.
+- Allowed files: `crates/impkeeper-cli`, `crates/impkeeper-security/src/secret_input.rs`, `docs/contracts/setup-contracts.md`, this brief, `docs/roadmap.md`, `docs/packages/README.md`.
+- Acceptance checks (tests on a pseudo-terminal): a complete run activates; declining the review writes nothing; end of input writes nothing; no terminal is refused; an interrupted run resumes; the passphrase is not echoed and appears in no output, database or audit row; terminal echo is restored; `setup_cli` stays green; fmt and clippy.
+- Budget: one session; fixtures only; no live provider calls, no paid services.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
