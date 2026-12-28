@@ -133,7 +133,7 @@ Accepted 2026-12-28 under the standing owner approval: PR #13, CI run `522907927
 
 ## Slice 6 — activation enforcement
 
-Status: implemented, awaiting independent review.
+Status: accepted 2026-12-28 with fixture evidence.
 
 **Objective.** While a setup record exists without activation (Q300, Q303), claim and run no task and refuse `project new`, `profile new` and the product API project and agent profile creation. Queued tasks stay queued; the reason is `setup.incomplete`.
 
@@ -147,9 +147,13 @@ Status: implemented, awaiting independent review.
 
 **Deviation from Q297/Q300/Q303 (coordinator's choice, open).** An installation with no setup record, which includes all existing installs, behaves as before. Only a started, unactivated setup restricts it.
 
+Result (2026-12-28, fixture-backed): PR #14, commits `73802ba` and `3300a50`, CI run `52304792469`, all four jobs green. Independent review of `73802ba`: approved, no blocker. Fixed afterwards and not re-reviewed: a test for the gate inside the claim transaction, a `busy` tick instead of a stop when setup starts between discovery and claim (no test), and a stale WP18 note. Open: running leases are not interrupted; chat replies, task submission and controls are not gated; the creation check is not atomic with the write; a started setup cannot be abandoned, so leaving one unfinished on an existing installation halts its tasks; the web UI shows the raw label; the new label bumps no contract version.
+
+Accepted under the standing owner approval. This closes neither the Round 25 remainder nor a gate.
+
 ## Slice history
 
-- [Activation enforcement](#slice-6--activation-enforcement) — implemented with fixture evidence, awaiting independent review
+- [Activation enforcement](#slice-6--activation-enforcement) — accepted 2026-12-28 with fixture evidence; review fixes not re-reviewed
 - [Closing `doctor` run of `setup`](#slice-5--closing-doctor-run-of-impkeeper-setup) — 2026-12-28, fixture evidence
 
 - [Doctor setup check](#slice-3--doctor-setup-check-proposal) — accepted 2026-12-28 with fixture evidence
