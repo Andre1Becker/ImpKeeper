@@ -1,6 +1,6 @@
 # ADR 0189: tasks and approvals in the chat window
 
-Status: accepted (standing owner approval), implemented, awaiting independent review.
+Status: accepted (standing owner approval), accepted with fixture evidence (CI 52199299506).
 
 ## Context
 
