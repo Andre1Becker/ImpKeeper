@@ -198,3 +198,4 @@
 | [0194](0194-wp01-setup-write-routes.md) | Setup writes over the product API run the CLI setup plan; the record revision is the number of recorded steps | accepted |
 | [0195](0195-wp02-data-class-disclosure-gate.md) | The provider clients check data class against the route's disclosure profile before every call, and a refusal blocks instead of weakening | accepted |
 | [0196](0196-wp01-doctor-report-route.md) | The product API doctor report runs the CLI doctor in a child process of the service and publishes no check details | accepted |
+| [0197](0197-wp02-stop-gate-at-grant-use.md) | The broker applies the latest emergency stop to its grant store before it uses a grant, whichever path activated or released the stop | proposed |
