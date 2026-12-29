@@ -74,3 +74,8 @@ One implementation session; fixtures only, no live provider calls, no paid servi
 - Not built: selectable project classes, UI or API for profiles, endpoint-host binding and sourcing of real provider terms.
 - Every brokered route blocks project data until `provider-consent disclose` runs; setup records no profile.
 - `QUOTA_FAILOVER_CONTRACT_VERSION` stays 8: the label is additive, as the [contract](../../../contracts/quota-failover-contracts.md) states.
+
+### Live provider terms recorded (2026-12-29)
+
+- `provider-consent disclose` recorded the sourced terms in the live route stores. DeepSeek (`deepseek-flash`, `DeepSeek-V4.1-Flash-1214`): region CN, no fixed retention period, `training_use = used` (Open Platform Privacy Policy, effective 2026-11-11, ch. 7) — its route refuses confidential project data with `disclosure_confidential_training_use`. Mistral (`mistral-small-2603@v26.03`, `mistral-small-latest@2026-12-24`): region EU/France, 30 rolling days unless ZDR is activated, `training_use = none` after the owner disabled "Anonymous improvement data" in the Mistral Admin Privacy panel (owner-reported).
+- The first real-project-data chat run was refused before any provider request by this gate; the [H4 live trace](../WP18/records-02.md#live-evidence--h4-follow-up-across-restart-model-change-and-project-switch-2026-12-29) ran on the Mistral route afterwards. B1 real provider terms stay open for DeepSeek and for any provider without a ZDR/opt-out record.

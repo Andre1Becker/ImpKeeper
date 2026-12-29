@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: In progress. Open: changed-route live trace (H4). The owner proposal run does not cover H4.
+- Status: Complete (slices 1–5 and H1a–H4 accepted, fixture evidence; H4 live trace recorded 2026-12-29). Open remainder: browser reload and cancel are fixture/e2e only; DeepSeek routes refuse confidential project data while `training_use = used` (Q278).
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -12,4 +12,4 @@
 - [Slice 5b proposal — task proposals in the chat window; Slice 5c proposal — confirmed task results in the chat window; Slice 5d proposal — confirmed task results in the chat history; H1a proposal — chat tool request boundary; H2 proposal — one bound read through the task dispatcher](evidence/WP18/chat-02.md)
 - [H3 proposal — approval, denial and result in the chat history; H3 follow-up — a denial visible after a page reload (proposal and result)](evidence/WP18/chat-03.md)
 - [Slice history](evidence/WP18/records-01.md)
-- [Result; Live evidence — chat proposal and follow-up (2026-12-28)](evidence/WP18/records-02.md)
+- [Result; Live evidence — chat proposal and follow-up (2026-12-28); H4 follow-up across restart, model change and project switch (2026-12-29)](evidence/WP18/records-02.md)
