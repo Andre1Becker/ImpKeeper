@@ -1,6 +1,6 @@
 # ADR 0198 — Task-bound tool dispatch and worker resource limits
 
-- Status: proposed 2026-12-29 under the standing owner approval ([proposal](../packages/evidence/WP04/records-02.md#slice--steering-and-impact-gate-on-task-bound-tool-dispatch-beta-b3))
+- Status: accepted 2026-12-29 under the standing owner approval; implemented in `fe810a6`, CI run `52539567560`; beta B3 partial ([evidence](../packages/evidence/WP04/records-02.md#slice--steering-and-impact-gate-on-task-bound-tool-dispatch-beta-b3))
 - Decision scope: WP04/WP05 beta B3; orchestrator contract 50. No migration, route, event type or new third-party crate.
 
 ## Context
