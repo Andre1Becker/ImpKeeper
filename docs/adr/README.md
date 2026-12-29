@@ -201,3 +201,4 @@
 | [0197](0197-wp02-stop-gate-at-grant-use.md) | The broker applies the latest emergency stop to its grant store before it uses a grant, whichever path activated or released the stop | accepted |
 | [0198](0198-wp04-task-bound-tool-dispatch.md) | A task-bound extension, MCP or shell dispatch passes stop, lease, steering and impact checks; extension workers start under CPU and memory limits | accepted |
 | [0199](0199-wp03-opt-in-plan-quota-probe.md) | The plan-quota usage probe is opt-in under the live-call route rules, bounded per route, and classifies reported, unsupported, unknown or stale without ever zero-filling | proposed |
+| [0200](0200-wp07-runner-compression-compatibility.md) | The runner delivers the retained canonical handover context to the target model through the compression-compatibility gate, and the usage report counts applying signals without text bodies | proposed |

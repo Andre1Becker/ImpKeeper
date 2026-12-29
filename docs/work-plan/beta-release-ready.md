@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: C6 (compression compatibility into runner and telemetry). H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: C6 (compression compatibility into runner and telemetry), proposed. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|

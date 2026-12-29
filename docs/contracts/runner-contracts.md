@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 38` |
-| SQLite schema | 38 |
+| Contract | `RUNNER_CONTRACT_VERSION = 39` |
+| SQLite schema | 49 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 38, 2026-12-27, [ADR 0179](../adr/0179-wp05-checkpoint-fork.md): a forked task continues from the family's confirmed report read without dispatching it again |
+| Latest change | Version 39, 2026-12-29, [ADR 0200](../adr/0200-wp07-runner-compression-compatibility.md): a failover handover continuation delivers the retained canonical snapshot through the compression-compatibility gate ([failover contract](runner-failover-contracts.md#runner-quota-failure-failover)) |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05/evidence-36.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

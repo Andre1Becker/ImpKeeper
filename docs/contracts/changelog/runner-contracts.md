@@ -45,3 +45,4 @@ Schema is the SQLite schema version at the implementing commit.
 | 36 | 2026-12-27 | [0177](../../adr/0177-wp02-vault-credential-scan.md) | Add `impkeeper vault scan` over retained files | 37 | — | — |
 | 37 | 2026-12-27 | [0178](../../adr/0178-wp05-automatic-impact-admission.md) | Park an over-budget report read in the `budget` wait before dispatch | 37 | — | — |
 | 38 | 2026-12-27 | [0179](../../adr/0179-wp05-checkpoint-fork.md) | Continue a forked task from the family's confirmed report read | 38 | — | — |
+| 39 | 2026-12-29 | [0200](../../adr/0200-wp07-runner-compression-compatibility.md) | Deliver the retained canonical handover context to the target model through the compression-compatibility gate and record an applied context compression as a `compression` step outcome | 49 | — | — |
