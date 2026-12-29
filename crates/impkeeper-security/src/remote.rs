@@ -13694,6 +13694,17 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(other, 0);
+            for reason in ["invalid_query", "source_unavailable", "owner_required"] {
+                let audited: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                         AND target = '/api/v1/doctor' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(audited > 0, "{reason} refusal is audited");
+            }
         }
 
         /// A second writer stores a profile the API itself would refuse.

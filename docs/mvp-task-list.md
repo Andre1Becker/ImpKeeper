@@ -10,6 +10,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 
 - **Next priority:** [WP18 — Conversations](packages/WP18-conversations.md) (Round 33), then the first-run wizard (Round 25).
 - Beta H3 follow-up, denial visible after a page reload: [accepted with fixture evidence](packages/evidence/WP18/chat-03.md#h3-follow-up-result) (implementation CI run 52491469955); the H4 live trace stays open.
+- Beta S6 follow-up, doctor report over the product API and in the setup view: [accepted with fixture evidence](packages/evidence/WP13/records-03.md#doctor-report-view-result) (implementation CI run 52509062124).
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/evidence/WP05/records-02.md#investigation-slice--failover-target-quota-wait)).
 - Item 1 remainder: other WP04 dispatch paths do not consult steering invalidations, and only a library host can configure the per-task impact budget, which the runner and service tool loop admit for the report read alone ([orchestrator contracts](contracts/orchestrator-contracts.md#limitations-carry-forward), [runner contract](contracts/runner-contracts.md#non-goals-and-carried-forward)).
 - Item 2 remainder: certificate renewal/rotation and trust-store installation.

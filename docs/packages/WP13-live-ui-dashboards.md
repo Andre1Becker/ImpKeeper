@@ -1,6 +1,6 @@
 # WP13 — Live UI and dashboards
 
-- Status: In progress. Open: first-run doctor report, live streaming/replay, management views, dashboards, closure and Gate D.
+- Status: In progress. Open: live streaming/replay, management views, dashboards, closure and Gate D.
 - Dependencies: WP01 event envelope, event types and signed replay cursor; WP02 remote boundary (per-device sessions, CSRF/Origin, allowed projects, TLS/local-socket modes, audit and redaction); WP05 task lifecycle, checkpoints, steering, approvals and recovery; WP06 quota/cost telemetry, provider limits and failover records; WP07 context/cache inspector contract and rotation records; WP08 knowledge read-model view contract; WP09 extension registry and telemetry boundaries; WP12 shared design system, shell structure, view contract and fixture-replay client; WP10 analytics and WP11 scoring for the analytics and optimization dashboards; WP14 for optimization proposals; WP16 consumes this package's versioned product API/event-stream contract (Round 14 Q219, Round 15 Q225). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security/data-integrity review before event-stream, approval and control slices are accepted; independent accessibility review before live UI slices are accepted.
 
@@ -10,5 +10,5 @@
 - [Acceptance tests](details/WP13-checks.md)
 - [Slice proposal — first-run setup views in the live view (beta S6); Slice history; Cross-package slices](evidence/WP13/records-01.md)
 - [Result](evidence/WP13/records-02.md)
-- [Slice proposal — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
+- [Accepted slice — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
 - [Evidence by topic](evidence/WP13-live-ui-dashboards-slices.md)

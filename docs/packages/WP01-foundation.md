@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Follow-ups: remaining installation checks (Round 23), first-run doctor report with WP13, deferred profile templates (Q307). Setup and doctor slices are fixture-backed.
+- Status: Complete. Follow-ups: remaining installation checks (Round 23), deferred profile templates (Q307). Setup and doctor slices are fixture-backed.
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -15,5 +15,5 @@
 - [Slice 14 — effective project/profile autonomy and persistent overrides (beta S4)](evidence/WP01/records-05.md)
 - [Slice 15 — guarded setup writes, review and activation over the product API (beta S5)](evidence/WP01/records-06.md)
 - [Slice 16 — remaining read-only doctor coverage (beta S7); Slice history; Result](evidence/WP01/records-07.md)
-- [Slice 17 — doctor report route (beta S6)](evidence/WP01/records-08.md)
+- [Slice 17 — doctor report route (beta S6), accepted](evidence/WP01/records-08.md)
 - [Evidence by topic](evidence/WP01-foundation-slices.md)
