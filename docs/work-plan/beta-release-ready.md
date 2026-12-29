@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: C2 (record Goal, attempt and slot ETA history; separate active work from waits and suppress unsupported estimates across restart). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: C2 (record Goal, attempt and slot ETA history; separate active work from waits and suppress unsupported estimates across restart), proposed. H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
