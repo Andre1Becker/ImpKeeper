@@ -2,9 +2,11 @@
 
 [Previous](records-02.md) · [Index](../../WP02-security-vault.md)
 
-## Proposed slice — data classes and provider disclosure profiles (beta B1)
+## Slice — data classes and provider disclosure profiles (beta B1)
 
-Recorded under the standing owner approval for beta B1. Decision: [Round 22](../../../round-22-decisions.md) Q278; design: [ADR 0195](../../../adr/0195-wp02-data-class-disclosure-gate.md). The capability registry side belongs to [WP03](../../WP03-provider-adapters.md).
+Status: accepted under the standing owner approval with fixture evidence; [result](#result).
+
+Proposal recorded under the standing owner approval for beta B1. Decision: [Round 22](../../../round-22-decisions.md) Q278; design: [ADR 0195](../../../adr/0195-wp02-data-class-disclosure-gate.md). The capability registry side belongs to [WP03](../../WP03-provider-adapters.md).
 
 ### Gap analysis (master `bfea536`)
 
@@ -56,3 +58,19 @@ One implementation session; fixtures only, no live provider calls, no paid servi
 - Review fixes: reason order (with order test), quota-wake profile check (with wake test), non-vacuous chat test, `DecisionClient` refusal test, documented audit limit.
 - `DecisionClient` checks before credential access and has no production caller. `CallContext::fixture` is `public`, so the refusal test sets the default class; a first version that did not reached the server, as the rule allows for `public`.
 - Local gates (fixtures, loopback only): `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Full `cargo test --locked --workspace --no-fail-fast`: 148 binaries, 1824 passed, 1 failed (the test-context error above). Reruns after the fix: `disclosure_gate` 4, providers `--lib` 80, security `disclosure` 3, orchestrator `runner_broker`, `runner_failover`, `quota_failover_integration`, `service_loop`, `waiting_wake` 131, CLI `operator_seeding`, `provider_route`, `provider_route_failover`, `setup_cli`, `setup_api` 91, all passed.
+
+### Result
+
+- Implementation commit `8dbcf2e`; [CI run 52469403909](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52469403909): `commit-policy`, `ui`, `desktop` and `checks` all succeeded. No live evidence.
+- Pre-push gate on the implementation passed: full workspace 1826 passed, 0 failed; docs links, gitleaks, fmt, clippy `-D warnings` and commit policy (2 commits) clean.
+- The first full workspace run had 1824 passed and 1 failed: the `DecisionClient` test used the `public` `CallContext::fixture`. The test now sets the confidential default; no production change.
+- Review: the first verdict was block (reason order, quota wake, audit-gap wording, vacuous chat test). All were fixed, the pre-existing `DecisionClient` gate was confirmed with the corrected test, and the focused re-review approved.
+
+### Limits at acceptance
+
+- A refusal writes no `audit_log` row; the label is only on the blocked status event, chat turn reason or failover decision.
+- `provider-consent list` does not show recorded profiles, and the UI shows raw `disclosure_*` labels.
+- `secret` is tested at the client only; no current call path assigns it.
+- Not built: selectable project classes, UI or API for profiles, endpoint-host binding and sourcing of real provider terms.
+- Every brokered route blocks project data until `provider-consent disclose` runs; setup records no profile.
+- `QUOTA_FAILOVER_CONTRACT_VERSION` stays 8: the label is additive, as the [contract](../../../contracts/quota-failover-contracts.md) states.
