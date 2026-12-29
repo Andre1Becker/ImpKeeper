@@ -366,6 +366,37 @@ Status: accepted 2026-12-29 under the standing owner approval for beta S5, with 
 - A review is audited and answers `503 source_unavailable` if its `allowed` audit row fails; the audit-failure paths of a review have no test.
 - No migration: the revision is the number of recorded steps. `ui/README.md` still names interface contract 17; that predates this slice and stays open.
 
+## Slice 16 — remaining read-only doctor coverage (beta S7)
+
+Status: proposal. Recorded under the standing owner approval for beta S7; implementation starts under the same approval.
+
+**Gap analysis (code at `f30ac96`).** The items of the [beta row S7](../work-plan/beta-release-ready.md):
+
+| Item | State | Evidence |
+|---|---|---|
+| Existing coverage | eight checks, none for the five areas | `crates/impkeeper-cli/src/doctor.rs:26`–`:33`, `:930`–`:940`; `doctor.setup` states that recorded files are not checked (`:816`). |
+| Vault | missing | No check. The record names the vault and passphrase files (`setup_command.rs:659`–`:666`); the vault refuses a wider mode, foreign owner, hard link, oversize file or untrusted parent (`crates/impkeeper-security/src/vault.rs:293`, `:372`–`:387`). |
+| Owner auth metadata | missing | No check. The record names the enrollment token file (`setup_command.rs:655`–`:658`); the reader refuses symlinks, non-files and oversize files (`enrollment.rs:133`–`:150`). |
+| Provider routes | missing | No check. The record names the route file (`setup_command/provider.rs:149`–`:160`); `load_provider_route` validates it but also opens the vault and passphrase files (`provider_route.rs:262`, `:344`). |
+| Consent | missing | No check. A read-only registry reader exists (`crates/impkeeper-providers/src/capability.rs:555`, `:930`). |
+| Emergency stop | missing | No check. State lives in `emergency_stop_state` in the state database; the storage reader needs a writable-type `Database` (`crates/impkeeper-storage/src/emergency_stop.rs:342`). |
+| Record details over a read-only connection | missing | `read_setup_progress` returns step names only (`crates/impkeeper-storage/src/setup.rs:90`); `setup_record` needs a `Database` (`:186`). |
+| Strict exit codes, stable IDs | present | `doctor.rs:878`, `:968`; new IDs are appended. |
+
+**Objective.** Append `doctor.vault`, `doctor.owner_auth`, `doctor.provider_routes`, `doctor.provider_consent` and `doctor.emergency_stop` to [doctor contract v1](../contracts/doctor-contracts.md), in this order. Paths come from the setup record.
+
+**Non-goals.** No unlock or decryption, no read of vault, passphrase or token content, no write, migration, network or `--fix`; no new CLI flag, schema or contract version; no checks for files the setup record does not name.
+
+**Contracts.** [Doctor](../contracts/doctor-contracts.md) check table. `DOCTOR_CONTRACT_VERSION` stays 1: checks are only appended.
+
+**Allowed files.** `crates/impkeeper-cli/src/doctor.rs`, `crates/impkeeper-cli/src/provider_route.rs` (split parsing from the referenced-file checks, no behaviour change), `crates/impkeeper-cli/tests/doctor.rs`, read-only helpers in `crates/impkeeper-storage` (`setup.rs`, `emergency_stop.rs`, `lib.rs`), `.github/workflows/ci.yml` (check-ID list), the doctor contract, this brief, the roadmap and package index.
+
+**Acceptance checks.** `tests/doctor.rs` runs the binary against fixtures for the ok, info, warn and fail states of each new check, `--strict` exit codes, human and JSON agreement, an unchanged data directory, no token, passphrase or vault content in output, and fail-closed unreadable sources.
+
+**Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+**Stays open.** Token stores (subscription OAuth, enrollment, session and grant stores) and hand-written route files are named only on command lines, so the doctor cannot find them. Durable task state, quota, knowledge, extension and UI checks stay with their packages.
+
 ## Slice history
 
 - [Guarded setup writes, review and activation over the product API](#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5) — accepted 2026-12-29 with fixture evidence; workspace 1805 passed, `setup_api` 6, `setup_cli` 20, `setup_wizard` 6, `setup_interactive` 10, `setup_activation` 1, `service_product_api` 46, `docs_links` 1 passed, clippy and fmt clean, pre-push passed (1496 Rust tests of the affected packages, 562 UI unit tests, UI gates), gitleaks clean, UI e2e 36 passed before the review and not rerun (no UI file changed by the fixes); review and focused re-review approved; [CI run 52429874823](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52429874823)
