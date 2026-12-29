@@ -4,7 +4,7 @@
 
 ## Slice — Compression compatibility wiring in runner and telemetry (beta C6)
 
-Status: implemented with fixture evidence under the standing owner approval for beta C6 (2026-12-29); pending acceptance on branch `wp07/c6-compression-wiring`. Related records: [WP10 records-02](../../evidence/WP10/records-02.md) (telemetry surface).
+Status: accepted with fixture evidence 2026-12-29 under the standing owner approval for beta C6; implemented in `dd79e7e4` with remote CI run [52621489279](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52621489279) green on all four jobs (commit-policy, checks, ui, desktop), and the focused re-review approved with no new findings. Carry-forwards stay open and are listed below. Related records: [WP10 records-02](../../evidence/WP10/records-02.md) (telemetry surface).
 
 ### Gap analysis (master `c4c1b46`; `orc` = `crates/impkeeper-orchestrator/src`, `stor` = `crates/impkeeper-storage/src`, `core` = `crates/impkeeper-core/src`)
 
@@ -30,7 +30,7 @@ Live provider/model calls, UI changes, a new compression algorithm, changing the
 
 ### Contracts
 
-- [Telemetry contracts](../../../contracts/telemetry-contracts.md) 4 to 5 (`TELEMETRY_CONTRACT_VERSION`): `UsageReport.compression_signals` (`LabelledCount`, `calculated`: active compression-compatibility signals in the task's project plus active saturation markers applying to the task), the two compression-signal tables added to the shared telemetry schema guard, `usage-report` human output and the `trace-usage` fixture assertion; changelog row 5 with `pending (filled by the acceptance commit)`.
+- [Telemetry contracts](../../../contracts/telemetry-contracts.md) 4 to 5 (`TELEMETRY_CONTRACT_VERSION`): `UsageReport.compression_signals` (`LabelledCount`, `calculated`: active compression-compatibility signals in the task's project plus active saturation markers applying to the task), the two compression-signal tables added to the shared telemetry schema guard, `usage-report` human output and the `trace-usage` fixture assertion; changelog row 5 filled with `dd79e7e4`.
 - [Runner contracts](../../../contracts/runner-contracts.md) 38 to 39 (`RUNNER_CONTRACT_VERSION`): a failover handover continuation prepends the retained canonical snapshot to the single user message ahead of the goal (keeping the report exchange's pinned role sequence and avoiding consecutive user messages) through the gated action-output filter with fixed action token `handover_context` and a fixed bound; an applied compression records one `compression` step outcome under the handover claim, idempotently per handover sequence so repeated resumes record it once; a refusal (unreadable signal schema, missing or mismatched snapshot, `DoesNotFit`) finishes the attempt failed with the fixed label before any provider turn; [failover topic file](../../../contracts/runner-failover-contracts.md) and changelog row 39.
 - [Context engine](../../../contracts/context-engine-contracts.md) stays 7 (the runner uses the existing gated calls and declares the action token), orchestrator stays 51, provider stays 8, quota/failover stays 9, session handover stays 1, product API and UI unchanged. SQLite schema stays 49 with no migration and no new event type. [ADR 0200](../../../adr/0200-wp07-runner-compression-compatibility.md).
 

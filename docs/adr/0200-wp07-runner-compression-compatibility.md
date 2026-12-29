@@ -1,6 +1,6 @@
 # ADR 0200 — Deliver the canonical handover context to the target model through the compression-compatibility gate
 
-- Status: proposed 2026-12-29 for beta C6 (WP07/WP10); runner contract 39, telemetry contract 5
+- Status: accepted 2026-12-29 for beta C6 (WP07/WP10); implementation `dd79e7e4` with CI run [52621489279](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52621489279) green on all four jobs and fixture evidence ([WP07 records-02](../packages/evidence/WP07/records-02.md#slice--compression-compatibility-wiring-in-runner-and-telemetry-beta-c6)); runner contract 39, telemetry contract 5
 - Decision scope: WP07/WP10 beta C6; runner contract 39, telemetry contract 5. No migration (schema 49 unchanged), no event type, no new crate, no UI.
 
 ## Context
