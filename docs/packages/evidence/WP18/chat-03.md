@@ -21,3 +21,27 @@ Recorded under the standing owner approval for [beta H3](../../../work-plan/beta
 **Acceptance checks.** Unit and end-to-end tests with fixtures: a pending approval and a denial are visible at the task; a waiting task without a pending approval does not claim a denial; the confirmed result shows live and after a reload; reload, a closed confirmation and a cancel with an unknown outcome send no further write; a failed history read shows the unavailable state and its retry only reads; long or markup-like values are bounded or refused and never rendered as markup. Keyboard and phone width for the retry. Prettier, lint, typecheck, unit and end-to-end tests pass.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+## H3 follow-up proposal — a denial visible after a page reload
+
+Recorded under the standing owner approval for beta [H3](../../../work-plan/beta-chat-setup.md). Prerequisites: the accepted H3 slice above.
+
+**Gap analysis** (at `38df195`).
+
+- The task entry carries pending approvals only: `crates/impkeeper-orchestrator/src/chat.rs:405-441` reads `list_pending` and filters by task; `crates/impkeeper-security/src/product_api.rs:2634-2640` and `approvals.rs:727-734` keep `Pending` records only. A decided record is not in any conversation response.
+- The decision is already stored: `approvals.rs:792-813` records `Denied` in the durable approval store (`crates/impkeeper-storage/src/approvals.rs:823` lists every record). No new record or schema is needed.
+- The chat keeps a confirmed decision in memory only (`ui/packages/design-system/src/components/LiveChat.tsx:165`, cleared at `:202`), and for a waiting task without a pending approval says the service does not report why (`:693-697`). The strict parser has no key for a decision (`ui/packages/design-system/src/live-chat.ts:138-147`).
+
+**Objective.** Add the nullable key `latest_approval` (`{"approval_id", "status"}`) to the conversation task entry (detail, task start response, `conversation_task` events), read from the approval store in the same snapshot as the pending list, and show a decided status at the task after a reload. A denial is claimed only when the newest record of the task says `denied`.
+
+**Non-goals.** A new decision or task route, task controls in chat, the decision reason, actor or time, model answers, Markdown or HTML rendering, a schema change, closing WP18, the H4 live trace.
+
+**Contracts.** [Conversation tasks](../../../contracts/conversation-contracts.md#tasks); product API contract 26 to 27; [tasks and approvals in chat](../../../contracts/interface-live-contracts.md#tasks-and-approvals-in-chat); UI contract 58 to 59. SQLite schema 49 unchanged. No ADR: an additive key over the existing single record, no trade-off.
+
+**Allowed files.** `crates/impkeeper-security/src/{product_api.rs,approvals.rs,lib.rs}`, `crates/impkeeper-orchestrator/src/chat.rs`, `crates/impkeeper-cli/tests/conversations.rs`, `LiveChat.tsx`, `live-chat.ts`, their unit and end-to-end tests, the product API and UI contract version literals (tests, fixtures, mirrors, `scripts/mvp/`), the contracts and changelog named above, this brief and the beta index.
+
+**Acceptance checks.** Fixtures only. The entry carries the newest record of its own project and task with the exact two keys, for each stored status, `null` without one, and no scope text; a denial is still there after a service restart; unit and end-to-end tests: a denial shows after a fresh load, a pending approval keeps its decide controls and claims no denial, a waiting task without a record claims none; the parser refuses a missing or malformed key; existing H3 tests pass. Version-literal sweep and one full workspace test run.
+
+**Limits kept.** `status` is the stored state, not current authority: an `approved` record older than an emergency stop can no longer be used, and a `pending` record past its expiry stays `pending` until something acts on it. A withdrawn and a materially changed record both read `invalidated`. The store's timeout resolution also records `denied` (`approvals.rs:856-867`); no production caller uses it today.
+
+**Budget.** One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services.

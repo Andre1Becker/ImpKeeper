@@ -2,6 +2,8 @@
 
 The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
 
+**Interface contract 59 (2026-12-29):** the chat window requires the `latest_approval` key of a task entry and [shows a decided approval](interface-live-contracts.md#tasks-and-approvals-in-chat) after a reload. The live product API mirror is version 27.
+
 **Interface contract 58 (2026-12-29):** the live view renders [first-run setup](interface-live-contracts.md#first-run-setup) over the product API writes. The live product API mirror stays version 26.
 
 **Interface contract 57 (2026-12-29):** the live product API mirror is version 26 ([setup writes](setup-contracts.md#product-api-setup-writes)); the interface renders and sends nothing new.
@@ -29,10 +31,10 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 58` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 26` |
+| Interface contract | `UI_CONTRACT_VERSION = 59` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 27` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 58, 2026-12-29: first-run setup views in the live view |
+| Latest change | Version 59, 2026-12-29: a decided approval stays visible at its chat task after a reload |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -56,7 +58,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 58` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 59` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.

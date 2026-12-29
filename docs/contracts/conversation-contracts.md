@@ -1,6 +1,6 @@
 # Conversation contracts (WP18 slices 2, 4a, 5a, 5c, 5d and H2)
 
-Product API contract 23, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
+Product API contract 27, SQLite schema 45. No tool runs inside a reply; no attachments or branching. A reply may [propose a task](#proposals); only the owner [starts one](#tasks).
 
 ## Scope
 
@@ -59,11 +59,18 @@ A task entry is read from the existing records on every request; only the link i
 | `task` | the nine-key task summary of the task routes (status, step, version, wait reason) |
 | `progress`, `next_step` | from the latest checkpoint |
 | `approvals` | this task's pending approvals in the sixteen-key shape of the approval inbox |
+| `latest_approval` | `null`, or `{"approval_id", "status"}`: the [newest approval record](#latest-approval) of this task |
 | `result` | `null`, or `{"test", "file", "line"}`: the [confirmed report citation](#confirmed-result) |
 
 `GET /{id}` lists the entries oldest first. The owner decides an approval with the existing `POST /api/v1/projects/{project}/approvals/{approval_id}/decision` route. Entries do not carry the model's answer text, which is not stored, or any tool result other than `result`. Of a task only its confirmed result is [sent to the model](#results-in-the-history).
 
 The stream sends `conversation_task` events, `data` being `{"contract_version", "conversation_id", "task": <entry>}`: all entries after connecting, then an entry whenever it differs from the last one sent (checked about every 500 ms). They have no `id` and no sequence and do not move the cursor. They are current state, not history: states between two checks are not sent.
+
+### Latest approval
+
+Since product API contract 27. The newest record (highest store sequence) of the approval store whose project and task are the entry's, whatever its status: `pending`, `approved`, `denied`, `invalidated`, `consumed` or `expired`. It is read in the same snapshot as `approvals`, so a denial is still shown after a reload or restart. It carries no scope, parameters, actor, reason or time, and is `null` when the task has no record or the service holds no approval store.
+
+`status` is the stored state, not authority: an `approved` record older than an emergency stop can no longer be used, and a `pending` record past its expiry stays `pending` until something acts on it. A withdrawn and a materially changed record both read `invalidated`.
 
 ### Confirmed result
 
