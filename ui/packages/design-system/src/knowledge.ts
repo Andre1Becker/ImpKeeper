@@ -110,6 +110,7 @@ export const KNOWLEDGE_MEMORY_KIND_ORDER = [
   'convention',
   'procedure',
   'fact',
+  'experience',
 ] as const;
 export type KnowledgeMemoryKindId = (typeof KNOWLEDGE_MEMORY_KIND_ORDER)[number];
 export const KNOWLEDGE_MEMORY_KIND_LABELS: Record<KnowledgeMemoryKindId, string> = {
@@ -118,6 +119,7 @@ export const KNOWLEDGE_MEMORY_KIND_LABELS: Record<KnowledgeMemoryKindId, string>
   convention: 'Convention',
   procedure: 'Procedure',
   fact: 'Fact',
+  experience: 'Experience',
 };
 
 /** Fixed WP08 exclusion reason order (`ExclusionReason`). */
