@@ -1,0 +1,29 @@
+# ADR 0194 — Setup writes over the product API run the CLI setup plan
+
+- Status: accepted (standing owner approval)
+- Decision scope: WP01/WP13 beta S5; product API contract 26
+
+## Context
+
+The setup steps, their validation and their audit entries live in the `impkeeper` binary and use its `vault`, registry, consent and broker-grant command paths. The product API has to offer the same steps to a later UI wizard without a second implementation.
+
+## Decision
+
+- The security crate defines a `ProductSetupSource` boundary and the routes; the binary implements it over the CLI's `Plan` and attaches it to the write-capable `serve`, like the conversation source. No setup logic moves or is copied.
+- Every request carries the whole draft in the manifest's shape and is validated as a manifest. A step write then applies only the named step, which must be the first missing one.
+- The record revision is the number of recorded steps. Steps are append-only and activation is final, so it needs no column or migration.
+- Writes hold the CLI's `<db>.setup-lock`; revision and order are checked under it.
+- Secrets stay file references. Refusals are mapped to a closed set of labels; anything else is `source_unavailable`.
+- Relative draft paths are relative to the state database's directory. The service's own files are added to the paths no project root may reach.
+
+## Consequences
+
+- A client cannot write an early step before the whole draft is complete and valid.
+- An owner session can name server files: the service reads the passphrase and credential files and creates the token, vault and route files, under the CLI's ownership and no-replace rules.
+- Vault creation runs on the request thread.
+
+## Alternatives rejected
+
+- Per-step request shapes with their own validation: two rule sets for one record.
+- Moving the plan into a library crate: it pulls the vault, consent and grant commands with it, with no second consumer outside the service.
+- A revision column: the step count already is one.

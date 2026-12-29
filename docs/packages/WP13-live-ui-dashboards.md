@@ -76,6 +76,10 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 - [Accepted slice — product API task submission and stop, cancel and resume controls](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--product-api-task-submission-and-stop-cancel-and-resume-controls)
 - [Accepted slice — Versioned product API contract and durable task/event stream binding](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--versioned-product-api-contract-and-durable-taskevent-stream-binding)
 
+## Cross-package slices
+
+- Beta S5, guarded setup writes over the product API (contract 26): owned by [WP01 slice 15](WP01-foundation.md#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5), proposed 2026-12-29.
+
 ## Result
 
 Per-slice results are in the [slice evidence](evidence/WP13-live-ui-dashboards-slices.md#result):

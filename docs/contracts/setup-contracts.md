@@ -176,6 +176,24 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 `already_activated`, `unsupported_manifest_version`, `invalid_manifest: line <n>` (the value is not quoted), `invalid_deployment_mode`, `unsupported_unlock_mode`, `activation_not_confirmed`, `missing_step: <step>`, `setup_in_progress`, `invalid_path: <field>`, `secret_in_manifest`, `setup_conflict: <step or record>`, `setup_invalid: <step>`, `consent_required`, `invalid_provider: <field>`, `invalid_privacy: local_only`, `invalid_budget: <field>`, `data_dir_unavailable` and the registry errors.
 
+## Product API setup writes
+
+Proposed for beta S5 ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)); product API contract version 26. Only the write-capable `serve` (`--api-write`) serves them: owner session with CSRF token and allowed origin. Without the role the answer is `403 owner_required`, on a read-only service `403 route_not_allowed`. A query or an unknown body key is refused.
+
+| Route | Body keys | `200` response keys |
+|---|---|---|
+| `POST /api/v1/setup/review` | `manifest` | `contract_version`, `revision`, `review` |
+| `POST /api/v1/setup/steps/{step}` | `expected_revision`, `manifest` | `contract_version`, `revision`, `phase`, `done_steps`, `missing_steps`, `audit_incomplete` |
+| `POST /api/v1/setup/activate` | `expected_revision`, `manifest` | as the step write |
+
+`manifest` is the [manifest](#manifest) as a JSON object, with the same keys and rules, `activate = true` included. Relative paths are relative to the state database's directory. The request body limit of the service (64 KiB) applies. `review` is the `--dry-run` result and writes nothing.
+
+`revision` is the number of recorded steps (0 to 5), so it is also the length of `done_steps` of `GET /api/v1/setup`. A write checks, under the setup lock and in this order: not activated (`already_activated`), `expected_revision` equal to `revision` (`version_conflict`), the manifest as the CLI validates it, then `{step}` equal to the first missing step (`step_out_of_order`). Activation with a missing step is `missing_step: <step>`. A step write never activates. A failed step leaves what it wrote; repeating it takes that over, as the CLI resume does. CLI and API resume each other's record.
+
+Refusals are `{"error": <label>}` with the CLI's [labels](#errors), without the manifest line number. `409`: `already_activated`, `version_conflict`, `step_out_of_order`, `setup_in_progress`, `setup_conflict: ...`, `setup_invalid: ...`, `missing_step: ...` at activation, `already_exists`, `unknown_agent_profile`, `project_has_state`. `400`: `invalid_body` and the other validation labels. `503 source_unavailable`: everything else, including a response the redactor would change.
+
+Each write has a `policy_change` entry `started` before it and `allowed` after it with the device as actor, the route as target and only the step and revision as detail, besides the [step entries](#audit). Without the `started` entry nothing is written; a failed later entry sets `audit_incomplete`. Refusals are `blocked_action` entries. The activation runs no closing `doctor`.
+
 ## Open
 
 Starting the wizard from `serve` or the UI (Q297); UI and product API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).

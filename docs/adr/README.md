@@ -195,3 +195,4 @@
 | [0191](0191-wp18-results-in-history.md) | A chat reply carries the confirmed results of its conversation's tasks as labelled untrusted data in the system message, not as a user, assistant or tool message | accepted |
 | [0192](0192-wp18-model-requested-read.md) | A read requested by a chat reply is dispatched as an ordinary linked task, created with the turn that completes; no second dispatch path | accepted |
 | [0193](0193-wp01-effective-autonomy.md) | The effective autonomy level is project override, profile override, profile level, then default, and file changes resolve it themselves | accepted |
+| [0194](0194-wp01-setup-write-routes.md) | Setup writes over the product API run the CLI setup plan; the record revision is the number of recorded steps | accepted |
