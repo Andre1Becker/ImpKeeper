@@ -9,4 +9,5 @@
 - [Objective, scope and budget](details/WP04-scope.md)
 - [Acceptance tests](details/WP04-checks.md)
 - [Slice history; Result](evidence/WP04/records-01.md)
+- [Task-bound tool dispatch (beta B3)](evidence/WP04/records-02.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)
