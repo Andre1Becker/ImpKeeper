@@ -6,7 +6,7 @@ Topic file of the [interface contract](interface-contracts.md). The [field table
 
 ## First-run setup
 
-Proposed with interface contract 58 (beta S6). The view reads [setup progress](product-api-contracts.md#get-apiv1setup-contract-version-24) once per connection and on `Check again`.
+Since interface contract 58 (beta S6). The view reads [setup progress](product-api-contracts.md#get-apiv1setup-contract-version-24) once per connection and on `Check again`.
 
 | Phase | Shown |
 |---|---|

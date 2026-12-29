@@ -17,7 +17,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP10 — Telemetry and analytics](WP10-telemetry-analytics.md) | In progress |
 | [WP11 — Adaptive router](WP11-adaptive-router.md) | Planned — brief drafted |
 | [WP12 — Interface concepts and shared shell](WP12-interface.md) | In progress |
-| [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) | In progress |
+| [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) | In progress — first-run setup views (beta S6) accepted with fixture evidence |
 | [WP14 — Self-optimization](WP14-self-optimization.md) | Planned — brief drafted |
 | [WP15 — Integration and release](WP15-integration-release.md) | In progress |
 | [WP16 — Mobile companion](WP16-mobile-companion.md) | Proposed — not implemented |

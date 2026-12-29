@@ -1,6 +1,6 @@
 # WP13 — Live UI and dashboards
 
-- Status: In progress. Open remainder: Live streaming/replay UI, management views and dashboards beyond the accepted slices; closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP13-live-ui-dashboards-slices.md#status-history).
+- Status: In progress. Open remainder: Live streaming/replay UI, management views and dashboards beyond the accepted slices; closure and Gate D. The first-run setup views (beta S6) are accepted: the live view renders resume, review, confirmed step writes, activation, a new project and profile and an optional jump to the task form (fixture and mocked-browser evidence, [CI run 52439117583](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52439117583)). Status history and per-slice evidence are in the [slice evidence](evidence/WP13-live-ui-dashboards-slices.md#status-history).
 - Dependencies: WP01 event envelope, event types and signed replay cursor; WP02 remote boundary (per-device sessions, CSRF/Origin, allowed projects, TLS/local-socket modes, audit and redaction); WP05 task lifecycle, checkpoints, steering, approvals and recovery; WP06 quota/cost telemetry, provider limits and failover records; WP07 context/cache inspector contract and rotation records; WP08 knowledge read-model view contract; WP09 extension registry and telemetry boundaries; WP12 shared design system, shell structure, view contract and fixture-replay client; WP10 analytics and WP11 scoring for the analytics and optimization dashboards; WP14 for optimization proposals; WP16 consumes this package's versioned product API/event-stream contract (Round 14 Q219, Round 15 Q225). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security/data-integrity review before event-stream, approval and control slices are accepted; independent accessibility review before live UI slices are accepted.
 
@@ -53,7 +53,7 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 ## Slice proposal — first-run setup views in the live view (beta S6)
 
-Recorded under the standing owner approval for beta S6. Rendering only, over the accepted [product API writes](../contracts/setup-contracts.md#product-api-setup-writes) (beta S5). Shared shell and design system: [WP12](WP12-interface.md).
+Accepted on 2026-12-29 under the standing owner approval for beta S6 (implementation `bc05746`, [CI run 52439117583](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52439117583), jobs commit-policy, checks, ui and desktop passed). Rendering only, over the accepted [product API writes](../contracts/setup-contracts.md#product-api-setup-writes) (beta S5). Shared shell and design system: [WP12](WP12-interface.md).
 
 ### Gap analysis (master `4256f25`)
 
@@ -92,9 +92,18 @@ One implementation session; fixtures only, no live provider calls, no paid servi
 
 ### Result
 
-Built as proposed, with one independent review whose findings (1 blocking, 5 important, minors) are applied. A failed read-back keeps the open wizard, its warning and inputs, with writes disabled until a read succeeds. CLI and API/UI differ in one phase name: all steps recorded without activation is `partial` in CLI `setup status` and `awaiting_activation` in the API and UI; the missing steps match on the captured installs. The doctor report stays open with the blocker above.
+Built as proposed, with one independent review whose findings (1 blocking, 5 important, minors) are applied. A failed read-back keeps the open wizard, its warning and inputs, with writes disabled until a read succeeds. CLI and API/UI differ in one phase name: all steps recorded without activation is `partial` in CLI `setup status` and `awaiting_activation` in the API and UI; the missing steps match on the captured installs, and the [live contract](../contracts/interface-live-contracts.md#first-run-setup) documents the difference.
 
-Local gates (fixtures and mocked routes, no live calls): Prettier check, lint, typecheck and build passed; 572 unit tests in 34 files; 120 Chromium end-to-end tests with system Chromium; flake policy ok (120 critical, 0 quarantined); `docs_links` passed. CI run and commit are recorded at acceptance.
+Limits and open items:
+
+- No doctor report is rendered: there is no product API route. The view names the terminal `impkeeper doctor` command. This stays a carried-forward blocker, to be paired with a WP01 Rust route.
+- On resume the recorded mode and file paths are typed again. A setup with recorded provider, privacy or budget values must be finished in a terminal.
+- A service paired with the setup-issued `owner.token` as its enrollment token file refuses the API resume (carried from beta S5); pair with a separate token file or use the terminal.
+- The review shows raw keys and JSON values.
+- Interface contract 58; no Rust changes. No live evidence: the browser ran against mocked routes. Separately from the browser tests, a scripted manifest check ran against a real loopback `serve`; it is not browser-live evidence.
+- Open from the re-review (non-blocking): `load()` does not order responses, so a slow `Check again` could overwrite newer progress (the server revision check should refuse the next write); `Retry` removes the focused button without moving focus.
+
+Local gates (fixtures and mocked routes, no live calls): Prettier check, lint, typecheck and build passed; 572 unit tests in 34 files; 120 Chromium end-to-end tests with system Chromium; flake policy ok (120 critical, 0 quarantined); `docs_links` passed. Implementation `bc05746`: [CI run 52439117583](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52439117583), all four jobs passed.
 
 ## Slice history
 
@@ -120,6 +129,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 - [Accepted slice — product API steering and emergency-stop/release controls](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--product-api-steering-and-emergency-stoprelease-controls)
 - [Accepted slice — product API task submission and stop, cancel and resume controls](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--product-api-task-submission-and-stop-cancel-and-resume-controls)
 - [Accepted slice — Versioned product API contract and durable task/event stream binding](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--versioned-product-api-contract-and-durable-taskevent-stream-binding)
+- [Accepted slice — first-run setup views in the live view (beta S6)](#slice-proposal--first-run-setup-views-in-the-live-view-beta-s6): accepted with fixture and mocked-browser evidence; local 572 unit tests in 34 files, 120 Chromium end-to-end tests (system Chromium), flake policy 120 critical / 0 quarantined, Prettier, lint, typecheck and build clean, `docs_links` 1 passed, no Rust changes; [CI run 52439117583](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52439117583).
 
 ## Cross-package slices
 
