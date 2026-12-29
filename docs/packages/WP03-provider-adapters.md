@@ -10,3 +10,4 @@
 - [Acceptance tests](details/WP03-checks.md)
 - [Slice history; Result](evidence/WP03/records-01.md)
 - [Evidence by topic](evidence/WP03-provider-adapters-slices.md)
+- Beta B1 (provider disclosure profiles, checked before every call) is recorded in the [WP02 records](evidence/WP02/records-03.md).

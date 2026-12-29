@@ -11,4 +11,5 @@
 - [Acceptance tests](details/WP02-checks.md)
 - [scoped provider-key redaction; exact-key scan of retained run files; Slice history](evidence/WP02/records-01.md)
 - [Result](evidence/WP02/records-02.md)
+- [Data classes and provider disclosure profiles (beta B1)](evidence/WP02/records-03.md)
 - [Evidence by topic](evidence/WP02-security-vault-slices.md)
