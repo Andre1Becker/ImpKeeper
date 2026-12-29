@@ -4,7 +4,7 @@
 
 ## Slice — Opt-in plan quota probe and reading classification (beta C4)
 
-Status: proposed 2026-12-29 under the standing owner approval for beta C4; implemented 2026-12-29 in the implementation commit (fixture evidence, pending acceptance).
+Status: accepted with fixture evidence 2026-12-29 under the standing owner approval for beta C4; implemented in `b68300c` with remote CI run [52601625602](https://github.com/Andre1Becker/SynapBench/actions/runs/52601625602) green on all four jobs, and the focused re-review approved with all 8 findings of the first block review closed. No CLI/host command caller and no live probe run (C5 owner-run) are carried forward, listed below.
 
 ### Gap analysis (master `389d9e4`; `prov` = `crates/impkeeper-providers/src`, `core` = `crates/impkeeper-core/src`)
 

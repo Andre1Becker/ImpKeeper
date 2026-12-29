@@ -1,6 +1,6 @@
 # ADR 0199 — Opt-in plan-quota probe and reading classification
 
-- Status: proposed 2026-12-29 for beta C4 (WP03/WP06)
+- Status: accepted 2026-12-29 for beta C4 (WP03/WP06); implementation `b68300c` with fixture evidence ([WP03 records-02](../packages/evidence/WP03/records-02.md#slice--opt-in-plan-quota-probe-and-reading-classification-beta-c4))
 - Decision scope: WP03/WP06 beta C4; provider contract 8, quota/failover contract 9. No migration (schema 49 unchanged), no route, event type or new third-party crate.
 
 ## Context
