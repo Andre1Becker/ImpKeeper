@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 51`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 49 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 52`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 50 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 51, 2026-12-29, [ADR 0182](../adr/0182-wp05-reversible-file-changes.md): read-only preview and the headless `impkeeper file-change` caller over the reversible file-change boundary |
+| Latest change | Version 52, 2026-12-29, [ADR 0201](../adr/0201-wp08-experience-memory.md): experience verification and decay wrappers plus knowledge contract 6 and schema 50 |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -26,6 +26,8 @@ Version 39 adds fenced leases on named project resources (`device`, `host`, `bro
 Version 40 adds a per-task impact budget with three bounded maxima (changed files, external effects, distinct targets), a durable `task_impact_ledger`, runtime admission before a guarded action, a visible persisted `budget` wait reason and a bound one-time WP02 approval when a bound is exceeded under [ADR 0151](../adr/0151-wp05-impact-budget.md) and migration `0037_task_impact_budget.sql` (schema 37). The existing leases/heartbeats, Q276 stall detection, temporary rights and persistent emergency stop are unchanged.
 
 Version 41 adds the trusted-host release check from [ADR 0166](../adr/0166-wp02-emergency-release-grant-check.md).
+
+Version 52 adds the thin WP08 experience wrappers `Orchestrator::resolve_experience_verification` and `Orchestrator::apply_experience_decay` over `impkeeper-storage::knowledge` under the [project knowledge contract](project-knowledge-contracts.md) version 6 and [ADR 0201](../adr/0201-wp08-experience-memory.md), with migration `0050_knowledge_experience.sql` (schema 50) and the experience retrieval skip counters returned by the existing search wrappers; storage labels and validation order stay owned by the project knowledge contract.
 
 ## Schema and lifecycle
 
@@ -280,7 +282,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 | [ETA](eta-contracts.md) | `ETA_CONTRACT_VERSION = 2` | 14, 48 | ETA recomputation inside the lifecycle transitions |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | 15–19, 35, 38 | `impkeeper-orchestrator::failover`, `impkeeper-orchestrator::route_policy`, `impkeeper-orchestrator::health`, `impkeeper-orchestrator::telemetry` over `impkeeper-storage::failover`, `impkeeper-storage::route_policy`, `impkeeper-storage::health`, `impkeeper-storage::telemetry` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 20–24, 35 | `impkeeper-orchestrator::context` over `impkeeper-storage::context_engine`, `impkeeper-storage::context_handover`, `impkeeper-storage::context_profiles`, `impkeeper-storage::context_inspector` |
-| [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 5` | 25–29 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry` |
+| [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 6` | 25–29, 52 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry` |
 | [Extensions](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 30–34, 36 | `impkeeper-orchestrator::extensions` over `impkeeper-storage::extensions`, `impkeeper-storage::extensions_hooks`, `impkeeper-storage::extensions_workflows`, `impkeeper-storage::extensions_provenance` |
 
 ### Session handover and ETA
@@ -301,7 +303,8 @@ The orchestrator exposes these package contracts through storage modules and thi
 
 ### Project knowledge
 
-- Upgrading to schema 23 sets `memory_kind = fact` on existing knowledge records.
+- Upgrading to schema 23 sets `memory_kind = fact` on existing knowledge records; upgrading to schema 50 preserves every existing record and adds nullable experience columns.
+- `Orchestrator::resolve_experience_verification` and `Orchestrator::apply_experience_decay` wrap the storage experience calls; experience skip counters are fields of the existing search response.
 - Fixtures: `fixtures/knowledge/memory_lifecycle.json`, `fixtures/knowledge/retention_boundary.json`, `fixtures/knowledge/telemetry_boundary.json`.
 
 ### Extensions

@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: D1 (experience provenance, verification and source invalidation). H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: D1 (experience provenance, verification and source invalidation), proposed. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|

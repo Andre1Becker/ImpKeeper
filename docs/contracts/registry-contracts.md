@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Manifest version | 1 |
-| SQLite schema | 49 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`, `0048_autonomy_overrides.sql`) |
+| SQLite schema | 50 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`, `0048_autonomy_overrides.sql`, `0050_knowledge_experience.sql`) |
 | Product API | contract 25 |
 | Owner | [WP18](../packages/WP18-conversations.md), slice 1 |
 | Decision | [ADR 0185](../adr/0185-wp18-project-registry.md) |

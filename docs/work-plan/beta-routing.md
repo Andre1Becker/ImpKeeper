@@ -6,7 +6,7 @@ Use reviewed C contracts while external checks are pending. [Knowledge](context-
 
 | ID | Packages (lead first) | Needs | Deliverable and exit test |
 |---|---|---|---|
-| D1 | [WP08](../packages/WP08-knowledge-memory.md) | C7 | Add experience provenance, verification and source invalidation. Unverified or stale experience never influences routing; deletion removes derived access. |
+| D1 | [WP08](../packages/WP08-knowledge-memory.md) | C7 | Add experience provenance, verification and source invalidation. Unverified or stale experience never influences routing; deletion removes derived access. [Proposed](../packages/evidence/WP08/records-02.md#slice--experience-provenance-verification-and-source-invalidation-beta-d1). |
 | D2 | [WP08](../packages/WP08-knowledge-memory.md) [WP09](../packages/WP09-extension-manager.md) | D1 | Integrate scoped retrieval with extension activation. Test quarantine, index rebuild, revoked grants and cross-project canaries before loading external content. |
 | D3 | [WP09](../packages/WP09-extension-manager.md) [WP04](../packages/WP04-runtime-tools.md) | D2 | Exercise a pinned third-party extension in isolation. Verify install disabled, explicit grant, revoke, rollback and bounded MCP output. |
 | D4 | [WP10](../packages/WP10-telemetry-analytics.md) | D3 C6 | Trace WP03–09 from request to effect and recovery. Flag missing evidence, reconcile retries and retain measured, estimated and unknown usage separately. |
