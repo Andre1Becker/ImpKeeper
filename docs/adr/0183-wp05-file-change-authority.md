@@ -3,6 +3,7 @@
 - Status: accepted (standing owner approval)
 - Decision scope: WP05, orchestrator contract 47; SQLite schema unchanged
 - Amended by [ADR 0193](0193-wp01-effective-autonomy.md): the file-change calls no longer take a `Profile`; the level is resolved from stored state.
+- Amended by beta C1 (2026-12-29): headless `impkeeper file-change preview|apply|revert` CLI caller; no runner tool loop, product API or UI caller.
 
 ## Context
 

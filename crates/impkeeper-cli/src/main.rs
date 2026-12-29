@@ -21,6 +21,7 @@ mod dry_run;
 mod enrollment;
 mod extension_command;
 mod extension_package;
+mod file_change;
 mod fork_task;
 mod handoff_fixture;
 mod live_smoke;
@@ -160,6 +161,8 @@ enum Command {
     Serve(Box<serve::ServeArgs>),
     /// Fork a task from a recorded checkpoint into a new queued task.
     ForkTask(fork_task::ForkTaskArgs),
+    /// Preview, apply or revert one reversible worktree file change.
+    FileChange(file_change::FileChangeArgs),
     /// Add, revoke or list durable WP02 broker grants.
     BrokerGrant(broker_grant::BrokerGrantArgs),
     /// Create a sealed operator vault, store one credential from standard input or list credential metadata.
@@ -397,6 +400,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::ForkTask(args) => {
             println!("{}", serde_json::to_string(&fork_task::run(&args)?)?);
+        }
+        Command::FileChange(args) => {
+            println!("{}", serde_json::to_string(&file_change::run(&args)?)?);
         }
         Command::BrokerGrant(args) => {
             let result = broker_grant::run(&args)?;

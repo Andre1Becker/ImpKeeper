@@ -33,7 +33,7 @@ A model-driven file-change tool in the runner tool loop, a product API or UI for
 
 ### Contracts
 
-[Orchestrator](../../../contracts/orchestrator-contracts.md#reversible-file-changes) 50 to 51: new read-only `Orchestrator::preview_file_change` returning `FileChangePreview`; `OrchestratorError::label()` returns the fixed `file_change_*` reasons; the headless `impkeeper file-change preview|apply|revert` caller is documented. SQLite schema stays 49; no migration; no runtime, runner, product API or interface contract change.
+[Orchestrator](../../../contracts/orchestrator-contracts.md#reversible-file-changes) 50 to 51: new read-only `Orchestrator::preview_file_change` returning `FileChangePreview`; `OrchestratorError::label()` returns the fixed `file_change_*` reasons, including `file_change_schema`; the headless `impkeeper file-change preview|apply|revert` caller is documented. SQLite schema stays 49; no migration; no runtime, runner, product API or interface contract change. The wording-only [registry contract](../../../contracts/registry-contracts.md#autonomy-overrides) edit that names the caller needs no registry version bump (precedent `8dbcf2e`).
 
 ### Allowed files
 
@@ -44,6 +44,21 @@ A model-driven file-change tool in the runner tool loop, a product API or UI for
 - Through `impkeeper file-change`: preview writes no file, no `task_file_changes` row, no impact ledger row, no journal row, no event and no task version, and reports `would_write`/`impact_wait`; apply writes the change with its stored preimage; a stale lease or task version and a changed/diverged file refuse with zero write; revert restores the preimage and refuses a diverged file; policy denials through the stored effective autonomy and an over-budget wait through the caller's apply entry keep their fixed labels.
 - Through `impkeeper fork-task` and `impkeeper serve`: a fork from the origin's completed step-3 checkpoint creates a linked queued task with its own worktree reference and completes through `serve` with zero loopback provider requests, zero tool dispatches and no second journal row; a `dispatched` family effect refuses the fork with `fork_effect_uncertain` and succeeds after reconciliation.
 - Existing reversible file-change, checkpoint-fork, runner and service tests stay green; focused targets and the workspace test once (contract literal moved); `cargo fmt --all --check`, clippy `-D warnings`, `docs_links` and `scripts/pre-push.sh --base origin/master`.
+
+### Result (implementation, fixtures only)
+
+Implementation in this worktree (uncommitted; acceptance pending): orchestrator contract 50 to 51, SQLite schema 49 unchanged, no migration.
+
+| Item | Result | Still open |
+|---|---|---|
+| Production caller | Implemented: headless `impkeeper file-change preview`/`apply`/`revert` (`crates/impkeeper-cli/src/file_change.rs`, wired in `cli/main.rs`); the trusted host supplies the task scope and the lease proof it holds. | Model-driven runner tool-loop caller, product API, UI. |
+| Preview | Implemented: `Orchestrator::preview_file_change` returns `FileChangePreview` and writes no file, `task_file_changes` row, impact ledger row, event or task version; `impact_wait` mirrors a configured budget without parking. | A decided but denied or expired approval can still refuse apply after preview reports `impact_wait: false`; preview is not a reservation. |
+| Fenced apply, undo, conflict refusal | Implemented through the CLI caller: stale lease/version, precondition, divergence and root mismatch refuse with zero write and fixed labels; revert restores the preimage. | Race, retention and unresolved-change limits from ADR 0182 remain. |
+| Authority and impact budget | Implemented: the stored effective autonomy applies through the CLI (`file_change_policy_denied`, `file_change_approval_required`); the caller's apply entry keeps `file_change_impact_wait` and host-policy denial labels with a configured policy (unit test); `OrchestratorError::label()` maps the `file_change_*` reasons, including `file_change_schema`. | The CLI still configures no host policy or budget (library-host only). The CLI passes `Redactor::empty()`, like its other commands, so `file_change_secret` cannot trigger through the production caller; the library refusal stays covered by the orchestrator fixtures (ADR 0182 limit). |
+| Checkpoint fork through serve | Implemented fixture: a fork from the origin's completed step-3 checkpoint completes through `impkeeper serve` with zero loopback provider requests, zero tool dispatch and one journal row in total; `fork-task` refuses `fork_effect_uncertain` until reconciliation. Authority re-check is covered in the new fixture by an emergency-stop refusal test (`emergency_stop_active`) and in `crates/impkeeper-orchestrator/tests/checkpoint_fork.rs:119-123`. | No Git worktree is created; `worktree_ref` stays a host-supplied reference. |
+| Steering invalidation on file changes | not wired | The CLI caller has no task step binding; file changes still do not consult steering records (WP04 remainder). |
+
+Tests (local, all passed): `cargo test --locked -p impkeeper-orchestrator --test reversible_file_changes` 13 passed; `cargo test --locked -p impkeeper-cli --bin impkeeper` 37 passed (includes the two caller budget/policy unit tests); `cargo test --locked -p impkeeper-cli --test file_change` 5 passed; `cargo test --locked -p impkeeper-cli --test checkpoint_fork_serve` 3 passed; `cargo test --locked --workspace --no-fail-fast` 1855 passed, 0 failed (151 test targets); `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean; `docs_links` 1 passed.
 
 ### Budget
 

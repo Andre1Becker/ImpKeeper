@@ -34,7 +34,7 @@ Status: accepted 2026-12-29 under the standing owner approval with fixture evide
 
 **Open remainder and limits.**
 
-- No production effect yet: an override changes nothing under `run`, `serve` or chat. Only the library file-change calls consult the level, and they have no production caller. Report reads, chat replies and the other dispatchers are unaffected, although `autonomy show` prints an `effective` level. Owner: WP05, with the first production file-change caller and any further dispatcher or chat wiring.
+- No production effect yet: an override changes nothing under `run`, `serve` or chat. Only the library file-change calls consult the level, and they have no production caller. Report reads, chat replies and the other dispatchers are unaffected, although `autonomy show` prints an `effective` level. Owner: WP05, with the first production file-change caller and any further dispatcher or chat wiring. (Beta C1 added the headless `impkeeper file-change` CLI caller: [records-04](../WP05/records-04.md#slice--reversible-file-change-caller-and-checkpoint-fork-through-serve-beta-c1).)
 - Q309's high-assurance confirmation for R4 and its dashboard or product API change route are not met; `--confirm` is a host confirmation only. Owner: WP02.
 - Q311 reaches running tasks only at their next file-change call; a write already past the check is not stopped.
 - Unregistered project ids now resolve to `autonomous`, also where a library host could previously pass `Observer`; they cannot be overridden ([ADR 0193](../../../adr/0193-wp01-effective-autonomy.md)).

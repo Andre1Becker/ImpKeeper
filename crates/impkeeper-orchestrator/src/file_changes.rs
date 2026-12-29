@@ -1,6 +1,7 @@
-//! Reversible worktree file changes (Q275, ADR 0182): a library-host operation.
-//! Every write in either direction needs a WP02 policy `Allow`; apply is also admitted against
-//! the per-task impact budget (ADR 0183). No runner, service or UI calls it.
+//! Reversible worktree file changes (Q275, ADR 0182): library operations and
+//! their read-only preview. Every write in either direction needs a WP02 policy
+//! `Allow`; apply is also admitted against the per-task impact budget (ADR 0183).
+//! The headless CLI `impkeeper file-change` is the production caller.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -18,10 +19,27 @@ use impkeeper_storage::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{ImpactActionDraft, Orchestrator, OrchestratorError};
+use crate::{ImpactActionDraft, Orchestrator, OrchestratorError, impact_budget_approval_scope};
 
 /// Operation label evaluated against the WP02 project policy.
 pub const FILE_CHANGE_OPERATION: &str = "file_change";
+
+/// Read-only result of one previewed file change. Never carries file contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChangePreview {
+    pub change_id: String,
+    pub root: String,
+    pub rel_path: String,
+    pub kind: FileChangeKind,
+    pub pre_digest: Option<String>,
+    pub pre_mode: Option<u32>,
+    pub post_digest: Option<String>,
+    /// False only for an already applied identical change.
+    pub would_write: bool,
+    /// True when a configured impact budget would park the task and no
+    /// decided approval of the exact scope exists. Preview never parks.
+    pub impact_wait: bool,
+}
 
 /// One change to one file.
 #[derive(Clone, Copy)]
@@ -160,6 +178,135 @@ impl Orchestrator {
             Decision::Ask { .. } => Err(refused("file_change_approval_required")),
             Decision::Deny { .. } => Err(refused("file_change_policy_denied")),
         }
+    }
+
+    /// Read-only preview of an apply: runs the same checks without writing a
+    /// file, intent, admission, event or task version.
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_file_change(
+        &self,
+        root: &Path,
+        scope: &FileChangeScope<'_>,
+        change_id: &str,
+        rel: &str,
+        edit: FileEdit<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FileChangePreview, OrchestratorError> {
+        let target = confine(root, rel)?;
+        let (kind, contents) = match edit {
+            FileEdit::Create(bytes) => (FileChangeKind::Create, Some(bytes)),
+            FileEdit::Replace(bytes) => (FileChangeKind::Replace, Some(bytes)),
+            FileEdit::Delete => (FileChangeKind::Delete, None),
+        };
+        if contents.is_some_and(|bytes| bytes.len() > MAX_FILE_CHANGE_BYTES) {
+            return Err(refused("file_change_too_large").into());
+        }
+        let post_digest = contents.map(digest);
+        let (Some(root), Some(rel_path)) = (target.root.to_str(), target.relative.to_str()) else {
+            return Err(refused("file_change_path_denied").into());
+        };
+        if let Some(change) = self
+            .db
+            .file_change(scope.project_id, scope.task_id, change_id)?
+        {
+            self.db.check_file_change_scope(scope, clock)?;
+            let same = change.root == root
+                && change.rel_path == rel_path
+                && change.kind == kind
+                && change.post_digest == post_digest;
+            return match change.state {
+                FileChangeState::Applied if same => Ok(FileChangePreview {
+                    change_id: change.change_id,
+                    root: change.root,
+                    rel_path: change.rel_path,
+                    kind: change.kind,
+                    pre_digest: change.pre_digest,
+                    pre_mode: change.pre_mode,
+                    post_digest: change.post_digest,
+                    would_write: false,
+                    impact_wait: false,
+                }),
+                FileChangeState::Intent | FileChangeState::Reverting => {
+                    Err(refused("file_change_unresolved").into())
+                }
+                _ => Err(refused("file_change_exists").into()),
+            };
+        }
+        let current = read(&target.path)?;
+        if current.is_some() == (kind == FileChangeKind::Create) {
+            return Err(refused("file_change_precondition").into());
+        }
+        self.require_file_change_policy(scope.project_id)?;
+        let pre_digest = current.as_ref().map(|current| digest(&current.bytes));
+        let mode = current.as_ref().map(|current| current.mode);
+        let intent = NewFileChange {
+            change_id,
+            root,
+            rel_path,
+            kind,
+            preimage: current.as_ref().map(|current| current.bytes.as_slice()),
+            pre_digest: pre_digest.as_deref(),
+            pre_mode: mode,
+            post_digest: post_digest.as_deref(),
+        };
+        self.db
+            .check_file_change_intent(scope, &intent, clock, redactor)?;
+        let impact_wait = self.preview_impact_wait(scope, change_id, rel_path)?;
+        Ok(FileChangePreview {
+            change_id: change_id.to_string(),
+            root: root.to_string(),
+            rel_path: rel_path.to_string(),
+            kind,
+            pre_digest,
+            pre_mode: mode,
+            post_digest,
+            would_write: true,
+            impact_wait,
+        })
+    }
+
+    /// Read-only mirror of apply's impact admission: reports whether a
+    /// configured budget would park the task. Writes nothing.
+    fn preview_impact_wait(
+        &self,
+        scope: &FileChangeScope<'_>,
+        change_id: &str,
+        rel_path: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let policy = self.host_policy.clone();
+        if policy.impact_budget_for(scope.project_id).is_none() {
+            return Ok(false);
+        }
+        let declaration = ImpactDeclaration {
+            changed_files: vec![rel_path.to_string()],
+            ..ImpactDeclaration::default()
+        };
+        let action_id = format!("{FILE_CHANGE_OPERATION}:{change_id}");
+        let evaluation = self.evaluate_impact_budget(
+            scope.project_id,
+            scope.task_id,
+            &action_id,
+            FILE_CHANGE_OPERATION,
+            &declaration,
+            &policy,
+        )?;
+        if evaluation.within_budget() {
+            return Ok(false);
+        }
+        let effective = self.resolved_impact_budget(&policy, scope.project_id);
+        let approval = impact_budget_approval_scope(
+            scope.project_id,
+            scope.task_id,
+            &action_id,
+            &declaration,
+            &effective,
+            &evaluation.exceeded,
+        );
+        Ok(self
+            .db
+            .decided_impact_approval(&approval.request_hash())?
+            .is_none())
     }
 
     /// Records the inverse of `edit`, then applies it below `root`. Repeating an

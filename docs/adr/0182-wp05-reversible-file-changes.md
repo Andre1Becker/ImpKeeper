@@ -2,6 +2,7 @@
 
 - Status: accepted (standing owner approval)
 - Decision scope: WP05, orchestrator contract 46, SQLite schema 41
+- Amended by beta C1 (2026-12-29): headless `impkeeper file-change preview|apply|revert` CLI caller; no runner tool loop, product API or UI caller.
 
 ## Context
 

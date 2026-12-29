@@ -592,6 +592,10 @@ fn schema_40_refuses_and_upgrades() {
         db.file_change(PROJECT, TASK, "c"),
         Err(StorageError::InvalidInput(label)) if label == "file_change_schema"
     ));
+    assert_eq!(
+        OrchestratorError::Storage(StorageError::InvalidInput("file_change_schema".into())).label(),
+        "file_change_schema"
+    );
     let applied = db.migrate(&clock).expect("upgrade");
     assert_eq!(applied.len(), 9);
     assert_eq!(applied[0].name, "0041_task_file_changes");
@@ -657,6 +661,151 @@ fn set_override(f: &mut Fixture, scope: AutonomyScope, level: Option<&str>) {
     let previous = db.autonomy_override(scope, slug).expect("override").level;
     db.set_autonomy_override(scope, slug, level, previous, 100)
         .expect("set");
+}
+
+#[test]
+fn preview_writes_nothing_and_reports_a_budget_wait_without_parking() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"one");
+    let scope = f.scope();
+    let redactor = Redactor::empty();
+    let task_before = f.orch.database().get_task(PROJECT, TASK).expect("task");
+    let events_before: i64 = rusqlite::Connection::open(f.dir.path().join("db"))
+        .expect("raw db")
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("events");
+
+    let preview = f
+        .orch
+        .preview_file_change(
+            &f.root,
+            &scope,
+            "c",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor,
+        )
+        .expect("preview");
+    assert!(preview.would_write);
+    assert!(!preview.impact_wait);
+    assert_eq!(
+        preview.pre_digest.as_deref(),
+        Some("7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed")
+    );
+    assert_eq!(
+        preview.post_digest.as_deref(),
+        Some("3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3")
+    );
+    assert_eq!(f.get("src/a"), Some(b"one".to_vec()));
+    assert_eq!(f.state("c"), None);
+    assert_eq!(
+        f.orch
+            .database()
+            .list_impact_ledger(PROJECT, TASK)
+            .expect("ledger")
+            .len(),
+        0
+    );
+    let task_after = f.orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task_after.version, task_before.version);
+    assert_eq!(task_after.status, task_before.status);
+    let events_after: i64 = rusqlite::Connection::open(f.dir.path().join("db"))
+        .expect("raw db")
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("events");
+    assert_eq!(events_after, events_before);
+
+    // Stale version and lease refuse preview like apply.
+    let stale_version = FileChangeScope {
+        expected_version: scope.expected_version + 1,
+        ..scope
+    };
+    assert_eq!(
+        label(f.orch.preview_file_change(
+            &f.root,
+            &stale_version,
+            "c",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor
+        )),
+        "version"
+    );
+    let stale_lease = FileChangeScope {
+        proof: None,
+        ..scope
+    };
+    assert_eq!(
+        label(f.orch.preview_file_change(
+            &f.root,
+            &stale_lease,
+            "c",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor
+        )),
+        "stale_lease"
+    );
+
+    // A configured budget is reported without parking or counting the path.
+    set_policy(
+        &mut f,
+        &[],
+        Some(ImpactBudget {
+            max_changed_files: 0,
+            max_external_effects: 0,
+            max_distinct_targets: 0,
+        }),
+    );
+    let waiting = f
+        .orch
+        .preview_file_change(
+            &f.root,
+            &scope,
+            "c",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor,
+        )
+        .expect("preview over budget");
+    assert!(waiting.would_write);
+    assert!(waiting.impact_wait);
+    assert_eq!(f.get("src/a"), Some(b"one".to_vec()));
+    assert_eq!(f.state("c"), None);
+    assert_eq!(
+        f.orch
+            .database()
+            .list_impact_ledger(PROJECT, TASK)
+            .expect("ledger")
+            .len(),
+        0
+    );
+    let still_active = f.orch.database().get_task(PROJECT, TASK).expect("task");
+    assert!(still_active.status.requires_lease());
+    assert_eq!(still_active.version, task_before.version);
+
+    // An applied identical change previews as a read-only no-op.
+    set_policy(&mut f, &[], None);
+    f.apply("c", "src/a", FileEdit::Replace(b"two"))
+        .expect("apply");
+    let repeated = f
+        .orch
+        .preview_file_change(
+            &f.root,
+            &scope,
+            "c",
+            "src/a",
+            FileEdit::Replace(b"two"),
+            &f.clock,
+            &redactor,
+        )
+        .expect("repeat preview");
+    assert!(!repeated.would_write);
+    assert!(!repeated.impact_wait);
 }
 
 #[test]

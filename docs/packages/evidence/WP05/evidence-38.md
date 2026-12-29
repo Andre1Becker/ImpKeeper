@@ -53,7 +53,7 @@
 - **Gates (local, 2026-12-27):** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-targets --no-fail-fast` (run with `--offline`). No live evidence.
 - **Review fixes (local, 2026-12-27):** an independent review led to closing never-written changes, joined-path keys, `.git` refusal and content-free `Debug`; the test file now has 8 tests and `confine_file` has one. `cargo fmt --all --check`, the same clippy command and `cargo test --workspace --no-fail-fast` were rerun.
 - **Remote CI and acceptance:** [CI run 52136460340](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52136460340) on `bb48bd9` passed all four jobs; accepted under the standing owner approval. The review fixes were not re-reviewed.
-- **Remaining:** no production caller; see the ADR consequences for race, retention and unresolved-change limits.
+- **Remaining:** no production caller; see the ADR consequences for race, retention and unresolved-change limits. (Beta C1 added the headless CLI caller: [records-04](records-04.md#slice--reversible-file-change-caller-and-checkpoint-fork-through-serve-beta-c1).)
 
 ## Implemented slice — historical ETA from completed work (fixture-backed)
 

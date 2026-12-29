@@ -294,6 +294,16 @@ impl Database {
         validate_intent_state(&self.conn, scope, change, clock.now_unix_seconds())
     }
 
+    /// Read-only check of the stored change scope: schema, emergency stop,
+    /// task, expected version and lease fence at `clock`. Writes nothing.
+    pub fn check_file_change_scope(
+        &self,
+        scope: &FileChangeScope<'_>,
+        clock: &dyn Clock,
+    ) -> Result<(), StorageError> {
+        require_scope(&self.conn, scope, clock.now_unix_seconds())
+    }
+
     /// Commits the intent and inverse before the host touches the file. Only an
     /// active, leased task may start a change. Refuses a reused ID, a path with
     /// an unresolved change and any value the redactor would alter.

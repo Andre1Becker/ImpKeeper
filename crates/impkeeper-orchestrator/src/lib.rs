@@ -195,7 +195,7 @@ pub use runner::{
     run_next_task, validate_request,
 };
 
-pub use file_changes::{FILE_CHANGE_OPERATION, FileEdit};
+pub use file_changes::{FILE_CHANGE_OPERATION, FileChangePreview, FileEdit};
 pub use impkeeper_storage::LeaseProof;
 pub use impkeeper_storage::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,
@@ -251,6 +251,9 @@ impl OrchestratorError {
             Self::Storage(StorageError::SettingsUnchanged { .. }) => "settings_unchanged",
             Self::Storage(StorageError::TaskNotFound { .. }) => "task_not_found",
             Self::Storage(StorageError::ProjectMismatch { .. }) => "project_mismatch",
+            Self::Storage(StorageError::InvalidInput(reason)) if reason == "file_change_schema" => {
+                "file_change_schema"
+            }
             Self::Storage(StorageError::InvalidInput(_)) => "invalid_input",
             Self::Storage(StorageError::InvalidSteer(_)) => "invalid_steer",
             Self::Storage(StorageError::DelegationConflict) => "delegation_conflict",
@@ -263,6 +266,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Loop(reason)) => reason,
             Self::Storage(StorageError::Drift(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
+            Self::Storage(StorageError::FileChange(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::SetupIncomplete) => "setup.incomplete",
             Self::Storage(StorageError::Resource(reason)) => reason,
