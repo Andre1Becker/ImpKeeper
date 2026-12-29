@@ -7537,3 +7537,204 @@ fn cli_serve_paired_device_survives_restart_until_revoked_or_idle() {
         assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
     }
 }
+
+/// The `bash` blocks of one `## ` section of the LAN TLS runbook.
+fn runbook_blocks(section: &str) -> Vec<String> {
+    let runbook = include_str!("../../../docs/runbooks/lan-tls.md");
+    let (_, rest) = runbook
+        .split_once(&format!("\n## {section}\n"))
+        .expect("runbook section");
+    let rest = rest.split("\n## ").next().expect("section body");
+    rest.split("```bash\n")
+        .skip(1)
+        .map(|block| block.split("```").next().expect("block end").to_string())
+        .collect()
+}
+
+/// Beta B4: the runbook's own rotation steps over real processes. The paired
+/// session keeps working without a new token, the revoked one stays refused.
+#[test]
+fn cli_serve_runbook_certificate_rotation_keeps_paired_and_revoked_sessions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    let config = home.join(".config/impkeeper");
+    fs::create_dir_all(&config).expect("config dir");
+    let db = dir.path().join("rotate.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = config.join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let audit_db = dir.path().join("audit.db");
+    let cert_path = config.join("tls/lan-cert.pem");
+
+    let bin = Path::new(env!("CARGO_BIN_EXE_impkeeper"));
+    let path = format!(
+        "{}:{}",
+        bin.parent().expect("bin dir").display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    // Runs one documented block, with loopback names instead of the LAN ones.
+    let shell = |block: &str| {
+        let script = block.replace("192.168.1.20 --san impkeeper.local", "localhost");
+        let output = Command::new("bash")
+            .args(["-euo", "pipefail", "-c", &script])
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .output()
+            .expect("run runbook block");
+        assert!(
+            output.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf8")
+    };
+    let fingerprint = |stdout: &str| {
+        serde_json::from_str::<Value>(stdout).expect("generate JSON")["sha256_fingerprint"]
+            .as_str()
+            .expect("fingerprint")
+            .to_string()
+    };
+    let cert_der = || {
+        use rustls::pki_types::pem::PemObject;
+        rustls::pki_types::CertificateDer::from_pem_file(&cert_path)
+            .expect("certificate")
+            .to_vec()
+    };
+    let spawn = || {
+        let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+        args.extend(api_args(
+            "127.0.0.1:0",
+            "https://localhost",
+            &audit_db,
+            &token_file,
+        ));
+        args.extend([
+            "--poll-millis".into(),
+            "200".into(),
+            "--stop-file".into(),
+            config.join("service.stop").display().to_string(),
+            "--api-tls-cert".into(),
+            cert_path.display().to_string(),
+            "--api-tls-key".into(),
+            config.join("tls/lan-key.pem").display().to_string(),
+            "--api-write".into(),
+        ]);
+        let mut child = Command::new(bin)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn serve");
+        let stdout = child.stdout.take().expect("stdout");
+        let child = ChildGuard::new(child);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let ready: Value = serde_json::from_str(
+            &rx.recv_timeout(Duration::from_secs(30))
+                .expect("ready line"),
+        )
+        .expect("ready JSON");
+        let address: SocketAddr = ready["address"].as_str().unwrap().parse().unwrap();
+        (child, rx, address)
+    };
+    let served = |client: &TlsApi| -> Result<Vec<u8>, std::io::Error> {
+        let mut stream = client.open(Duration::from_secs(10));
+        stream.conn.complete_io(&mut stream.sock)?;
+        Ok(stream.conn.peer_certificates().expect("peer")[0].to_vec())
+    };
+    let recover = |client: &mut TlsApi| {
+        client.request(
+            "GET",
+            "/api/v1/auth/session",
+            &[("Sec-Fetch-Site", "same-origin")],
+            "",
+        )
+    };
+
+    let setup =
+        runbook_blocks("2. Generate the certificate (service host, outside the repository)");
+    let old_fingerprint = fingerprint(&shell(&setup[0]));
+    let old_der = cert_der();
+    let (mut service, _lines, address) = spawn();
+
+    let mut kept = TlsApi::new(address, test_tls_client_config(&old_der));
+    assert_eq!(kept.enroll(ENROLL_TOKEN), 200);
+    let (status, body) = kept.request("POST", "/api/v1/admin/device-enrollments", &[], "{}");
+    assert_eq!(status, 200, "{body}");
+    let token = serde_json::from_str::<Value>(&body).unwrap()["enrollment_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut revoked = TlsApi::new(address, test_tls_client_config(&old_der));
+    assert_eq!(revoked.enroll(&token), 200);
+    let (status, body) = kept.request(
+        "POST",
+        "/api/v1/auth/revoke-session",
+        &[],
+        &json!({ "session_id": revoked.session_id }).to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(recover(&mut revoked).0, 401);
+
+    let rotate = runbook_blocks("Rotate the certificate");
+    assert_eq!(
+        rotate.len(),
+        5,
+        "generate, device check, replace, stop, clean up"
+    );
+    let new_fingerprint = fingerprint(&shell(&rotate[0]));
+    assert_ne!(new_fingerprint, old_fingerprint);
+    // The documented device check prints the value `generate` reported.
+    fs::copy(
+        config.join("tls/lan-cert.next.pem"),
+        config.join("lan-cert.next.pem"),
+    )
+    .expect("copy to device");
+    assert_eq!(
+        shell(&rotate[1]).split_whitespace().next(),
+        Some(new_fingerprint.as_str())
+    );
+    shell(&rotate[2]);
+    let new_der = cert_der();
+    assert_eq!(served(&kept).expect("still running"), old_der);
+    shell(&rotate[3]);
+    assert!(service.wait().success());
+    shell(&rotate[4]);
+
+    let (mut service, _lines, address) = spawn();
+    let trusting_new = test_tls_client_config(&new_der);
+    kept.addr = address;
+    assert!(served(&kept).is_err(), "the old trust must not verify");
+    kept.config = Arc::clone(&trusting_new);
+    assert_eq!(served(&kept).expect("new certificate"), new_der);
+
+    // Same cookie, no new token: recover the CSRF token and write.
+    let (status, body) = recover(&mut kept);
+    assert_eq!(status, 200, "{body}");
+    let recovered: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(recovered["session_id"], kept.session_id.as_str());
+    assert_eq!(recovered["csrf_token"], kept.csrf.as_str());
+    let (status, body) = kept.request(
+        "POST",
+        "/api/v1/projects/project-a/tasks",
+        &[],
+        r#"{"task_id":"task-1","goal":"Write after certificate rotation"}"#,
+    );
+    assert_eq!(status, 201, "{body}");
+
+    revoked.addr = address;
+    revoked.config = Arc::clone(&trusting_new);
+    assert_eq!(recover(&mut revoked).0, 401);
+    let mut unpaired = TlsApi::new(address, trusting_new);
+    assert_eq!(unpaired.enroll(ENROLL_TOKEN), 401);
+    assert_eq!(unpaired.enroll(&token), 401);
+
+    shell(&rotate[3]);
+    assert!(service.wait().success());
+}

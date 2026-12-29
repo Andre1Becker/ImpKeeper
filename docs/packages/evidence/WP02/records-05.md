@@ -45,3 +45,15 @@ CA-issued or ACME certificates, live reload, trust-store automation, a TLS UI, c
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services.
+
+### Result and limits
+
+The rotation test runs the runbook's shell blocks over real processes and loopback TLS. It does not prove more than that:
+
+- The LAN subject alternative names are replaced by `localhost`.
+- The client is a test TLS client; no browser reload was run.
+- `serve` runs with the test's own arguments, not the section 4 command.
+- Worker re-pairing after a rotation was not run end to end.
+- Trust-store acceptance of a `CA:FALSE` certificate and removal of the old one are unverified.
+
+Open owner-run checks: the installation on a real second device and a rotation with that device (browser reload and worker re-pairing included).

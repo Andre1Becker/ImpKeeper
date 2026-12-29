@@ -27,16 +27,24 @@ impkeeper certificate generate \
   --days 30
 ```
 
-`certificate generate` writes a self-signed ECDSA P-256 certificate (mode 0644) and private key (mode 0600), refuses an existing cert/key path, a missing parent, identical paths and invalid SAN/days/common-name input, and prints one JSON line with `cert_file`, `key_file`, `generated` (`true`), `san`, `not_before`, `not_after` (unix seconds) and `sha256_fingerprint` (SHA-256 of the certificate DER). Record the fingerprint and validity window for section 8; the private key is never printed. The validity window runs from the current UTC date to `--days` later (1–365 days; default 30), so renew by regenerating before it expires.
+`certificate generate` writes a self-signed ECDSA P-256 certificate (mode 0644) and private key (mode 0600), refuses an existing cert/key path, a missing parent, identical paths and invalid SAN/days/common-name input, and prints one JSON line with `cert_file`, `key_file`, `generated` (`true`), `san`, `not_before`, `not_after` (unix seconds) and `sha256_fingerprint` (SHA-256 of the certificate DER). Record the fingerprint and validity window for section 8; the private key is never printed. The validity window runs from the current UTC date to `--days` later (1–365 days; default 30), so [rotate the certificate](#rotate-the-certificate) before it expires.
 
 ## 3. Trust the certificate on the second device
 
-Copy `lan-cert.pem` to the second device (for example `~/.config/impkeeper/lan-cert.pem`, mode 644) and trust it there:
+Copy `lan-cert.pem` (never the key) to the second device (for example `~/.config/impkeeper/lan-cert.pem`, mode 644). Before trusting it, check that the SHA-256 fingerprint of the copy equals the `sha256_fingerprint` printed in section 2, read from the service host and not from the copy:
+
+```bash
+openssl x509 -in ~/.config/impkeeper/lan-cert.pem -outform DER | sha256sum
+```
+
+A certificate viewer normally shows the same value, usually in upper case with colons; if the device cannot show it, do not trust the certificate there. Do not trust a certificate whose fingerprint differs. Then trust it there:
 
 - `curl` and API clients: pass `--cacert ~/.config/impkeeper/lan-cert.pem`.
 - Browser: import the certificate into the device/browser trust store and open `https://192.168.1.20:8443` (the host must also match the certificate SAN).
 
-An expired certificate is refused at service startup (`product API startup failed`), so renew before it expires.
+The certificate is a server certificate without CA rights (`CA:FALSE`). Which phone or browser trust stores accept it has not been verified; where a browser only offers a warning exception, compare the fingerprint in its certificate viewer before accepting it.
+
+An expired certificate is refused at service startup (`product API startup failed`), so rotate before it expires.
 
 ## 4. Start the service with the LAN TLS pair
 
@@ -185,6 +193,55 @@ Expected results:
 ## 8. Record the evidence
 
 Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `35`). Do not commit the certificate, private key or secret files.
+
+## Rotate the certificate
+
+Rotate before the certificate expires, and at once if the private key may have leaked. The service reads the pair only at startup, and `certificate generate` never overwrites a file, so generate beside the live pair and rename. Keep the same address and `--san` values: a browser keeps its session cookie per address.
+
+1. On the service host, generate the new pair with the SANs of section 2 and note the `sha256_fingerprint`. If a `.next.pem` file is left from an earlier attempt, delete it first.
+
+```bash
+impkeeper certificate generate \
+  --cert-file ~/.config/impkeeper/tls/lan-cert.next.pem \
+  --key-file ~/.config/impkeeper/tls/lan-key.next.pem \
+  --san 192.168.1.20 --san impkeeper.local \
+  --days 30
+```
+
+2. Copy `lan-cert.next.pem` to every second device as `~/.config/impkeeper/lan-cert.next.pem`, leaving the old `lan-cert.pem` in place. There, check that its fingerprint equals the value of step 1, then trust it beside the old one as in section 3.
+
+```bash
+openssl x509 -in ~/.config/impkeeper/lan-cert.next.pem -outform DER | sha256sum
+```
+
+3. Replace the live pair. The running service still presents the old certificate.
+
+```bash
+mv ~/.config/impkeeper/tls/lan-cert.next.pem ~/.config/impkeeper/tls/lan-cert.pem
+mv ~/.config/impkeeper/tls/lan-key.next.pem ~/.config/impkeeper/tls/lan-key.pem
+```
+
+4. Stop the service and wait until the process has exited.
+
+```bash
+touch ~/.config/impkeeper/service.stop
+```
+
+5. Remove the stop file, then start the service with the same command as before (section 4).
+
+```bash
+rm ~/.config/impkeeper/service.stop
+```
+
+A pair left half replaced is refused at startup (`product API startup failed`): finish both renames and start again.
+
+After the restart:
+
+- Paired browsers stay paired: sessions are in the session store, not in the certificate, so no new token is needed. Once the device trusts the new certificate, a page reload should be enough (not run end to end in a real browser). Revoked sessions stay refused.
+- On each device, `mv` `~/.config/impkeeper/lan-cert.next.pem` over `~/.config/impkeeper/lan-cert.pem`.
+- `curl` and API clients need the new file for `--cacert`; with only the old one the TLS handshake fails.
+- Remove the old certificate from every trust store. If the old key may have leaked, do this even where a device is no longer used, and review [paired devices](#paired-devices): rotation revokes no session.
+- A worker node trusts one fingerprint and refuses the new certificate. The expected fix is to [pair it again](#pair-a-worker-node-by-code) with a new `--state` file and then revoke its old entry (not run end to end after a rotation).
 
 ## Paired devices
 
