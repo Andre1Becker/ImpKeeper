@@ -67,6 +67,8 @@ Accepted slice proposals and their results are recorded verbatim in the [WP12 sl
 - [Accepted slice — Full scenario end states (fixture-backed)](evidence/WP12-interface-slices.md#accepted-slice--full-scenario-end-states-fixture-backed)
 - [Accepted slice — Achievement notice motion, Settings window and compact Vault view](evidence/WP12-interface-slices.md#accepted-slice--achievement-notice-motion-settings-window-and-compact-vault-view)
 
+- Beta S6, first-run setup views in the live view: proposed in [WP13](WP13-live-ui-dashboards.md#slice-proposal--first-run-setup-views-in-the-live-view-beta-s6).
+
 ## Result
 
 - [Interface contract documentation restructure result](evidence/WP12-interface-slices.md#interface-contract-documentation-restructure-result)

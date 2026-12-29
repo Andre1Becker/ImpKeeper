@@ -4,6 +4,22 @@
 
 Topic file of the [interface contract](interface-contracts.md). The [field table](interface-contracts.md) states the versions; history is in the [changelog](changelog/interface-contracts.md). Test coverage and golden captures are in the [verification inventory](../packages/evidence/WP12-interface-slices.md#interface-contract-verification-inventory).
 
+## First-run setup
+
+Proposed with interface contract 58 (beta S6). The view reads [setup progress](product-api-contracts.md#get-apiv1setup-contract-version-24) once per connection and on `Check again`.
+
+| Phase | Shown |
+|---|---|
+| `not_started` | an offer to run setup, with the note that the first written step blocks tasks and new projects until activation |
+| `partial`, `awaiting_activation` | the missing steps in setup order and `Resume setup` |
+| `activated` | one line `Setup is activated.`, no wizard |
+
+- The form asks for the deployment mode, the three file paths on the service host, one agent profile name and one project (name, root, policy preset). It never asks for a passphrase, token or key. Recorded agent profiles and projects are read from the registry routes and are not editable.
+- `Review setup` sends [`POST /api/v1/setup/review`](setup-contracts.md#product-api-setup-writes). Write controls exist only while a review of the unchanged form is shown. Each step write and the activation send one request after an explicit confirmation, bound to the reviewed revision.
+- A success response must have exactly the documented keys. Refusals show readable text with the label. After a refused write, and after an unknown outcome (no answer, `503` or an invalid body), the view discards the review and reads the progress again; it never resends.
+- The terminal command stays shown. A service whose enrollment token file is the setup-issued one refuses the resume (`invalid_path: enrollment_token_file`): pair the service with a separate token file or use the terminal.
+- After activation the view names the terminal `impkeeper doctor` command (the API has no doctor report) and offers to move to the task submission form when the set-up project is the connected one.
+
 ## Live product API connection
 
 - **Confirmed tool result:** opening a grouped effect entry that has an `effect_confirmed` event, or that event arriving in an open entry, sends one `GET .../results/{seq}` ([product API contract](product-api-contracts.md), [ADR 0169](../adr/0169-wp13-live-confirmed-tool-result.md)). The entry shows the loading state, the report citation (`test`, `file`, `line`) as plain text, `No confirmed result.`, a fixed text for `result_unsupported` or the fixed label of another refusal. A failed load is retried only after the entry is closed and opened again. A response outside the contract is refused. The request is a read and starts no model call. The result appearing does not move a reader away from the end.

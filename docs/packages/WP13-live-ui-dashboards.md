@@ -51,6 +51,45 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
 - Later slices are not authorized; only the first slice is owner-approved under the standing owner approval.
 
+## Slice proposal — first-run setup views in the live view (beta S6)
+
+Recorded under the standing owner approval for beta S6. Rendering only, over the accepted [product API writes](../contracts/setup-contracts.md#product-api-setup-writes) (beta S5). Shared shell and design system: [WP12](WP12-interface.md).
+
+### Gap analysis (master `4256f25`)
+
+| Item | Today | Gap and decision |
+|---|---|---|
+| First-connect resume | Notice with missing step names and the terminal command for `partial` and `awaiting_activation` only (`ui/packages/design-system/src/components/LiveSetupNotice.tsx:43`, `:68-92`); nothing for `not_started`; no setup write (`ui/packages/design-system/src/live-setup.ts:82-115` is the only request) | Build: offer for `not_started`, resume for `partial` and `awaiting_activation`, starting at the first missing step. `serve` itself starting a wizard stays open (terminal only). |
+| New project and profile | The registry card creates them (`ui/packages/design-system/src/components/LiveRegistry.tsx:199-246`), but the registry `POST` routes answer `409 setup.incomplete` while a record is unactivated (`crates/impkeeper-security/src/remote.rs:13408-13430`) and the card has no text for that label (`LiveRegistry.tsx:19-30`) | During setup, profile and project are part of the draft manifest, which the service runs through the registry rules; recorded ones are read from the registry routes. After activation the registry card stays the one way. Add the refusal text. |
+| Review and activation | None in the UI; routes at `crates/impkeeper-security/src/remote.rs:2072-2086`, service code `crates/impkeeper-cli/src/setup_command/api.rs:118-133` | Build: review, one confirmed request per step, confirmed activation. |
+| Closing doctor report | No product API doctor route (no `doctor` request path in `crates/impkeeper-security/src/remote.rs`); the API activation runs no `doctor` ([contract](../contracts/setup-contracts.md#product-api-setup-writes)); the CLI does (`crates/impkeeper-cli/src/setup_command.rs`, `closing_report`) | **Kept open: carried-forward blocker.** Needs a Rust route. The view names the terminal `impkeeper doctor` command and shows no report. |
+| Optional first task | Confirmed task submission exists (`ui/packages/design-system/src/components/LiveWorkspace.tsx`, `Owner task submission`) | After activation, a button moves to that form when the set-up project is the connected one; no second submit path. |
+| Recorded values on resume | `GET /api/v1/setup` returns step names only (`live-setup.ts:25-29`); the CLI wizard reads recorded values from the record (`crates/impkeeper-cli/src/setup_command/wizard.rs`, `recorded`) | **Kept open:** recorded mode and file paths are not readable over the API, so the owner enters them again; a different value is refused as `setup_conflict: <step>`. |
+
+### Objective
+
+In `?live=1`, offer first-run setup or its resume, review the draft, write each missing step and activate after explicit confirmation, show refusals in readable text and offer the existing task form afterwards.
+
+### Non-goals
+
+Rust or product API changes; a doctor report in the UI; provider, privacy, budget or indexing inputs (use the terminal or a manifest); entering or storing any secret; creating the passphrase file; automatic writes or retries.
+
+### Contracts
+
+[Interface contract 58](../contracts/interface-live-contracts.md#first-run-setup). Product API 26, setup manifest 1 and schema 46 unchanged.
+
+### Allowed files
+
+`ui/` (design system, web app, tests, e2e, flake policy, README), `docs/contracts/interface-contracts.md`, `interface-live-contracts.md` and the changelog, this brief, `docs/packages/WP12-interface.md`, `docs/roadmap.md`, `docs/packages/README.md`.
+
+### Acceptance checks
+
+Unit and Chromium tests with mocked routes: partial install resumes at the first missing step; no write before review and confirmation; activation after review; stale-step and activation refusals show readable text and are not resent; unknown outcome is read back; recorded profile and project come from the registry; completed install shows its status and no wizard; step names and phases match CLI `setup status` on captured partial and completed fixtures. Prettier, lint, typecheck, unit, end-to-end and flake-policy checks. The doctor-report check of the slice plan stays open with the blocker above.
+
+### Budget
+
+One implementation session; fixtures only, no live provider calls, no paid services.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP13 slice evidence](evidence/WP13-live-ui-dashboards-slices.md). New accepted slices add one line here and their detail there.
@@ -78,7 +117,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 
 ## Cross-package slices
 
-- Beta S5, guarded setup writes over the product API (contract 26): owned by [WP01 slice 15](WP01-foundation.md#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5), accepted 2026-12-29 with fixture evidence, [CI run 52429874823](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52429874823); the setup views are S6.
+- Beta S5, guarded setup writes over the product API (contract 26): owned by [WP01 slice 15](WP01-foundation.md#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5), accepted 2026-12-29 with fixture evidence, [CI run 52429874823](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52429874823); the setup views are S6 ([proposal](#slice-proposal--first-run-setup-views-in-the-live-view-beta-s6)).
 
 ## Result
 

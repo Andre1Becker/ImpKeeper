@@ -2,6 +2,8 @@
 
 The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
 
+**Interface contract 58 (proposed, 2026-12-29):** the live view renders [first-run setup](interface-live-contracts.md#first-run-setup) over the product API writes. The live product API mirror stays version 26.
+
 **Interface contract 57 (2026-12-29):** the live product API mirror is version 26 ([setup writes](setup-contracts.md#product-api-setup-writes)); the interface renders and sends nothing new.
 
 **Interface contract 56 (2026-12-28):** the live registry parser requires the nullable `indexing` key of a project record ([indexing filters](registry-contracts.md#indexing-filters)); the card does not show or send it. The live product API mirror stayed at version 25.

@@ -97,3 +97,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 55 | 2026-12-28 | — | Chat window keeps confirmed decisions at their task, shows a failed history read as unavailable and bounds task text; live product API mirror stays at version 24 | `a30a768eba3cebeda0d7d3ba3f36b64812e1608d` (CI 52360616517) |
 | 56 | 2026-12-28 | — | Project records carry the nullable `indexing` key (product API 25) | `86e699a629fe26c5c5e92c71c55950425eb12a4b` (CI 52399800342) |
 | 57 | 2026-12-29 | [0194](../../adr/0194-wp01-setup-write-routes.md) | Live product API mirror 26 for the setup write routes | `ff94e21`, CI run 52429874823 |
+| 58 | 2026-12-29 | — | First-run setup views in the live view (beta S6) | pending (filled by the acceptance commit) |
