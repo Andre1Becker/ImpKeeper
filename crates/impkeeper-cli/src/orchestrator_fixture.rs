@@ -70,10 +70,10 @@ use impkeeper_orchestrator::delegation::{
 use impkeeper_orchestrator::{
     ActiveHealthConfigDraft, AgentEstimate, AggregateExportRequest, ArtifactAvailability,
     AttemptMode, AuthorityStores, BoundarySettingsDraft, BreakerState, CacheObservationDraft,
-    CheckpointDraft, CompressionRequestDraft, CompressionResult, ContextArtifactDraft,
-    ContextEntryDraft, ContextHandoverDraft, ContextInspectorDraft, ContextProfileDraft,
-    ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
-    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverBuildFields,
+    CheckpointDraft, CompressionRequestDraft, CompressionResult, CompressionSignalDraft,
+    ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft, ContextInspectorDraft,
+    ContextProfileDraft, ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft,
+    EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverBuildFields,
     FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
     GlobalPromotionResolution, GoalContractDraft, HandoverDraft, HandoverKind,
     InspectorSectionDraft, KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope,
@@ -19356,6 +19356,19 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
     clock.at(NOW);
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &empty)?;
+    // One active compression-compatibility signal: the usage report counts it
+    // without model, action or actor text.
+    orch.report_compression_incompatibility(
+        CompressionSignalDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            model: "signal-model-token",
+            action: "signal-action-token",
+            actor: "signal-actor-token",
+        },
+        &clock,
+        &empty,
+    )?;
 
     // t1: claim, execution phase.
     clock.at(NOW + 10);
@@ -20275,6 +20288,8 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
         && report.errors.value == Some(1)
         && report.timeouts.value == Some(0)
         && report.compressions.value == Some(1)
+        && report.compression_signals.label == TelemetryLabel::Calculated
+        && report.compression_signals.value == Some(1)
         && report.checkpoints.value == Some(1)
         && report.rotations.value == Some(0)
         && report.failovers.value == Some(1)
@@ -20312,7 +20327,10 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
         && !serialized.contains("\"raw_output\"")
         && !serialized.contains("\"reasoning_content\"")
         && !serialized.contains("\"chain_of_thought\"")
-        && !serialized.contains("\"note\"");
+        && !serialized.contains("\"note\"")
+        && !serialized.contains("signal-model-token")
+        && !serialized.contains("signal-action-token")
+        && !serialized.contains("signal-actor-token");
 
     let matching_redactor = Redactor::new([TASK])?;
     let redaction_ok = canary_label == "telemetry_redaction"

@@ -16,7 +16,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use impkeeper_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
+use impkeeper_context::{
+    MAX_CONTEXT_RESOURCE_TOKENS, MAX_FILTER_BYTES, RotationReason, RotationResource,
+    detect_category,
+};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::impact::ImpactDeclaration;
@@ -50,9 +53,10 @@ use impkeeper_security::broker::Broker;
 use impkeeper_security::disclosure::{DataClass, DisclosureProfile, check_disclosure};
 use impkeeper_security::policy::{PolicyEngine, RiskTier};
 use impkeeper_storage::{
-    AttemptMode, ClaimedTask, ContextEntryDraft, CostEvidenceDraft, DelegationFence, FinishOutcome,
-    HandoverKind, ImpactAdmissionOutcome, JournalEntry, JournalState, LeaseProof, NewEffect,
-    StorageError, Task, TaskHandover,
+    ActionOutput, ActionOutputDraft, AttemptMode, ClaimedTask, ContextEntryDraft,
+    CostEvidenceDraft, DelegationFence, FinishOutcome, HandoverKind, ImpactAdmissionOutcome,
+    JournalEntry, JournalState, LeaseProof, NewEffect, StepKind, StepOutcomeInput, StorageError,
+    Task, TaskHandover,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -66,7 +70,18 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 38;
+pub const RUNNER_CONTRACT_VERSION: u32 = 39;
+/// Fixed runner action token for the retained handover context delivered to
+/// the target model (Round 26 compression compatibility, ADR 0200).
+pub const RUNNER_HANDOVER_CONTEXT_ACTION: &str = "handover_context";
+/// Bound passed to the action-output filter for the rendered handover context:
+/// the filter maximum, so a bounded canonical snapshot is never truncated.
+const RUNNER_HANDOVER_CONTEXT_MAX_BYTES: usize = MAX_FILTER_BYTES;
+/// Fixed label of the Q76 path when the suppressed uncompressed handover
+/// context exceeds the filter bound.
+const HANDOVER_CONTEXT_TOO_LARGE: &str = "handover_context_too_large";
+/// Fixed prefix of the context message delivered ahead of the goal.
+const HANDOVER_CONTEXT_PREFIX: &str = "Retained context from the handover snapshot:\n";
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -2706,6 +2721,113 @@ fn reconcile_unconfirmed(
     Ok(out)
 }
 
+/// Rendered retained handover context and whether deterministic compression
+/// applied to it.
+struct HandoverContext {
+    text: String,
+    compressed: bool,
+}
+
+/// Loads the retained canonical snapshot of a failover handover through the
+/// read-only continuation call and applies the compression-compatibility gate
+/// to its rendered entries (ADR 0200). Returns the fixed failure label on any
+/// refusal; no provider call happens on that path.
+fn load_handover_context(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    handover: &TaskHandover,
+    capacity: u64,
+) -> Result<HandoverContext, &'static str> {
+    let continuation = orch
+        .context_continuation(
+            request.project_id,
+            request.task_id,
+            &handover.target_provider,
+            &handover.target_model,
+            Some(capacity),
+        )
+        .map_err(|error| error.label())?;
+    let rendered = continuation
+        .entries
+        .iter()
+        .map(|entry| format!("{}: {}", entry.kind, entry.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let category = detect_category(&rendered);
+    let output = orch
+        .compress_action_output(ActionOutputDraft {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            model: &handover.target_model,
+            action: RUNNER_HANDOVER_CONTEXT_ACTION,
+            category,
+            content: &rendered,
+            max_bytes: RUNNER_HANDOVER_CONTEXT_MAX_BYTES,
+        })
+        .map_err(|error| error.label())?;
+    handover_context_from_action(output)
+}
+
+/// Maps one gated action-output decision to the runner delivery: the filtered
+/// text when compression applied, the content unchanged when a signal or
+/// saturation marker suppressed it, and the fixed Q76 label when the
+/// suppressed content does not fit the bound.
+fn handover_context_from_action(output: ActionOutput) -> Result<HandoverContext, &'static str> {
+    match output {
+        ActionOutput::Compressed { filtered } => Ok(HandoverContext {
+            text: filtered.text,
+            compressed: true,
+        }),
+        ActionOutput::Uncompressed { content } => Ok(HandoverContext {
+            text: content,
+            compressed: false,
+        }),
+        ActionOutput::DoesNotFit { .. } => Err(HANDOVER_CONTEXT_TOO_LARGE),
+    }
+}
+
+/// Records an applied handover-context compression as one `compression` step
+/// outcome under the claim, idempotently per handover sequence: an existing
+/// outcome for the same attempt and fingerprint is kept and nothing is
+/// recorded again, so repeated resumes of the same handover attempt record the
+/// compression once and cannot inflate loop evidence or the usage count.
+/// Returns `false` when loop detection stopped the attempt and the fixed label
+/// when the record is refused.
+fn record_handover_compression(
+    orch: &mut Orchestrator,
+    claimed: &ClaimedTask,
+    handover: &TaskHandover,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<bool, &'static str> {
+    let fingerprint = format!("{RUNNER_HANDOVER_CONTEXT_ACTION}:{}", handover.handover_seq);
+    let recorded = orch
+        .list_step_outcomes(&claimed.task.project_id, &claimed.task.task_id)
+        .map_err(|error| error.label())?;
+    if recorded.iter().any(|outcome| {
+        outcome.attempt == claimed.task.attempt
+            && outcome.kind == StepKind::Compression
+            && outcome.fingerprint == fingerprint
+    }) {
+        return Ok(true);
+    }
+    let fence = DelegationFence::from_claim(claimed)
+        .map_err(|error| OrchestratorError::Storage(error).label())?;
+    let result = orch
+        .record_step_outcome(
+            StepOutcomeInput {
+                fence,
+                kind: StepKind::Compression,
+                fingerprint: &fingerprint,
+                step: 2,
+            },
+            clock,
+            redactor,
+        )
+        .map_err(|error| error.label())?;
+    Ok(result.stop.is_none())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_continue(
     orch: &mut Orchestrator,
@@ -2749,6 +2871,45 @@ fn run_continue(
         out.journal_state = journal_state(orch, request.project_id, request.task_id, &idem_key);
         return Ok(out);
     }
+    let mut handover_context_message = None;
+    if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
+        let failover = request
+            .failover
+            .as_ref()
+            .ok_or(RunnerError::InvalidInput("failover_config"))?;
+        let loaded =
+            match load_handover_context(orch, request, &handover, failover.target_context_tokens) {
+                Ok(loaded) => loaded,
+                Err(label) => {
+                    return finish_failed(
+                        orch, request, label, proof, out, clock, redactor, &idem_key,
+                    );
+                }
+            };
+        if loaded.compressed {
+            match record_handover_compression(orch, claimed, &handover, clock.as_ref(), redactor) {
+                Ok(true) => {}
+                // Defensive: a repeated compression of the same handover is
+                // skipped above, so this branch only fires if loop detection
+                // can still stop the attempt.
+                Ok(false) => {
+                    out.outcome = "failed";
+                    out.reason = Some("loop_detected".to_string());
+                    out.status = outcome_status(orch, request.project_id, request.task_id);
+                    out.task_version = Some(task_version(orch, request)?);
+                    out.journal_state =
+                        journal_state(orch, request.project_id, request.task_id, &idem_key);
+                    return Ok(out);
+                }
+                Err(label) => {
+                    return finish_failed(
+                        orch, request, label, proof, out, clock, redactor, &idem_key,
+                    );
+                }
+            }
+        }
+        handover_context_message = Some(format!("{HANDOVER_CONTEXT_PREFIX}{}", loaded.text));
+    }
     let (client, context) = runner_client(request, active);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
@@ -2770,11 +2931,17 @@ fn run_continue(
         }
         events
     };
-    let request_message = provider_request(
-        request,
-        active,
-        vec![Message::new(Role::User, request.goal)],
-    );
+    let messages = match handover_context_message {
+        // One user message keeps the report exchange's pinned role sequence
+        // and avoids consecutive user messages; the retained context
+        // precedes the goal.
+        Some(context) => vec![Message::new(
+            Role::User,
+            format!("{context}\n\n{}", request.goal),
+        )],
+        None => vec![Message::new(Role::User, request.goal)],
+    };
+    let request_message = provider_request(request, active, messages);
     let result = run_report_continuation(request_message, &citation, provider, || false);
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
@@ -3902,5 +4069,26 @@ mod tests {
         }
         let unrelated = StorageError::Redaction(impkeeper_core::redaction::RedactionError::Failed);
         assert!(!claim_released(&orch, &request, epoch, &unrelated).expect("unrelated"));
+    }
+
+    // The bounded canonical snapshot cannot exceed the 256 KiB filter bound
+    // end to end, so the Q76 label mapping is tested alone.
+    #[test]
+    fn suppressed_handover_context_above_the_bound_fails_with_the_q76_label() {
+        let over_bound = ActionOutput::DoesNotFit {
+            byte_len: RUNNER_HANDOVER_CONTEXT_MAX_BYTES + 1,
+            max_bytes: RUNNER_HANDOVER_CONTEXT_MAX_BYTES,
+        };
+        assert_eq!(
+            handover_context_from_action(over_bound).err(),
+            Some(HANDOVER_CONTEXT_TOO_LARGE)
+        );
+        assert_eq!(HANDOVER_CONTEXT_TOO_LARGE, "handover_context_too_large");
+        let unchanged = handover_context_from_action(ActionOutput::Uncompressed {
+            content: "objective: goal".to_string(),
+        })
+        .expect("uncompressed");
+        assert_eq!(unchanged.text, "objective: goal");
+        assert!(!unchanged.compressed);
     }
 }

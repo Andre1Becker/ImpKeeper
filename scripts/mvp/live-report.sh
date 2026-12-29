@@ -673,7 +673,7 @@ try:
     trace_ok = (
         rc("trace-json") == 0
         and isinstance(trace, dict)
-        and trace.get("contract_version") == 4
+        and trace.get("contract_version") == 5
         and trace.get("project_id") == project
         and trace.get("task_id") == task_id
         and bool(trace.get("entries"))
@@ -695,10 +695,10 @@ try:
     usage_ok = (
         rc("usage-json") == 0
         and rc("usage-human") == 0
-        and usage.get("contract_version") == 4
+        and usage.get("contract_version") == 5
         and usage.get("project_id") == project
         and usage.get("task_id") == task_id
-        and "impkeeper usage report (telemetry contract 4)" in usage_human
+        and "impkeeper usage report (telemetry contract 5)" in usage_human
         and f"project: {project}" in usage_human
         and f"task: {task_id}" in usage_human
         and f"task_outcome: {outcome.get('label')}={outcome.get('value')}" in usage_human
@@ -723,7 +723,7 @@ try:
         and bool(export_bytes)
         and b"\n" not in export_bytes
         and export_doc.get("export_format") == "json"
-        and export_doc.get("contract_version") == 4
+        and export_doc.get("contract_version") == 5
         and export_doc.get("project_id") == project
         and export_doc.get("task_id") == task_id
         and export_doc.get("trace") == trace
@@ -904,6 +904,7 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
         "errors",
         "timeouts",
         "compressions",
+        "compression_signals",
         "rotations",
         "checkpoints",
         "confirmed_effects",
@@ -965,7 +966,7 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
         if left == right:
             continue
         message = f"{field} run={json.dumps(left)} reference={json.dumps(right)}"
-        if (paid_handover and field in ("attempts", "rotations")
+        if (paid_handover and field in ("attempts", "rotations", "compressions")
                 and isinstance(labelled(left), int) and isinstance(labelled(right), int)
                 and left.get("label") == right.get("label")
                 and labelled(left) == labelled(right) + 1):
@@ -1029,7 +1030,8 @@ if ref_mode in ("given", "executed") and ref_loaded and usage is not None and tr
         )
 
     handover_entries = {("attempt", "attempt_opened"), ("attempt", "attempt_closed"),
-                        ("event", "context_rotated"), ("event", "task_handover_recorded")}
+                        ("event", "context_rotated"), ("event", "task_handover_recorded"),
+                        ("step_outcome", "compression")}
     for key in sorted(set(run_kinds) | set(ref_kinds)):
         if run_kinds[key] == ref_kinds[key]:
             continue

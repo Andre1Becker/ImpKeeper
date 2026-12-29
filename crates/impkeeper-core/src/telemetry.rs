@@ -1,4 +1,4 @@
-//! WP10 telemetry contract 4: project analytics read model, derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 5: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
 //! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
@@ -768,6 +768,9 @@ pub struct UsageReport {
     pub errors: LabelledCount,
     pub timeouts: LabelledCount,
     pub compressions: LabelledCount,
+    /// Active compression-compatibility signals in the task's project plus the
+    /// active saturation markers applying to the task; counts only.
+    pub compression_signals: LabelledCount,
     pub checkpoints: LabelledCount,
     pub rotations: LabelledCount,
     pub failovers: LabelledCount,
@@ -898,6 +901,7 @@ impl UsageReport {
         let _ = validate_summary_count(&self.errors)?;
         let _ = validate_summary_count(&self.timeouts)?;
         let _ = validate_summary_count(&self.compressions)?;
+        let _ = validate_summary_count(&self.compression_signals)?;
         let _ = validate_summary_count(&self.checkpoints)?;
         let _ = validate_summary_count(&self.rotations)?;
         let _ = validate_summary_count(&self.failovers)?;
@@ -1694,6 +1698,7 @@ mod tests {
             errors: LabelledCount::calculated(0),
             timeouts: LabelledCount::calculated(0),
             compressions: LabelledCount::calculated(0),
+            compression_signals: LabelledCount::calculated(0),
             checkpoints: LabelledCount::calculated(0),
             rotations: LabelledCount::calculated(0),
             failovers: LabelledCount::calculated(0),

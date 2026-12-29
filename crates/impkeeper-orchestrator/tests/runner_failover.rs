@@ -21,16 +21,17 @@ use impkeeper_core::quota::{LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, 
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::runner::{
-    RUNNER_CONTRACT_VERSION, RunnerFailover, RunnerFailoverRoute, RunnerProviderAuth,
-    RunnerRequest, RunnerRoute, run_next_task, validate_request,
+    RUNNER_CONTRACT_VERSION, RUNNER_HANDOVER_CONTEXT_ACTION, RunnerFailover, RunnerFailoverRoute,
+    RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
 use impkeeper_orchestrator::service::{
     ServeRequest, ServeSeed, ServeSummary, ServeTick, serve_loop,
 };
 use impkeeper_orchestrator::{
-    CheckpointDraft, ContextEntryDraft, FailoverHandoverBuildFields, FailoverHandoverFields,
-    FailoverResolution, FinishRequest, Orchestrator, ProviderFailureDraft, ProviderFailureInput,
-    RotationReason, RotationResource, TaskAuthorityRefs, TaskRevalidation, route_breaker_key,
+    CheckpointDraft, CompressionRequestDraft, CompressionResult, CompressionSignalDraft,
+    ContextEntryDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
+    FinishRequest, Orchestrator, ProviderFailureDraft, ProviderFailureInput, RotationReason,
+    RotationResource, StepKind, TaskAuthorityRefs, TaskRevalidation, route_breaker_key,
 };
 use impkeeper_providers::backoff::BackoffPolicy;
 use impkeeper_providers::capability::{
@@ -4067,4 +4068,345 @@ fn quota_wake_does_not_count_an_unsourced_fallback() {
     assert_eq!(woke.ticks[0].kind, "ran");
     assert_eq!(server_a.request_count(), 3);
     assert_eq!(server_b.request_count(), 0);
+}
+
+/// Renders the retained canonical snapshot of the seeded handover attempt the
+/// way the runner delivers it (entries as `kind: content` lines).
+fn seeded_handover_context(orch: &Orchestrator) -> String {
+    orch.context_continuation(PROJECT, TASK, "openai_compatible", MODEL_B, Some(100_000))
+        .expect("continuation")
+        .entries
+        .iter()
+        .map(|entry| format!("{}: {}", entry.kind, entry.content))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn handover_continuation_delivers_the_canonical_snapshot_and_records_compression() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-handover-context.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut orch, clock.as_ref(), &redactor);
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        "http://127.0.0.1:9/unused",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let expected = seeded_handover_context(&orch);
+    assert!(expected.contains(&format!("objective: {GOAL}")));
+    let reads = Arc::new(AtomicU32::new(0));
+
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("resume on route B");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(server_b.request_count(), 1);
+    let body = server_b.requests()[0].body_json().expect("body");
+    let messages = body["messages"].as_array().expect("messages");
+    let delivered = messages
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .find(|content| content.starts_with("Retained context from the handover snapshot:\n"))
+        .expect("context message");
+    assert_eq!(
+        delivered,
+        format!("Retained context from the handover snapshot:\n{expected}\n\n{GOAL}")
+    );
+    let outcomes = orch
+        .list_step_outcomes(PROJECT, TASK)
+        .expect("step outcomes");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].kind, StepKind::Compression);
+    assert_eq!(outcomes[0].fingerprint, "handover_context:1");
+    let report = orch.task_usage_report(PROJECT, TASK).expect("report");
+    assert_eq!(report.compressions.value, Some(1));
+    assert_eq!(report.compression_signals.value, Some(0));
+}
+
+#[test]
+fn compression_signal_suppresses_handover_context_compression() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-handover-suppressed.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut orch, clock.as_ref(), &redactor);
+    orch.report_compression_incompatibility(
+        CompressionSignalDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            model: MODEL_B,
+            action: RUNNER_HANDOVER_CONTEXT_ACTION,
+            actor: "owner",
+        },
+        clock.as_ref(),
+        &redactor,
+    )
+    .expect("signal");
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        "http://127.0.0.1:9/unused",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let expected = seeded_handover_context(&orch);
+    let reads = Arc::new(AtomicU32::new(0));
+
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("resume on route B");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(server_b.request_count(), 1);
+    let body = server_b.requests()[0].body_json().expect("body");
+    let messages = body["messages"].as_array().expect("messages");
+    let delivered = messages
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .find(|content| content.starts_with("Retained context from the handover snapshot:\n"))
+        .expect("context message");
+    assert_eq!(
+        delivered,
+        format!("Retained context from the handover snapshot:\n{expected}\n\n{GOAL}")
+    );
+    assert!(delivered.contains(&format!("objective: {GOAL}")));
+    assert!(
+        orch.list_step_outcomes(PROJECT, TASK)
+            .expect("step outcomes")
+            .is_empty()
+    );
+    let report = orch.task_usage_report(PROJECT, TASK).expect("report");
+    assert_eq!(report.compressions.value, Some(0));
+    assert_eq!(report.compression_signals.value, Some(1));
+    assert_eq!(
+        orch.database()
+            .active_compression_signals(PROJECT)
+            .expect("active signals")
+            .len(),
+        1
+    );
+    assert_eq!(
+        orch.request_semantic_compression(
+            CompressionRequestDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                model: MODEL_B,
+                action: RUNNER_HANDOVER_CONTEXT_ACTION,
+                resource: RotationResource {
+                    tokens_before: 900,
+                    tokens_after: 300,
+                },
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("semantic request"),
+        CompressionResult::Suppressed
+    );
+    assert_eq!(
+        orch.compression_request_state(PROJECT, TASK)
+            .expect("state"),
+        0
+    );
+}
+
+#[test]
+fn drifted_compression_signal_schema_fails_the_handover_continuation_without_a_provider_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-handover-schema.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut orch, clock.as_ref(), &redactor);
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        "http://127.0.0.1:9/unused",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    rusqlite::Connection::open(&db_path)
+        .expect("open sqlite")
+        .execute_batch("ALTER TABLE context_compression_signals ADD COLUMN extra TEXT")
+        .expect("drift signal schema");
+    let reads = Arc::new(AtomicU32::new(0));
+
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("fails closed, no runner error");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(
+        outcome.reason.as_deref(),
+        Some("context_compression_signal_schema")
+    );
+    assert_eq!(outcome.provider_turns, 0);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(server_b.request_count(), 0);
+    assert!(
+        orch.list_step_outcomes(PROJECT, TASK)
+            .expect("step outcomes")
+            .is_empty()
+    );
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.attempt, 2);
+}
+
+#[test]
+fn resumed_handover_continuation_records_compression_once_and_never_loops() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-handover-resume.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut orch, clock.as_ref(), &redactor);
+    let server_b = FixtureServer::start(
+        (0..5)
+            .map(|_| quota_error_response())
+            .collect::<Vec<FixtureResponse>>(),
+    );
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        "http://127.0.0.1:9/unused",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let expected = seeded_handover_context(&orch);
+    let reads = Arc::new(AtomicU32::new(0));
+
+    // One handover attempt waits and is resumed four times. Without the
+    // per-handover idempotency the fourth record would block the task with
+    // `loop_detected` and inflate `UsageReport.compressions`.
+    for run in 1..=5usize {
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            counting_job(&root, Arc::clone(&reads)),
+            clock.clone(),
+            &redactor,
+        )
+        .expect("handover continuation");
+        assert_eq!(outcome.outcome, "waiting", "run {run}");
+        assert_eq!(outcome.status.as_deref(), Some("waiting"), "run {run}");
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("quota_exhausted"),
+            "run {run}"
+        );
+        assert_eq!(outcome.wait_reason.as_deref(), Some("quota"), "run {run}");
+        assert_eq!(server_b.request_count(), run);
+        let task = orch.database().get_task(PROJECT, TASK).expect("task");
+        assert_eq!(task.status, TaskStatus::Waiting, "run {run}");
+        assert_eq!(task.wait_reason.as_deref(), Some("quota"), "run {run}");
+        assert_eq!(task.resume_policy, ResumePolicy::Manual, "run {run}");
+        assert_eq!(task.attempt, 2, "run {run}");
+        let outcomes = orch.list_step_outcomes(PROJECT, TASK).expect("outcomes");
+        assert_eq!(outcomes.len(), 1, "run {run}");
+        assert_eq!(outcomes[0].kind, StepKind::Compression);
+        assert_eq!(outcomes[0].fingerprint, "handover_context:1");
+        assert_eq!(outcomes[0].attempt, 2);
+        assert_eq!(outcomes[0].step, 2);
+        assert!(
+            orch.list_loop_stops(PROJECT, TASK)
+                .expect("loop stops")
+                .is_empty(),
+            "run {run}"
+        );
+        if run < 5 {
+            orch.database_mut()
+                .resume_task(PROJECT, TASK, task.version, clock.as_ref(), &redactor)
+                .expect("operator resume");
+        }
+    }
+
+    assert_eq!(server_b.request_count(), 5);
+    for exchange in server_b.requests() {
+        let body = exchange.body_json().expect("body");
+        let messages = body["messages"].as_array().expect("messages");
+        assert!(messages.iter().any(|message| {
+            message["content"].as_str().is_some_and(|content| {
+                content.starts_with("Retained context from the handover snapshot:\n")
+                    && content.contains(&expected)
+                    && content.contains(&format!("objective: {GOAL}"))
+            })
+        }));
+    }
+    let report = orch.task_usage_report(PROJECT, TASK).expect("report");
+    assert_eq!(report.compressions.value, Some(1));
+    assert_eq!(report.compression_signals.value, Some(0));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_ne!(task.wait_reason.as_deref(), Some("loop_detected"));
 }

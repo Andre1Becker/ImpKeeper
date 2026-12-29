@@ -135,6 +135,35 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "context_compression_signals",
+        &[
+            "project_id",
+            "signal_seq",
+            "task_id",
+            "model",
+            "action",
+            "actor",
+            "created_at",
+            "cleared_at",
+            "cleared_by",
+        ],
+    ),
+    (
+        "context_compression_saturations",
+        &[
+            "project_id",
+            "marker_seq",
+            "scope",
+            "task_id",
+            "model",
+            "action",
+            "actor",
+            "created_at",
+            "cleared_at",
+            "cleared_by",
+        ],
+    ),
+    (
         "route_selection_explanations",
         &[
             "project_id",
@@ -383,6 +412,7 @@ struct RawData {
     step_outcomes: Vec<RawStepOutcome>,
     efforts: Vec<RawEffortRow>,
     timeout_runs: u64,
+    compression_signals: u64,
 }
 
 fn load_events(
@@ -779,7 +809,28 @@ fn load_raw_data(
         step_outcomes: load_step_outcomes(conn, project_id, task_id)?,
         efforts: load_efforts(conn, project_id, task_id)?,
         timeout_runs: load_timeout_runs(conn, project_id, task_id)?,
+        compression_signals: load_compression_signals(conn, project_id, task_id)?,
     })
+}
+
+/// Active compatibility signals of the task's project plus the active
+/// saturation markers applying to the task (project scope and its own task
+/// scope). Count only: model, action and actor never leave this query.
+fn load_compression_signals(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<u64, StorageError> {
+    let count: i64 = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM context_compression_signals
+                  WHERE project_id = ?1 AND cleared_at IS NULL)
+              + (SELECT COUNT(*) FROM context_compression_saturations
+                  WHERE project_id = ?1 AND cleared_at IS NULL
+                    AND (scope = 'project' OR task_id = ?2))",
+        params![project_id, task_id],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count).map_err(|_| StorageError::Quota("telemetry_payload"))
 }
 
 pub(crate) fn parse_status_payload(
@@ -1564,6 +1615,7 @@ fn build_report(
         errors: LabelledCount::calculated(errors),
         timeouts: LabelledCount::calculated(data.timeout_runs),
         compressions: LabelledCount::calculated(compressions),
+        compression_signals: LabelledCount::calculated(data.compression_signals),
         checkpoints: LabelledCount::calculated(checkpoints),
         rotations: LabelledCount::calculated(rotations),
         failovers: LabelledCount::calculated(failovers),
@@ -2033,7 +2085,7 @@ impl Database {
     }
 
     /// Project analytics read model over the retained rows of one project's
-    /// tasks (telemetry contract 4). Reads one consistent snapshot; writes
+    /// tasks (telemetry contract 5). Reads one consistent snapshot; writes
     /// nothing and invokes no provider.
     pub fn project_analytics_read_model(
         &self,

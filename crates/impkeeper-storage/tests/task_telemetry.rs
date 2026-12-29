@@ -21,10 +21,11 @@ use impkeeper_core::telemetry::{
     TraceSource, validate_telemetry_retention_policy,
 };
 use impkeeper_storage::{
-    CacheObservationDraft, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, Database,
-    DelegationFence, DelegationState, FailoverDecisionDraft, FinishOutcome, HandoverDraft,
-    LeaseProof, PricingSnapshotDraft, ReplayOutcome, RotationDraft, StepKind, StepOutcomeInput,
-    StorageError, WaitRequest,
+    CacheObservationDraft, CompressionSignalDraft, ContextEntryDraft, ContextSnapshotDraft,
+    CostEvidenceDraft, Database, DelegationFence, DelegationState, FailoverDecisionDraft,
+    FinishOutcome, HandoverDraft, LeaseProof, MAX_ACTIVE_COMPRESSION_SIGNALS,
+    MAX_COMPRESSION_SIGNALS_PER_TASK, PricingSnapshotDraft, ReplayOutcome, RotationDraft, StepKind,
+    StepOutcomeInput, StorageError, WaitRequest,
 };
 use serde_json::{Value, json};
 
@@ -486,7 +487,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 4);
+    assert_eq!(trace.contract_version, 5);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1079,7 +1080,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 4);
+    assert_eq!(report.contract_version, 5);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1356,7 +1357,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 4);
+    assert_eq!(export.contract_version, 5);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2577,6 +2578,32 @@ fn missing_policy_table_or_audit_log_fails_closed_with_telemetry_schema() {
 }
 
 #[test]
+fn missing_compression_signal_tables_fail_closed_with_telemetry_schema() {
+    for table in [
+        "context_compression_signals",
+        "context_compression_saturations",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db_path, db, _clock) = build_fixture(&dir);
+        let connection = rusqlite::Connection::open(&db_path).expect("second connection");
+        connection
+            .execute(&format!("DROP TABLE {table}"), [])
+            .expect("drop signal table");
+        drop(connection);
+        assert_eq!(
+            storage_label(db.task_usage_report(PROJECT, TASK)),
+            "telemetry_schema",
+            "{table}"
+        );
+        assert_eq!(
+            storage_label(db.task_trace(PROJECT, TASK, 10)),
+            "telemetry_schema",
+            "{table}"
+        );
+    }
+}
+
+#[test]
 fn schema_34_upgrade_adds_empty_policy_table_and_preserves_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("upgrade-34.sqlite");
@@ -2803,7 +2830,7 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(table_count(&db_path, "events"), events);
     assert_eq!(table_count(&db_path, "audit_log"), audit);
     assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
-    assert_eq!(model.contract_version, 4);
+    assert_eq!(model.contract_version, 5);
     assert_eq!(model.validate(), Ok(()));
     let text = serde_json::to_string(&model).expect("json");
     assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
@@ -2981,5 +3008,140 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(
         storage_label(db.project_analytics_read_model(&request)),
         "telemetry_payload"
+    );
+}
+
+#[test]
+fn usage_report_counts_active_compression_signals_and_applying_markers_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clock = StepClock::new(T);
+    let empty = Redactor::empty();
+    let mut db = open_db(&dir.path().join("signals.sqlite"), &clock);
+    db.create_task(PROJECT, "task-1", &clock, &empty)
+        .expect("task-1");
+    db.create_task(PROJECT, "task-2", &clock, &empty)
+        .expect("task-2");
+    db.create_task(OTHER, "task-3", &clock, &empty)
+        .expect("task-3");
+    let signals = |db: &Database, task: &str| {
+        db.task_usage_report(PROJECT, task)
+            .expect("report")
+            .compression_signals
+    };
+    assert_eq!(
+        signals(&db, "task-1"),
+        impkeeper_core::telemetry::LabelledCount::calculated(0)
+    );
+
+    // One active signal and one cleared signal: only the active one counts and
+    // it counts for every task of the project.
+    fn signal<'a>(task: &'a str, model: &'a str, action: &'a str) -> CompressionSignalDraft<'a> {
+        CompressionSignalDraft {
+            project_id: PROJECT,
+            task_id: task,
+            model,
+            action,
+            actor: "host",
+        }
+    }
+    db.report_compression_incompatibility(signal("task-1", "model-a", "run_tests"), &clock, &empty)
+        .expect("active signal");
+    db.report_compression_incompatibility(signal("task-1", "model-a", "read_file"), &clock, &empty)
+        .expect("cleared signal");
+    db.clear_compression_signal(PROJECT, "model-a", "read_file", "owner", &clock, &empty)
+        .expect("clear signal");
+    assert_eq!(signals(&db, "task-1").value, Some(1));
+    assert_eq!(signals(&db, "task-2").value, Some(1));
+    assert_eq!(
+        db.task_usage_report(OTHER, "task-3")
+            .expect("other report")
+            .compression_signals
+            .value,
+        Some(0)
+    );
+
+    // Task saturation: the refused report stores the task marker, which
+    // applies to that task only; project signals still count for both tasks.
+    for index in 1..MAX_COMPRESSION_SIGNALS_PER_TASK {
+        db.report_compression_incompatibility(
+            signal("task-1", "model-a", &format!("action-{index}")),
+            &clock,
+            &empty,
+        )
+        .expect("task signal");
+    }
+    assert!(
+        db.report_compression_incompatibility(
+            signal("task-1", "model-a", "one-more"),
+            &clock,
+            &empty,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        signals(&db, "task-1").value,
+        Some(u64::from(MAX_COMPRESSION_SIGNALS_PER_TASK) + 1)
+    );
+    assert_eq!(
+        signals(&db, "task-2").value,
+        Some(u64::from(MAX_COMPRESSION_SIGNALS_PER_TASK))
+    );
+    db.clear_compression_saturation(PROJECT, Some("task-1"), "owner", &clock, &empty)
+        .expect("clear task marker");
+    assert_eq!(
+        signals(&db, "task-1").value,
+        Some(u64::from(MAX_COMPRESSION_SIGNALS_PER_TASK))
+    );
+
+    // Project saturation: fill the project to its active-signal bound, then a
+    // refused report stores the project marker, which counts for every task.
+    let mut index = MAX_COMPRESSION_SIGNALS_PER_TASK;
+    let mut task_index = 2;
+    while index < MAX_ACTIVE_COMPRESSION_SIGNALS {
+        let task = format!("fill-{task_index}");
+        db.create_task(PROJECT, &task, &clock, &empty)
+            .expect("fill task");
+        for slot in 0..MAX_COMPRESSION_SIGNALS_PER_TASK {
+            let action = format!("fill-{index}-{slot}");
+            db.report_compression_incompatibility(
+                CompressionSignalDraft {
+                    project_id: PROJECT,
+                    task_id: &task,
+                    model: "model-b",
+                    action: &action,
+                    actor: "host",
+                },
+                &clock,
+                &empty,
+            )
+            .expect("project signal");
+            index += 1;
+        }
+        task_index += 1;
+    }
+    assert!(
+        db.report_compression_incompatibility(
+            signal("task-2", "model-b", "over-bound"),
+            &clock,
+            &empty,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        signals(&db, "task-2").value,
+        Some(u64::from(MAX_ACTIVE_COMPRESSION_SIGNALS) + 1)
+    );
+    assert_eq!(
+        db.task_usage_report(OTHER, "task-3")
+            .expect("other report")
+            .compression_signals
+            .value,
+        Some(0)
+    );
+    db.clear_compression_saturation(PROJECT, None, "owner", &clock, &empty)
+        .expect("clear project marker");
+    assert_eq!(
+        signals(&db, "task-2").value,
+        Some(u64::from(MAX_ACTIVE_COMPRESSION_SIGNALS))
     );
 }

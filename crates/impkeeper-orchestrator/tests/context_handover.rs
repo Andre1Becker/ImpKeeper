@@ -1,14 +1,16 @@
 use std::path::{Path, PathBuf};
 
+use impkeeper_context::{MAX_FILTER_BYTES, detect_category};
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::event::EventType;
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::TaskStatus;
 use impkeeper_orchestrator::{
-    AttemptMode, CheckpointDraft, ContextEntryDraft, ContextHandoverDraft, HOST_AUTHORITY_KINDS,
-    HandoverKind, Orchestrator, OrchestratorError, RotationReason, RotationResource,
-    rotation_reason_allowed,
+    ActionOutput, ActionOutputDraft, AttemptMode, CheckpointDraft, CompressionRequestDraft,
+    CompressionResult, CompressionSignalDraft, ContextEntryDraft, ContextHandoverDraft,
+    HOST_AUTHORITY_KINDS, HandoverKind, Orchestrator, OrchestratorError, RotationReason,
+    RotationResource, rotation_reason_allowed,
 };
 use impkeeper_storage::{
     CONTEXT_ENGINE_SCHEMA_REASON, MIGRATIONS, NewEffect, ReplayOutcome, StorageError,
@@ -1728,4 +1730,155 @@ fn context_handover_refuses_invalid_shapes_notes_and_redactors() {
         )),
         "handover_context"
     );
+}
+
+#[test]
+fn active_compression_signal_preserves_protected_context_across_rotation_and_handover() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = open_orch(&dir.path().join("db.sqlite"), &clock);
+    create_task(&mut orch, &clock, "task-1");
+    let (checkpoint_version, task_version) =
+        pause_with_checkpoint(&mut orch, &clock, &redactor, "task-1");
+
+    // The target model reported the handover context unusable when compressed.
+    orch.report_compression_incompatibility(
+        CompressionSignalDraft {
+            project_id: PROJECT,
+            task_id: "task-1",
+            model: "target-model",
+            action: "handover_context",
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("signal");
+
+    let authority = [ContextEntryDraft {
+        kind: "objective",
+        content: "keep the protected context",
+    }];
+    let semantic: [ContextEntryDraft<'_>; 0] = [];
+    let outcome = orch
+        .context_handover_task(
+            ContextHandoverDraft {
+                project_id: PROJECT,
+                task_id: "task-1",
+                expected_task_version: task_version,
+                kind: "provider_change",
+                source_provider: "anthropic",
+                source_model: "source-model",
+                target_provider: "anthropic",
+                target_model: "target-model",
+                source_session: "session-a",
+                target_session: "session-b",
+                checkpoint_version,
+                target_context_tokens: Some(100_000),
+                actor: "owner",
+                note: "provider change",
+                rotation_reason: RotationReason::ProviderChange,
+                resource: RotationResource {
+                    tokens_before: 400,
+                    tokens_after: 200,
+                },
+                authority_entries: &authority,
+                semantic_entries: &semantic,
+                loss_notes: &[],
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("rotation and handover");
+    let floor = protected_context_floor(&outcome.snapshot.entries);
+    assert_eq!(outcome.protected_context_floor, floor);
+    assert_eq!(
+        orch.list_context_rotations(PROJECT, "task-1")
+            .expect("rotations")
+            .len(),
+        1
+    );
+    let continuation = orch
+        .context_continuation(PROJECT, "task-1", "anthropic", "target-model", Some(floor))
+        .expect("continuation");
+    assert_eq!(continuation.entries, outcome.snapshot.entries);
+    assert_eq!(continuation.protected_context_floor, floor);
+    assert!(continuation.entries.iter().any(|entry| {
+        entry.kind == "objective" && entry.content == "keep the protected context"
+    }));
+    let rendered = continuation
+        .entries
+        .iter()
+        .map(|entry| format!("{}: {}", entry.kind, entry.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // With the signal the gate delivers the rendered context unchanged.
+    let suppressed = orch
+        .compress_action_output(ActionOutputDraft {
+            project_id: PROJECT,
+            task_id: "task-1",
+            model: "target-model",
+            action: "handover_context",
+            category: detect_category(&rendered),
+            content: &rendered,
+            max_bytes: MAX_FILTER_BYTES,
+        })
+        .expect("action output");
+    assert_eq!(
+        suppressed,
+        ActionOutput::Uncompressed {
+            content: rendered.clone()
+        }
+    );
+    // The semantic gate is suppressed too: no counter, no new rotation.
+    assert_eq!(
+        orch.request_semantic_compression(
+            CompressionRequestDraft {
+                project_id: PROJECT,
+                task_id: "task-1",
+                model: "target-model",
+                action: "handover_context",
+                resource: RotationResource {
+                    tokens_before: 900,
+                    tokens_after: 300,
+                },
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("semantic request"),
+        CompressionResult::Suppressed
+    );
+    assert_eq!(
+        orch.compression_request_state(PROJECT, "task-1")
+            .expect("state"),
+        0
+    );
+    assert_eq!(
+        orch.list_context_rotations(PROJECT, "task-1")
+            .expect("rotations")
+            .len(),
+        1
+    );
+
+    // Positive control: a model without a signal still gets the deterministic filter.
+    let compressed = orch
+        .compress_action_output(ActionOutputDraft {
+            project_id: PROJECT,
+            task_id: "task-1",
+            model: "other-model",
+            action: "handover_context",
+            category: detect_category(&rendered),
+            content: &rendered,
+            max_bytes: MAX_FILTER_BYTES,
+        })
+        .expect("action output");
+    match compressed {
+        ActionOutput::Compressed { filtered } => {
+            assert!(filtered.text.contains("keep the protected context"));
+        }
+        other => panic!("expected compressed output, got {other:?}"),
+    }
 }
