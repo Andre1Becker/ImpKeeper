@@ -96,6 +96,7 @@ fn candidate(
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     }
 }
 
@@ -1337,7 +1338,7 @@ fn explanation_validation_rollback_and_schema_upgrade() {
 
     let mut upgraded = Database::open(&db_path).unwrap();
     let applied = upgraded.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 33);
+    assert_eq!(applied.len(), 34);
     assert_eq!(applied[0].name, "0016_route_scope_policy");
     assert_eq!(applied[1].name, "0017_route_health_clock");
     assert_eq!(applied[2].name, "0018_context_engine");
@@ -1352,7 +1353,7 @@ fn explanation_validation_rollback_and_schema_upgrade() {
     assert_eq!(applied[12].name, "0028_extension_workers");
     assert_eq!(applied[13].version, 29);
     assert_eq!(applied[13].name, "0029_extension_hooks_workflows");
-    assert_eq!(upgraded.schema_version().unwrap(), 48);
+    assert_eq!(upgraded.schema_version().unwrap(), 49);
     assert_eq!(
         upgraded.get_task(PROJECT, "legacy-task").unwrap().status,
         TaskStatus::Running

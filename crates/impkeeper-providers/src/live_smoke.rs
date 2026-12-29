@@ -53,7 +53,10 @@ pub fn provider_error_failure_kind(error: &ProviderError) -> &'static str {
     match error {
         ProviderError::ConsentRequired => "consent_required",
         ProviderError::ExperimentalOptInRequired => "experimental_opt_in_required",
-        ProviderError::ProjectPolicyDenied(_) => "project_policy_denied",
+        // Unreachable for the built-in `public` prompt.
+        ProviderError::ProjectPolicyDenied(_) | ProviderError::DisclosureRefused(_) => {
+            "project_policy_denied"
+        }
         ProviderError::PinnedModelMismatch => "pinned_model_mismatch",
         ProviderError::UnsupportedFeature(_) => "unsupported_feature",
         ProviderError::RequestInvalid(_) => "request_invalid",

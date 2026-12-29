@@ -47,6 +47,7 @@ use impkeeper_security::approvals::{
     ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
 };
 use impkeeper_security::broker::Broker;
+use impkeeper_security::disclosure::{DataClass, DisclosureProfile, check_disclosure};
 use impkeeper_security::policy::{PolicyEngine, RiskTier};
 use impkeeper_storage::{
     AttemptMode, ClaimedTask, ContextEntryDraft, CostEvidenceDraft, DelegationFence, FinishOutcome,
@@ -127,6 +128,23 @@ impl ProviderRuntimeGate for LoopbackFixtureGate {
 
     fn project_constraints(&self, _project_id: &str) -> Option<ProjectConstraints> {
         None
+    }
+
+    /// The fixture endpoint is loopback-only, so nothing leaves the host.
+    fn disclosure_profile(
+        &self,
+        _provider: ProviderKind,
+        _account_id: &str,
+        _model_id: &str,
+        _model_version: &str,
+    ) -> Option<DisclosureProfile> {
+        Some(DisclosureProfile {
+            region: "local".into(),
+            retention: "none".into(),
+            training_use: "none".into(),
+            source: "built-in loopback fixture".into(),
+            source_date: "2026-12-29".into(),
+        })
     }
 }
 
@@ -928,6 +946,7 @@ pub(crate) fn provider_failure(err: &ProviderError) -> (ErrorKind, &'static str)
         ProviderError::ProjectPolicyDenied(_) => {
             (ErrorKind::InvalidRequest, "provider_policy_denied")
         }
+        ProviderError::DisclosureRefused(label) => (ErrorKind::InvalidRequest, label),
         ProviderError::PinnedModelMismatch => (ErrorKind::InvalidRequest, "pinned_model_mismatch"),
         ProviderError::UnsupportedFeature(_) => (ErrorKind::InvalidRequest, "unsupported_feature"),
         ProviderError::RequestInvalid(_) => (ErrorKind::InvalidRequest, "invalid_request"),
@@ -1198,6 +1217,39 @@ fn runner_client(
     )
 }
 
+fn runtime_gate(
+    auth: &RunnerProviderAuth,
+    model_id: &str,
+    model_version: &str,
+) -> Arc<dyn ProviderRuntimeGate> {
+    match auth {
+        RunnerProviderAuth::LoopbackFixture => Arc::new(LoopbackFixtureGate {
+            model_id: model_id.to_string(),
+            model_version: model_version.to_string(),
+        }),
+        RunnerProviderAuth::Broker { gate, .. }
+        | RunnerProviderAuth::BrokerLoopbackTls { gate, .. }
+        | RunnerProviderAuth::BrokerHttps { gate, .. } => Arc::clone(gate),
+    }
+}
+
+/// Marks every target whose terms do not carry project data, so failover
+/// selection and the quota wake never count it.
+pub(crate) fn refuse_undisclosed(auth: &RunnerProviderAuth, candidates: &mut [RouteCandidate]) {
+    for candidate in candidates {
+        let gate = runtime_gate(auth, &candidate.model, &candidate.model_version);
+        // The key the call itself is checked under: the runner has one adapter.
+        let profile = gate.disclosure_profile(
+            ProviderKind::OpenAiCompatible,
+            &candidate.account_id,
+            &candidate.model,
+            &candidate.model_version,
+        );
+        candidate.disclosure_refused =
+            check_disclosure(DataClass::default(), profile.as_ref()).is_err();
+    }
+}
+
 /// Provider client and call identity of one invocation; chat replies use the
 /// same credential source, consent gate and runner identity.
 pub(crate) fn provider_client(
@@ -1217,23 +1269,20 @@ pub(crate) fn provider_client(
         credential_ref: Some(active.credential_ref.clone()),
         credential_state: CredentialState::Valid,
         workflow: None,
+        // Project data is `confidential`, the only class a project can have.
+        data_class: DataClass::default(),
     };
-    let (credentials, gate): (Arc<dyn CredentialSource>, Arc<dyn ProviderRuntimeGate>) = match auth
-    {
-        RunnerProviderAuth::LoopbackFixture => (
-            Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
-            Arc::new(LoopbackFixtureGate {
-                model_id: active.model_id.clone(),
-                model_version: active.model_version.clone(),
-            }),
-        ),
-        RunnerProviderAuth::Broker { broker, gate, .. }
-        | RunnerProviderAuth::BrokerLoopbackTls { broker, gate, .. }
-        | RunnerProviderAuth::BrokerHttps { broker, gate, .. } => (
-            Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
-            Arc::clone(gate),
-        ),
+    let credentials: Arc<dyn CredentialSource> = match auth {
+        RunnerProviderAuth::LoopbackFixture => {
+            Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE))
+        }
+        RunnerProviderAuth::Broker { broker, .. }
+        | RunnerProviderAuth::BrokerLoopbackTls { broker, .. }
+        | RunnerProviderAuth::BrokerHttps { broker, .. } => {
+            Arc::new(BrokerCredentialSource::new(Arc::clone(broker)))
+        }
     };
+    let gate = runtime_gate(auth, &active.model_id, &active.model_version);
     let transport: Arc<dyn Transport> = match auth {
         RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
         | RunnerProviderAuth::BrokerHttps { transport, .. } => Arc::new(transport.clone()),
@@ -2489,6 +2538,19 @@ fn run_fresh(
         return Ok(out);
     }
 
+    if let Some(label) = disclosure_refusal(provider_failure_label.get()) {
+        return block_undisclosed(
+            orch,
+            request,
+            label,
+            proof,
+            out,
+            clock.as_ref(),
+            redactor,
+            &idem_key,
+        );
+    }
+
     if result.outcome == Outcome::Completed && confirmed.get() {
         let Some(answer) = result.answer.clone().filter(|value| !value.is_empty()) else {
             return finish_failed(
@@ -2723,6 +2785,18 @@ fn run_continue(
             orch, request, stop, claimed, clock, redactor, &idem_key, out,
         );
     }
+    if let Some(label) = disclosure_refusal(provider_failure_label.get()) {
+        return block_undisclosed(
+            orch,
+            request,
+            label,
+            proof,
+            out,
+            clock.as_ref(),
+            redactor,
+            &idem_key,
+        );
+    }
     finish_continuation(
         orch,
         request,
@@ -2737,6 +2811,42 @@ fn run_continue(
         failover_scheduled,
         claimed,
     )
+}
+
+/// Pauses a task whose provider call the disclosure check refused (Q278): it
+/// blocks with the content-free label, and a resume checks again.
+#[allow(clippy::too_many_arguments)]
+fn block_undisclosed(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    label: &str,
+    proof: LeaseProof<'_>,
+    mut out: RunnerOutcome,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+    idem_key: &str,
+) -> Result<RunnerOutcome, RunnerError> {
+    let Some(blocked) = orch.database_mut().block_claimed_task(
+        request.project_id,
+        request.task_id,
+        proof.lease_epoch,
+        label,
+        clock,
+        redactor,
+    )?
+    else {
+        return released_outcome(orch, request, out, idem_key);
+    };
+    out.outcome = "failed";
+    out.reason = Some(label.to_string());
+    out.status = Some(blocked.status.as_str().to_string());
+    out.task_version = Some(blocked.version);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
+}
+
+fn disclosure_refusal(label: Option<&'static str>) -> Option<&'static str> {
+    label.filter(|label| label.starts_with("disclosure_"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3338,6 +3448,8 @@ fn invoke_failure_handler(
         .filter(|reset| *reset > now && wait_attempt < failover.wait_policy.max_attempts);
     let refs = TaskAuthorityRefs::default();
     let mut random = DeterministicRandom::new(u64::from(wait_attempt) + 1);
+    let mut candidates = failover.candidates.to_vec();
+    refuse_undisclosed(&request.provider_auth, &mut candidates);
     let draft = ProviderFailureDraft {
         project_id: request.project_id,
         task_id: request.task_id,
@@ -3351,7 +3463,7 @@ fn invoke_failure_handler(
         wait_policy: failover.wait_policy,
         wait_limit_seconds: failover.wait_limit_seconds,
         wait_resume_policy: failover.wait_resume_policy,
-        candidates: failover.candidates,
+        candidates: &candidates,
         requirements: failover.requirements,
         handover: Some(handover_fields),
         decision_note: failover.decision_note,

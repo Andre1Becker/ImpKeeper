@@ -6,6 +6,7 @@ use std::sync::MutexGuard;
 use std::sync::{Arc, Mutex};
 
 use impkeeper_core::clock::Clock;
+use impkeeper_security::disclosure::DisclosureProfile;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -474,6 +475,16 @@ pub trait ProviderRuntimeGate: Send + Sync {
     ) -> bool;
     fn experimental_opt_in(&self, provider: ProviderKind, account_id: &str) -> bool;
     fn project_constraints(&self, project_id: &str) -> Option<ProjectConstraints>;
+    /// The recorded terms of a route model. `None` carries no project data.
+    fn disclosure_profile(
+        &self,
+        _provider: ProviderKind,
+        _account_id: &str,
+        _model_id: &str,
+        _model_version: &str,
+    ) -> Option<DisclosureProfile> {
+        None
+    }
 }
 
 #[derive(Debug, Default)]
@@ -509,6 +520,20 @@ pub enum RegistryError {
     Serialization(#[from] serde_json::Error),
     #[error("invalid registry value: {0}")]
     InvalidValue(String),
+}
+
+/// Bounds a profile and refuses values shaped like a credential. The error is
+/// the name of the refused field.
+pub fn validate_disclosure_profile(profile: &DisclosureProfile) -> Result<(), &'static str> {
+    profile.validate()?;
+    for (field, value) in [
+        ("region", &profile.region),
+        ("retention", &profile.retention),
+        ("source", &profile.source),
+    ] {
+        impkeeper_storage::registry::screen(value).map_err(|_| field)?;
+    }
+    Ok(())
 }
 
 pub struct CapabilityRegistry {
@@ -894,6 +919,72 @@ impl CapabilityRegistry {
         Ok(())
     }
 
+    /// Records what an operator sourced about a catalogued route model,
+    /// replacing an earlier profile. `false` means the model is not
+    /// catalogued and nothing was written.
+    pub fn record_disclosure_profile(
+        &self,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+        profile: &DisclosureProfile,
+    ) -> Result<bool, RegistryError> {
+        validate_disclosure_profile(profile)
+            .map_err(|field| RegistryError::InvalidValue(format!("disclosure {field}")))?;
+        let now = self.clock.now_unix_seconds();
+        let conn = self.conn.lock().expect("registry lock");
+        let written = conn.execute(
+            "INSERT OR REPLACE INTO provider_disclosure_profiles
+                (provider, account_id, model_id, model_version, region, retention,
+                 training_use, source, source_date, recorded_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+             WHERE EXISTS(SELECT 1 FROM provider_catalog_snapshots
+                 WHERE provider = ?1 AND account_id = ?2 AND model_id = ?3
+                   AND model_version = ?4)",
+            params![
+                provider.as_str(),
+                account_id,
+                model_id,
+                model_version,
+                profile.region,
+                profile.retention,
+                profile.training_use,
+                profile.source,
+                profile.source_date,
+                now
+            ],
+        )?;
+        Ok(written == 1)
+    }
+
+    pub fn recorded_disclosure(
+        &self,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+    ) -> Result<Option<DisclosureProfile>, RegistryError> {
+        let conn = self.conn.lock().expect("registry lock");
+        Ok(conn
+            .query_row(
+                "SELECT region, retention, training_use, source, source_date
+                 FROM provider_disclosure_profiles
+                 WHERE provider = ?1 AND account_id = ?2 AND model_id = ?3 AND model_version = ?4",
+                params![provider.as_str(), account_id, model_id, model_version],
+                |row| {
+                    Ok(DisclosureProfile {
+                        region: row.get(0)?,
+                        retention: row.get(1)?,
+                        training_use: row.get(2)?,
+                        source: row.get(3)?,
+                        source_date: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub fn consent_decision(
         &self,
         provider: ProviderKind,
@@ -1254,6 +1345,18 @@ impl ProviderRuntimeGate for CapabilityRegistry {
 
     fn project_constraints(&self, project_id: &str) -> Option<ProjectConstraints> {
         self.project_constraints(project_id).ok().flatten()
+    }
+
+    fn disclosure_profile(
+        &self,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+    ) -> Option<DisclosureProfile> {
+        self.recorded_disclosure(provider, account_id, model_id, model_version)
+            .ok()
+            .flatten()
     }
 }
 

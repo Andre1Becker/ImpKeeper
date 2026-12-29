@@ -14,6 +14,7 @@ use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 use impkeeper_security::broker::{
     Broker, BrokerError, BrokerHttpResponse, BrokerTarget, CredentialRequest,
 };
+use impkeeper_security::disclosure::{DataClass, check_disclosure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialState {
@@ -33,6 +34,9 @@ pub struct CallContext {
     pub credential_ref: Option<String>,
     pub credential_state: CredentialState,
     pub workflow: Option<String>,
+    /// Class of the data this call sends (Q278). Use the default,
+    /// `confidential`, for anything not classified.
+    pub data_class: DataClass,
 }
 
 impl CallContext {
@@ -47,6 +51,8 @@ impl CallContext {
             credential_ref: Some("provider-key".into()),
             credential_state: CredentialState::Valid,
             workflow: None,
+            // Fixture prompts are synthetic.
+            data_class: DataClass::Public,
         }
     }
 }
@@ -192,6 +198,10 @@ pub enum ProviderError {
     ExperimentalOptInRequired,
     #[error("project policy denies provider: {0}")]
     ProjectPolicyDenied(&'static str),
+    /// The route's disclosure profile does not carry the data class; holds a
+    /// fixed label naming the class and the profile field.
+    #[error("disclosure refused: {0}")]
+    DisclosureRefused(&'static str),
     #[error("pinned model mismatch")]
     PinnedModelMismatch,
     #[error("unsupported feature: {0}")]
@@ -248,7 +258,12 @@ pub(crate) fn enforce_project_and_consent(
     if !gate.is_model_enabled(kind, &context.account_id, model_id, model_version) {
         return Err(ProviderError::ConsentRequired);
     }
-    Ok(())
+    check_disclosure(
+        context.data_class,
+        gate.disclosure_profile(kind, &context.account_id, model_id, model_version)
+            .as_ref(),
+    )
+    .map_err(ProviderError::DisclosureRefused)
 }
 
 pub struct ProviderClient {

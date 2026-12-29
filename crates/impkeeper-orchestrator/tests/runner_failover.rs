@@ -162,6 +162,17 @@ fn broker_fixture(dir: &Path, clock: &Arc<FixedClock>) -> Arc<Broker> {
     ))
 }
 
+/// Terms that let the loopback route carry `confidential` project data.
+fn fixture_disclosure() -> impkeeper_security::disclosure::DisclosureProfile {
+    impkeeper_security::disclosure::DisclosureProfile {
+        region: "local".into(),
+        retention: "none".into(),
+        training_use: "none".into(),
+        source: "loopback fixture".into(),
+        source_date: "2026-12-29".into(),
+    }
+}
+
 fn registry_fixture(dir: &Path, clock: &Arc<FixedClock>) -> Arc<CapabilityRegistry> {
     let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
     let registry = Arc::new(
@@ -183,6 +194,15 @@ fn registry_fixture(dir: &Path, clock: &Arc<FixedClock>) -> Arc<CapabilityRegist
                 }]),
             )
             .expect("apply refresh");
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                account,
+                model,
+                MODEL_VERSION,
+                &fixture_disclosure(),
+            )
+            .expect("record disclosure profile");
         registry
             .decide_consent(
                 ProviderKind::OpenAiCompatible,
@@ -658,6 +678,7 @@ fn candidate(account: &str, model: &str, fallback_billed: bool) -> RouteCandidat
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed,
+        disclosure_refused: false,
     }
 }
 
@@ -3866,4 +3887,184 @@ fn refused_wake_runs_later_work_and_the_same_loop_completes_after_the_quota_retu
     assert_eq!(reads.load(Ordering::SeqCst), 2, "one read per task");
     assert_eq!(routes.server_a.request_count(), 5);
     assert_eq!(routes.server_b.request_count(), 0);
+}
+
+#[test]
+fn fallback_to_an_unsourced_target_is_excluded_without_a_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-disclosure.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server_a = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        quota_error_response(),
+    ]);
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, server_a.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    assert!(
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT_B,
+                MODEL_B,
+                MODEL_VERSION,
+                &Default::default(),
+            )
+            .expect("withdraw B")
+    );
+    let base_url_a = server_a.base_url();
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        &base_url_a,
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::new(AtomicU32::new(0))),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run task");
+
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(server_a.request_count(), 2);
+    assert_eq!(server_b.request_count(), 0);
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert!(decisions[0].selected_provider.is_none());
+    assert!(decisions[0].exclusions.iter().any(|exclusion| {
+        exclusion.reason == "disclosure_not_allowed" && exclusion.model == MODEL_B
+    }));
+}
+
+#[test]
+fn quota_wake_does_not_count_an_unsourced_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-wake-disclosure.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    // The third answer is there: a wrong wake would reach it.
+    let server_a = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        quota_error_response(),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, server_a.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let record_b = |profile| {
+        assert!(
+            registry
+                .record_disclosure_profile(
+                    ProviderKind::OpenAiCompatible,
+                    ACCOUNT_B,
+                    MODEL_B,
+                    MODEL_VERSION,
+                    &profile,
+                )
+                .expect("record B")
+        );
+    };
+    record_b(Default::default());
+    let base_url_a = server_a.base_url();
+    let base_url_b = server_b.base_url();
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, false),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let reads = Arc::new(AtomicU32::new(0));
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 100, clock.as_ref());
+    let request = runner_request_for(
+        &root,
+        &base_url_a,
+        &broker,
+        &registry,
+        Some(quota_wake_failover(
+            &candidates,
+            &requirements,
+            &routes,
+            &policy,
+        )),
+    );
+    let outcome = run_next_task(
+        &mut orch,
+        &request,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run task");
+    assert_eq!(outcome.status.as_deref(), Some("waiting_for_quota"));
+    let due = orch
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task")
+        .next_eligible_at
+        .expect("due time");
+    fixed.set(due);
+
+    let tick = |orch: &mut Orchestrator| {
+        run_service_tick(
+            orch,
+            &root,
+            &base_url_a,
+            &broker,
+            &registry,
+            Some(quota_wake_failover(
+                &candidates,
+                &requirements,
+                &routes,
+                &policy,
+            )),
+            None,
+            clock.clone(),
+            &redactor,
+            &reads,
+        )
+    };
+    let refused = tick(&mut orch);
+    assert_eq!(refused.ticks[0].kind, "skipped");
+    let still = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(still.status, TaskStatus::WaitingForQuota);
+    assert_eq!(server_a.request_count(), 2);
+    assert_eq!(server_b.request_count(), 0);
+
+    // With terms for B the same tick wakes the task: only they were missing.
+    record_b(fixture_disclosure());
+    let woke = tick(&mut orch);
+    assert_eq!(woke.ticks[0].kind, "ran");
+    assert_eq!(server_a.request_count(), 3);
+    assert_eq!(server_b.request_count(), 0);
 }

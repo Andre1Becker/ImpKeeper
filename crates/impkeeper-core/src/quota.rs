@@ -182,7 +182,7 @@ quota_enum!(ResetWindow {
 });
 
 /// Fixed order in which route evaluation reports exclusion reasons.
-pub const FIXED_EXCLUSION_REASONS: [&str; 16] = [
+pub const FIXED_EXCLUSION_REASONS: [&str; 17] = [
     "policy_local_only",
     "provider_not_allowed",
     "pin_required",
@@ -198,6 +198,7 @@ pub const FIXED_EXCLUSION_REASONS: [&str; 16] = [
     "persistent_fault",
     "paid_fallback_not_authorized",
     "budget_insufficient",
+    "disclosure_not_allowed",
     "quota_exhausted",
 ];
 

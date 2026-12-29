@@ -18,6 +18,9 @@ Round 22 Q278 fixes the classes `public`, `internal`, `confidential`, `personal`
 
 ## Consequences
 
+- The provider route file is unchanged: a profile describes a route model and lives in the registry beside its consent, so it cannot be supplied by the file that selects the route.
+- The pause is the existing `blocked` status, not `waiting`: waiting reasons are a fixed set with automatic wake rules, and no timer can supply missing terms.
+- Existing registries, route files and `scripts/mvp` live runs keep working only after `disclose`; test fixtures record a loopback profile.
 - Every brokered route is paused for project data until an operator records a profile, including routes that already have consent.
 - A profile states what the operator sourced; ImpKeeper does not verify it, and it is not bound to the endpoint host.
 - A profile with training use other than `none` cannot carry project data at all. Relaxing this needs a new owner decision.

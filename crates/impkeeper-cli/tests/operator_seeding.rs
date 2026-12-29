@@ -247,6 +247,27 @@ impl Seed {
         args
     }
 
+    /// `disclose` with terms that carry `confidential` project data.
+    fn disclose(&self) -> Vec<String> {
+        let mut args = self.consent("disclose", MODEL);
+        args.extend(
+            [
+                "--region",
+                "local",
+                "--retention",
+                "none",
+                "--training-use",
+                "none",
+                "--source",
+                "loopback fixture",
+                "--source-date",
+                "2026-12-29",
+            ]
+            .map(String::from),
+        );
+        args
+    }
+
     fn consent_list(&self) -> Vec<String> {
         vec![
             "provider-consent".into(),
@@ -1184,6 +1205,7 @@ fn seed_route_with_cli(
     step(seed.consent("catalog", MODEL), None);
     if let Some(enabled) = consent {
         step(seed.consent("grant", MODEL), None);
+        step(seed.disclose(), None);
         if !enabled {
             step(seed.consent("revoke", MODEL), None);
         }
@@ -1358,6 +1380,7 @@ fn cli_only_seeding_runs_provider_route_to_cited_answer() {
             "vault_credential_store_requested",
             "provider_catalog_requested",
             "model_consent_grant_requested",
+            "disclosure_profile_requested",
         ])
     );
     assert!(actions.iter().any(|(action, _)| action == "grant_created"));
@@ -2324,6 +2347,26 @@ fn setup_with_a_provider_section_lets_serve_complete_a_task() {
     assert!(written.get("failover").is_none());
     assert!(!manifest.contains(SECRET));
 
+    // Setup records consent only. The route's terms are unknown until the
+    // operator sources them, so project data would not be sent yet.
+    let disclosed = cli(&[
+        strings(&["provider-consent", "disclose", "--capability-db"]),
+        vec![written["capability_db"].as_str().expect("path").to_string()],
+        vec!["--audit-db".into(), path_arg(&dir.join("audit.db"))],
+        strings(&["--account-id", ACCOUNT, "--model", MODEL]),
+        strings(&["--model-version", MODEL_VERSION, "--actor", "owner"]),
+        strings(&["--note", "terms read", "--region", "local"]),
+        strings(&["--retention", "none", "--training-use", "none"]),
+        strings(&[
+            "--source",
+            "loopback fixture",
+            "--source-date",
+            "2026-12-29",
+        ]),
+    ]
+    .concat());
+    assert!(disclosed.success(), "{}", disclosed.stderr);
+
     let out = cli(&[
         strings(&[
             "serve",
@@ -2449,4 +2492,51 @@ fn a_refused_provider_section_writes_nothing() {
     );
     assert_eq!(entries(dir), before);
     transcript.assert_clean(&[SECRET, PASSPHRASE, REPLACED_SECRET]);
+}
+
+#[test]
+fn disclose_validates_before_any_write_and_audits_field_names_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seed = Seed::new(dir.path());
+    assert!(cli(&seed.consent("catalog", MODEL)).success());
+    let audited = seed.audit_actions().len();
+
+    let mut invalid = seed.consent("disclose", MODEL);
+    invalid.extend(["--training-use".into(), "sometimes".into()]);
+    assert_refused(
+        &cli(&invalid),
+        "invalid provider-consent input: training_use",
+    );
+    let mut token = seed.consent("disclose", MODEL);
+    token.extend(["--source".into(), format!("ghp_{}", "a".repeat(36))]);
+    assert_refused(&cli(&token), "invalid provider-consent input: source");
+    assert_eq!(seed.audit_actions().len(), audited);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let profile = || {
+        CapabilityRegistry::open(&seed.capability, clock.clone())
+            .expect("registry")
+            .recorded_disclosure(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT,
+                MODEL,
+                MODEL_VERSION,
+            )
+            .expect("read")
+    };
+    assert_eq!(profile(), None);
+
+    // Everything omitted is stored as `unknown`.
+    let mut partial = seed.consent("disclose", MODEL);
+    partial.extend(["--region".into(), "eu-central-canary".into()]);
+    let recorded = cli(&partial);
+    assert!(recorded.success(), "{}", recorded.stderr);
+    let stored = profile().expect("profile");
+    assert_eq!(stored.region, "eu-central-canary");
+    assert_eq!(stored.training_use, "unknown");
+    let actions = seed.audit_actions();
+    assert_eq!(actions.len(), audited + 1);
+    let row = format!("{:?}", actions.last().expect("row"));
+    assert!(row.contains("disclosure_profile_requested"), "{row}");
+    assert!(row.contains("region"), "{row}");
+    assert!(!row.contains("eu-central-canary"), "{row}");
 }

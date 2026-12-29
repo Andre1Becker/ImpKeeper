@@ -526,6 +526,7 @@ pub(crate) fn failover_candidates(
             quota: QuotaState::unknown(),
             cost_micros: 0,
             fallback_billed: route.fallback_billed,
+            disclosure_refused: false,
         })
         .collect()
 }

@@ -380,7 +380,8 @@ fn autonomy_overrides_need_confirmation_and_audit_the_previous_value() {
     state
         .execute_batch(
             "DROP TABLE autonomy_overrides;
-             DELETE FROM schema_migrations WHERE version = 48;",
+             DROP TABLE provider_disclosure_profiles;
+             DELETE FROM schema_migrations WHERE version IN (48, 49);",
         )
         .expect("older schema");
     refused(

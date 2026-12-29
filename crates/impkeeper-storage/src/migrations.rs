@@ -253,6 +253,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0048_autonomy_overrides",
         sql: include_str!("../../../migrations/0048_autonomy_overrides.sql"),
     },
+    Migration {
+        version: 49,
+        name: "0049_provider_disclosure",
+        sql: include_str!("../../../migrations/0049_provider_disclosure.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

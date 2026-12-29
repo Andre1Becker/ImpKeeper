@@ -554,6 +554,17 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Terms that let the loopback route carry `confidential` project data.
+fn fixture_disclosure() -> impkeeper_security::disclosure::DisclosureProfile {
+    impkeeper_security::disclosure::DisclosureProfile {
+        region: "local".into(),
+        retention: "none".into(),
+        training_use: "none".into(),
+        source: "loopback fixture".into(),
+        source_date: "2026-12-29".into(),
+    }
+}
+
 /// Vault, consent registry, broker grants and route file over the fixture
 /// providers; a second provider becomes the billed failover route.
 pub fn route_file(dir: &Path, tls: &Tls, routes: &[(Profile, u16)]) -> PathBuf {
@@ -604,6 +615,15 @@ pub fn route_file(dir: &Path, tls: &Tls, routes: &[(Profile, u16)]) -> PathBuf {
                 }]),
             )
             .expect("apply refresh");
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                profile.account(),
+                profile.model(),
+                "1",
+                &fixture_disclosure(),
+            )
+            .expect("record disclosure profile");
         registry
             .decide_consent(
                 ProviderKind::OpenAiCompatible,

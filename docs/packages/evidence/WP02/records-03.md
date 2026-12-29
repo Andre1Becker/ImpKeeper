@@ -38,8 +38,21 @@ Selectable project data classes, a content classifier, live sourcing of provider
 
 ### Acceptance checks
 
-Loopback-provider tests with request counts: `confidential` with an unknown profile sends nothing and blocks; an allowing profile proceeds; fallback skips or refuses a mismatched target; a resume after restart sends nothing until a profile exists; `secret` sends nothing at any profile; an unclassified value counts as `confidential`; invalid profile values are refused before the write; reasons and audit rows hold labels only.
+Loopback-provider tests with request counts: `confidential` with an unknown profile sends nothing and blocks; an allowing profile proceeds; fallback skips or refuses a mismatched target; a resume after restart sends nothing until a profile exists; `secret` sends nothing at any profile; an unclassified value counts as `confidential`; invalid profile values are refused before the write; refusal reasons hold labels only and the `disclose` audit row holds field names only (a refusal writes no audit row).
 
 ### Budget
 
 One implementation session; fixtures only, no live provider calls, no paid services.
+
+### Implementation notes
+
+- Allowed files adjusted during implementation (coordinator instruction): test fixtures that configure brokered routes now record a loopback disclosure profile; `scripts/mvp` needed no change. The [live-smoke runbook](../../../runbooks/live-smoke.md) gained the `disclose` step.
+- Gated: every `ProviderClient` call (primary, continuation resume, failover handover, chat reply, live smoke as `public`) and `DecisionClient` (fixture use only today); failover selection excludes refused targets.
+- The pause is the `blocked` status, and `resume` checks again. A quota wait whose only fallback is refused stays `waiting_for_quota`; the wake applies the same profile check.
+- Open: live sourcing of real provider terms (every brokered route blocks project data until then); selectable project data classes; profiles are not bound to the endpoint host; no product API or UI for profiles; `setup` records no profile; `scripts/mvp` live runs need `disclose` first and were not run against real routes.
+- Limit against this brief's "audit row recorded without content": a refusal writes no `audit_log` row; the label is on the task event, chat turn or failover exclusion, and only `disclose` is audited.
+- Open: `provider-consent list` does not show recorded profiles; the UI has no text for `disclosure_*` labels and shows them raw.
+- `disclosure_not_allowed` sits before `quota_exhausted`; `QUOTA_FAILOVER_CONTRACT_VERSION` stays 8 ([contract](../../../contracts/quota-failover-contracts.md) says why).
+- Review fixes: reason order (with order test), quota-wake profile check (with wake test), non-vacuous chat test, `DecisionClient` refusal test, documented audit limit.
+- `DecisionClient` checks before credential access and has no production caller. `CallContext::fixture` is `public`, so the refusal test sets the default class; a first version that did not reached the server, as the rule allows for `public`.
+- Local gates (fixtures, loopback only): `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Full `cargo test --locked --workspace --no-fail-fast`: 148 binaries, 1824 passed, 1 failed (the test-context error above). Reruns after the fix: `disclosure_gate` 4, providers `--lib` 80, security `disclosure` 3, orchestrator `runner_broker`, `runner_failover`, `quota_failover_integration`, `service_loop`, `waiting_wake` 131, CLI `operator_seeding`, `provider_route`, `provider_route_failover`, `setup_cli`, `setup_api` 91, all passed.

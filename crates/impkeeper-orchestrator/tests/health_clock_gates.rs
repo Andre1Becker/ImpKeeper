@@ -75,6 +75,7 @@ fn candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandida
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     }
 }
 
@@ -241,7 +242,7 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     );
 
     let applied = legacy.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 32);
+    assert_eq!(applied.len(), 33);
     assert_eq!(applied[0].name, "0017_route_health_clock");
     assert_eq!(applied[1].name, "0018_context_engine");
     assert_eq!(applied[2].name, "0019_context_profiles");
@@ -255,7 +256,7 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     assert_eq!(applied[11].name, "0028_extension_workers");
     assert_eq!(applied[12].version, 29);
     assert_eq!(applied[12].name, "0029_extension_hooks_workflows");
-    assert_eq!(legacy.schema_version().unwrap(), 48);
+    assert_eq!(legacy.schema_version().unwrap(), 49);
     assert!(legacy.has_health_clock_schema().unwrap());
     assert_eq!(
         legacy.get_task(PROJECT, "legacy-task").unwrap().status,

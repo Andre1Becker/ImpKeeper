@@ -167,6 +167,7 @@ fn candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandida
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     }
 }
 

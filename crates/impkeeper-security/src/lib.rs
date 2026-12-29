@@ -7,6 +7,7 @@ pub mod audit;
 pub mod broker;
 pub mod browser;
 pub mod certificate;
+pub mod disclosure;
 pub mod enrollment;
 pub mod enrollment_store;
 pub mod paths;

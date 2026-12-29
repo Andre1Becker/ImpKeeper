@@ -4980,7 +4980,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
-        "schema_version": 48,
+        "schema_version": 49,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",
@@ -8219,6 +8219,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             quota: QuotaState::reported(100, 0, None),
             cost_micros: cost,
             fallback_billed: false,
+            disclosure_refused: false,
         };
     let mut unconsented = route_candidate(ProviderKind::OpenAi, "gpt-fixture", 4, 50);
     unconsented.consented = false;
@@ -8443,6 +8444,7 @@ fn fixture_route_candidate(provider: ProviderKind, account: &str, model: &str) -
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     }
 }
 
@@ -9394,6 +9396,7 @@ fn health_clock_gates() -> Result<Value, Box<dyn std::error::Error>> {
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     };
     let requirements = RouteRequirements::default();
     let lines = [QuotaLineDraft {

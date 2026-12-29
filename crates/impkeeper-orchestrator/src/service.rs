@@ -32,7 +32,7 @@ use crate::runner::{
     FAILOVER_CANDIDATE_CONTEXT_TOKENS, FAILOVER_CANDIDATE_QUALITY_TIER, READ_NEXT_STEP,
     RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerFailover, RunnerOutcome,
     RunnerProviderAuth, RunnerRequest, RunnerRoute, approval_scope, canonical_project_root,
-    run_next_task_with_approvals, validate_request,
+    refuse_undisclosed, run_next_task_with_approvals, validate_request,
 };
 use crate::{
     Orchestrator, OrchestratorError, QuotaResumeDraft, TaskAuthorityRefs, TaskRevalidation,
@@ -500,6 +500,7 @@ fn primary_retry_candidate(request: &ServeRequest<'_>) -> Option<RouteCandidate>
         quota: QuotaState::unknown(),
         cost_micros: 0,
         fallback_billed: false,
+        disclosure_refused: false,
     })
 }
 
@@ -542,6 +543,7 @@ fn wake_quota_wait(
         candidates.push(primary);
     }
     candidates.extend_from_slice(failover.candidates);
+    refuse_undisclosed(&request.provider_auth, &mut candidates);
     let current = match orch.database().get_task(request.project_id, &task.task_id) {
         Ok(current) => current,
         Err(err) => return QuotaWake::Error(OrchestratorError::Storage(err).label()),

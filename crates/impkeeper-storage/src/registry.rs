@@ -196,7 +196,7 @@ fn line(value: &str, max: usize, label: &'static str) -> Result<String, Registry
 
 /// Refuses well-known credential shapes. A narrow screen, not a detector: the
 /// registry contracts list what passes.
-fn screen(value: &str) -> Result<(), RegistryError> {
+pub fn screen(value: &str) -> Result<(), RegistryError> {
     // Prefix and the minimum length of the whole token.
     const SHAPES: [(&str, usize); 12] = [
         ("sk-", 23),

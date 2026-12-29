@@ -30,6 +30,7 @@ use impkeeper_providers::subscription::{
     parse_token_response, refresh_request_with_client_secret,
 };
 use impkeeper_providers::transport::Transport;
+use impkeeper_security::disclosure::DataClass;
 
 /// Fixed smoke prompt: the live smoke command never accepts a free-text prompt.
 pub const LIVE_SMOKE_PROMPT: &str = "Reply with the single word: ok";
@@ -427,6 +428,8 @@ fn run_and_record(
         credential_ref: Some("live-smoke-credential".into()),
         credential_state: CredentialState::Valid,
         workflow: None,
+        // A built-in prompt without project data.
+        data_class: DataClass::Public,
     };
     let outcome = run_live_smoke(client, &context, &request, policy, ledger, clock)
         .map_err(|error| fixed_error(error.label()))?;

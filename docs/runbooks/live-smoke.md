@@ -220,6 +220,16 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    impkeeper provider-consent list --capability-db "$C"
    ```
 
+   Then record each route's terms. Without a profile, `run` and `serve` block project data with `disclosure_confidential_<field>` ([ADR 0195](../adr/0195-wp02-data-class-disclosure-gate.md)); `live-smoke` itself sends only its built-in prompt. Fill in what you read in the provider's current terms, never a guess; omit an option you could not source. Project data needs `training_use = none`.
+
+   ```bash
+   impkeeper provider-consent disclose --capability-db "$C" --audit-db "$A" \
+     --account-id deepseek-api --model "$DEEPSEEK_MODEL" --model-version "$DEEPSEEK_VERSION" \
+     --actor owner --note 'DeepSeek terms' --region '<region>' --retention '<retention>' \
+     --training-use '<none|used>' --source '<where read>' --source-date '<YYYY-MM-DD>'
+   # Repeat for mistral-api with its own sourced values.
+   ```
+
 4. Add both durable broker grants. The grant host must match the corresponding base URL in step 3. HTTPS routing checks the hostname against both host fields. `--project` on `run`/`serve` must equal `$PROJECT`.
 
    ```bash

@@ -150,6 +150,17 @@ fn broker_fixture(
     }
 }
 
+/// Terms that let the loopback route carry `confidential` project data.
+fn fixture_disclosure() -> impkeeper_security::disclosure::DisclosureProfile {
+    impkeeper_security::disclosure::DisclosureProfile {
+        region: "local".into(),
+        retention: "none".into(),
+        training_use: "none".into(),
+        source: "loopback fixture".into(),
+        source_date: "2026-12-29".into(),
+    }
+}
+
 fn registry_fixture(
     dir: &Path,
     clock: &Arc<FixedClock>,
@@ -173,6 +184,15 @@ fn registry_fixture(
             }]),
         )
         .expect("apply refresh");
+    registry
+        .record_disclosure_profile(
+            ProviderKind::OpenAiCompatible,
+            ACCOUNT,
+            MODEL,
+            MODEL_VERSION,
+            &fixture_disclosure(),
+        )
+        .expect("record disclosure profile");
     if consent_enabled {
         registry
             .decide_consent(
@@ -2204,4 +2224,242 @@ fn chat_reply_needs_consent_and_shutdown_refuses_new_replies() {
     chat.shutdown();
     let refused = chat.send(PROJECT, id, "again", None).expect_err("closed");
     assert_eq!(refused.status, 503);
+}
+
+fn withdraw_disclosure(registry: &CapabilityRegistry) {
+    assert!(
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT,
+                MODEL,
+                MODEL_VERSION,
+                &Default::default(),
+            )
+            .expect("withdraw")
+    );
+}
+
+fn resume(orch: &mut Orchestrator, clock: &dyn Clock, redactor: &dyn PayloadRedactor) {
+    let version = orch
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task")
+        .version;
+    orch.database_mut()
+        .resume_task(PROJECT, TASK, version, clock, redactor)
+        .expect("resume");
+}
+
+#[test]
+fn unsourced_route_blocks_without_http_until_a_profile_exists_across_restarts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    withdraw_disclosure(&registry);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    // A second pass opens the store anew and resumes: still no request.
+    for pass in 0..2 {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        if pass > 0 {
+            resume(&mut orch, clock.as_ref(), &redactor);
+        }
+        let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+            .expect("run task");
+        assert_eq!(outcome.outcome, "failed");
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("disclosure_confidential_source")
+        );
+        assert_eq!(outcome.status.as_deref(), Some("blocked"));
+        assert_eq!(server.request_count(), 0);
+        let events = format!("{:?}", replay_events(&orch, TASK));
+        assert!(
+            events.contains("disclosure_confidential_source"),
+            "{events}"
+        );
+        assert!(!events.contains(GOAL));
+    }
+
+    assert!(
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT,
+                MODEL,
+                MODEL_VERSION,
+                &fixture_disclosure(),
+            )
+            .expect("record")
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    resume(&mut orch, clock.as_ref(), &redactor);
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(server.request_count(), 2);
+}
+
+#[test]
+fn resumed_continuation_rechecks_the_profile_before_its_provider_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::json(429, &json!({"error": {"code": "insufficient_quota"}})),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+    let waiting = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(waiting.outcome, "waiting");
+    assert_eq!(server.request_count(), 2);
+
+    withdraw_disclosure(&registry);
+    resume(&mut orch, clock.as_ref(), &redactor);
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("resume task");
+    assert_eq!(
+        outcome.reason.as_deref(),
+        Some("disclosure_confidential_source")
+    );
+    assert_eq!(outcome.status.as_deref(), Some("blocked"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(server.request_count(), 2);
+}
+
+#[test]
+fn chat_reply_to_an_unsourced_route_sends_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let (fixed, clock) = fixed_clock();
+    let root = project_root(dir.path());
+    let mut random = DeterministicRandom::new(3);
+    let mut db = Database::open_migrated(&db_path, clock.as_ref(), &mut random).expect("db");
+    db.create_agent_profile(
+        &AgentProfileDraft {
+            name: "Helper".into(),
+            ..AgentProfileDraft::default()
+        },
+        NOW,
+    )
+    .expect("profile");
+    db.create_project(
+        &ProjectDraft {
+            name: PROJECT.into(),
+            slug: Some(PROJECT.into()),
+            root: root.display().to_string(),
+            policy_preset: "standard".into(),
+            agent_profile: "helper".into(),
+            adopt: false,
+            indexing: None,
+        },
+        NOW,
+        &[],
+    )
+    .expect("project");
+    drop(db);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    withdraw_disclosure(&registry);
+    // Grant and answer exist, so only the disclosure check can stop the call.
+    let server = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    fixture
+        .broker
+        .store_grant(grant_for(server.port(), false, None))
+        .expect("store grant");
+    let chat = ChatService::open(
+        &db_path,
+        clock,
+        Redactor::empty(),
+        ChatConfig {
+            project_id: PROJECT.into(),
+            provider_auth: broker_auth(&fixture.broker, dyn_gate(&registry)),
+            base_url: server.base_url(),
+            models: vec![ChatModel {
+                id: MODEL.into(),
+                version: MODEL_VERSION.into(),
+            }],
+            max_output_tokens: 64,
+        },
+    )
+    .expect("chat");
+    let created = chat.create(PROJECT, None).expect("conversation");
+    let id = created["conversation"]["conversation_id"]
+        .as_str()
+        .expect("id");
+    chat.send(PROJECT, id, "hello", None).expect("send");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let turn = loop {
+        let detail = chat.detail(PROJECT, id).expect("detail");
+        if detail["turns"][1]["status"] != "streaming" {
+            break detail["turns"][1].clone();
+        }
+        assert!(Instant::now() < deadline, "reply did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(turn["status"], "failed");
+    assert!(
+        turn.to_string().contains("disclosure_confidential_source"),
+        "{turn}"
+    );
+    assert_eq!(server.request_count(), 0);
+
+    assert!(
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT,
+                MODEL,
+                MODEL_VERSION,
+                &fixture_disclosure(),
+            )
+            .expect("record")
+    );
+    chat.send(PROJECT, id, "hello again", None).expect("send");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let turn = loop {
+        let detail = chat.detail(PROJECT, id).expect("detail");
+        if detail["turns"][3]["status"] != "streaming" {
+            break detail["turns"][3].clone();
+        }
+        assert!(Instant::now() < deadline, "reply did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(server.request_count(), 1, "{turn}");
+    chat.shutdown();
 }

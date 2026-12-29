@@ -1922,7 +1922,7 @@ fn schema_26_gate_upgrade_preserves_rows_and_rebuilds_audit() {
     .map(|table| dump_table(&db_path, table))
     .collect();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 22);
+    assert_eq!(applied.len(), 23);
     assert_eq!(applied[0].version, 27);
     assert_eq!(applied[1].name, "0028_extension_workers");
     assert_eq!(applied[2].version, 29);
@@ -1931,7 +1931,7 @@ fn schema_26_gate_upgrade_preserves_rows_and_rebuilds_audit() {
     assert_eq!(applied[3].name, "0030_extension_provenance_telemetry");
     assert_eq!(applied[4].version, 31);
     assert_eq!(applied[4].name, "0031_activity_achievements");
-    assert_eq!(db.schema_version().unwrap(), 48);
+    assert_eq!(db.schema_version().unwrap(), 49);
     assert!(db.has_extension_schema().unwrap());
     let after: Vec<Vec<String>> = [
         "extension_installs",
@@ -2035,7 +2035,7 @@ fn schema_26_upgrade_keeps_audit_sequence_when_table_is_empty() {
     }
     let mut db = impkeeper_storage::Database::open(&db_path).unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 22);
+    assert_eq!(applied.len(), 23);
     assert_eq!(applied[1].name, "0028_extension_workers");
     assert_eq!(applied[2].version, 29);
     assert_eq!(applied[2].name, "0029_extension_hooks_workflows");

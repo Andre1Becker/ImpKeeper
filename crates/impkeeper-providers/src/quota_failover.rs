@@ -205,6 +205,7 @@ pub enum ExclusionReason {
     PaidFallbackNotAuthorized,
     BudgetInsufficient,
     QuotaExhausted,
+    DisclosureNotAllowed,
 }
 
 impl ExclusionReason {
@@ -226,6 +227,7 @@ impl ExclusionReason {
             Self::PaidFallbackNotAuthorized => "paid_fallback_not_authorized",
             Self::BudgetInsufficient => "budget_insufficient",
             Self::QuotaExhausted => "quota_exhausted",
+            Self::DisclosureNotAllowed => "disclosure_not_allowed",
         }
     }
 }
@@ -261,6 +263,8 @@ pub struct RouteCandidate {
     pub quota: QuotaState,
     pub cost_micros: u64,
     pub fallback_billed: bool,
+    /// The route's disclosure profile does not carry the data to be sent.
+    pub disclosure_refused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +393,9 @@ fn candidate_reasons(
     }
     if candidate.cost_micros > requirements.budget_remaining_micros {
         reasons.push(ExclusionReason::BudgetInsufficient);
+    }
+    if candidate.disclosure_refused {
+        reasons.push(ExclusionReason::DisclosureNotAllowed);
     }
     if quota.exhausted {
         reasons.push(ExclusionReason::QuotaExhausted);
@@ -1052,6 +1059,7 @@ mod tests {
             quota: QuotaState::reported(100, 0, None),
             cost_micros: 100,
             fallback_billed: false,
+            disclosure_refused: false,
         }
     }
 
@@ -1265,6 +1273,30 @@ mod tests {
         assert_eq!(
             resolve_route_mode(&[RouteMode::Quality, RouteMode::Manual]),
             RouteMode::Manual
+        );
+    }
+
+    #[test]
+    fn disclosure_reason_sits_between_budget_and_quota() {
+        let mut blocked = candidate(ProviderKind::OpenAi, "gpt");
+        blocked.consented = false;
+        blocked.disclosure_refused = true;
+        blocked.quota = QuotaState::reported(100, 100, None);
+        let decision = evaluate_routes(
+            &[blocked],
+            &RouteRequirements {
+                budget_remaining_micros: 0,
+                ..RouteRequirements::default()
+            },
+        );
+        assert_eq!(
+            decision.evaluations[0].reasons,
+            vec![
+                "consent_required",
+                "budget_insufficient",
+                "disclosure_not_allowed",
+                "quota_exhausted"
+            ]
         );
     }
 
@@ -1691,6 +1723,7 @@ mod health_clock_tests {
             quota: QuotaState::unknown(),
             cost_micros: 0,
             fallback_billed: false,
+            disclosure_refused: false,
         };
         let decision = evaluate_routes(&[candidate], &RouteRequirements::default());
         assert!(decision.selected.is_none());

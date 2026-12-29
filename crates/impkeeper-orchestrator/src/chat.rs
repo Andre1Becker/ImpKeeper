@@ -231,6 +231,7 @@ impl Shared {
             quota: QuotaState::unknown(),
             cost_micros: 0,
             fallback_billed: false,
+            disclosure_refused: false,
         };
         let now = gate_now(&db, self.clock.as_ref()).map_err(storage)?;
         let prepared =

@@ -9,9 +9,11 @@ use clap::{Args, Subcommand};
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_providers::capability::{
     CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor,
+    validate_disclosure_profile,
 };
 use impkeeper_providers::contract::{Modality, ProviderKind};
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
+use impkeeper_security::disclosure::{DisclosureProfile, UNKNOWN};
 use serde_json::{Value, json};
 
 use crate::provider_route::valid_cli_path;
@@ -43,8 +45,31 @@ pub enum ProviderConsentCommand {
     Grant(ConsentChangeArgs),
     /// Record consent `declined` for a model.
     Revoke(ConsentChangeArgs),
+    /// Record the sourced terms of a catalogued model; what is omitted is `unknown`.
+    Disclose(DisclosureArgs),
     /// List catalogued models and recorded consent decisions.
     List(ConsentListArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DisclosureArgs {
+    #[command(flatten)]
+    pub route: ConsentChangeArgs,
+    /// Region or residency of processing.
+    #[arg(long, default_value = UNKNOWN)]
+    pub region: String,
+    /// Retention of requests and replies.
+    #[arg(long, default_value = UNKNOWN)]
+    pub retention: String,
+    /// Training use: `none`, `used` or `unknown`.
+    #[arg(long, default_value = UNKNOWN)]
+    pub training_use: String,
+    /// Where the terms were read.
+    #[arg(long, default_value = UNKNOWN)]
+    pub source: String,
+    /// Date of the source, `YYYY-MM-DD`.
+    #[arg(long, default_value = UNKNOWN)]
+    pub source_date: String,
 }
 
 #[derive(Debug, Args)]
@@ -129,6 +154,7 @@ pub fn run(args: &ProviderConsentArgs) -> CliResult<Value> {
         ProviderConsentCommand::Catalog(change) => run_change(change, Change::Catalog),
         ProviderConsentCommand::Grant(change) => run_change(change, Change::Grant),
         ProviderConsentCommand::Revoke(change) => run_change(change, Change::Revoke),
+        ProviderConsentCommand::Disclose(disclose) => run_disclose(disclose),
         ProviderConsentCommand::List(list) => run_list(list),
     }
 }
@@ -188,13 +214,11 @@ fn entry(args: &ConsentChangeArgs, catalogued: bool, consent: Option<ConsentDeci
     })
 }
 
-fn run_change(args: &ConsentChangeArgs, change: Change) -> CliResult<Value> {
-    // Every input is validated before any file is opened or created.
-    validate_change(args, change)?;
+/// Audit-first with in-transaction chain verification: a failed or broken
+/// audit leaves the registry unchanged.
+fn audit_intent(args: &ConsentChangeArgs, detail: Value) -> CliResult<()> {
     let audit = AuditLog::open(&args.audit_db, clock())
         .map_err(|_| fixed("provider consent audit failed"))?;
-    // Audit-first with in-transaction chain verification: a failed or broken
-    // audit leaves the registry unchanged.
     audit
         .append_verified_excluding(
             AuditInput {
@@ -203,18 +227,88 @@ fn run_change(args: &ConsentChangeArgs, change: Change) -> CliResult<Value> {
                 action: AuditAction::PolicyChange,
                 target: AUDIT_TARGET.into(),
                 outcome: "intent".into(),
-                detail: json!({
-                    "change": change.audit_change(),
-                    "provider": PROVIDER.as_str(),
-                    "account_id": args.account_id,
-                    "model_id": args.model,
-                    "model_version": args.model_version,
-                    "note": args.note,
-                }),
+                detail,
             },
             &[],
         )
-        .map_err(|_| fixed("provider consent audit failed"))?;
+        .map(drop)
+        .map_err(|_| fixed("provider consent audit failed"))
+}
+
+fn run_disclose(args: &DisclosureArgs) -> CliResult<Value> {
+    let route = &args.route;
+    validate_change(route, Change::Grant)?;
+    let profile = DisclosureProfile {
+        region: args.region.clone(),
+        retention: args.retention.clone(),
+        training_use: args.training_use.clone(),
+        source: args.source.clone(),
+        source_date: args.source_date.clone(),
+    };
+    validate_disclosure_profile(&profile).map_err(invalid)?;
+    // Field names only: the values stay out of the audit row.
+    let known: Vec<&str> = [
+        ("region", &profile.region),
+        ("retention", &profile.retention),
+        ("training_use", &profile.training_use),
+        ("source", &profile.source),
+        ("source_date", &profile.source_date),
+    ]
+    .into_iter()
+    .filter(|(_, value)| value.as_str() != UNKNOWN)
+    .map(|(field, _)| field)
+    .collect();
+    audit_intent(
+        route,
+        json!({
+            "change": "disclosure_profile_requested",
+            "provider": PROVIDER.as_str(),
+            "account_id": route.account_id,
+            "model_id": route.model,
+            "model_version": route.model_version,
+            "known_fields": known,
+            "note": route.note,
+        }),
+    )?;
+    let registry_failed = |_| {
+        fixed(
+            "provider consent registry write not confirmed; inspect current state before retrying",
+        )
+    };
+    let recorded = CapabilityRegistry::open_existing(&route.capability_db, clock())
+        .map_err(registry_failed)?
+        .record_disclosure_profile(
+            PROVIDER,
+            &route.account_id,
+            &route.model,
+            &route.model_version,
+            &profile,
+        )
+        .map_err(registry_failed)?;
+    if !recorded {
+        return Err(fixed("provider consent model not catalogued"));
+    }
+    Ok(json!({
+        "provider": PROVIDER.as_str(),
+        "account_id": route.account_id,
+        "model": route.model,
+        "model_version": route.model_version,
+        "known_fields": known,
+    }))
+}
+
+fn run_change(args: &ConsentChangeArgs, change: Change) -> CliResult<Value> {
+    // Every input is validated before any file is opened or created.
+    validate_change(args, change)?;
+    let detail = json!({
+        "change": change.audit_change(),
+        "provider": PROVIDER.as_str(),
+        "account_id": args.account_id,
+        "model_id": args.model,
+        "model_version": args.model_version,
+        "note": args.note,
+    });
+    audit_intent(args, detail)?;
     let registry_failed = |_| {
         fixed(
             "provider consent registry write not confirmed; inspect current state before retrying",

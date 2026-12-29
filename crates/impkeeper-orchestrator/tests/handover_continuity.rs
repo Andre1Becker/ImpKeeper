@@ -236,6 +236,7 @@ fn candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandida
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
+        disclosure_refused: false,
     }
 }
 
@@ -374,7 +375,7 @@ fn failover_build_commits_canonical_context_handover_and_continuation() {
     assert_eq!(impkeeper_core::CONTEXT_ENGINE_CONTRACT_VERSION, 7);
     assert_eq!(impkeeper_core::QUOTA_FAILOVER_CONTRACT_VERSION, 8);
     assert_eq!(impkeeper_core::SESSION_HANDOVER_CONTRACT_VERSION, 1);
-    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 48);
+    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 49);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("failover-build.sqlite");

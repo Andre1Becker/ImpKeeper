@@ -327,6 +327,17 @@ fn create_vault(dir: &Path) -> (PathBuf, PathBuf) {
     (vault_path, passphrase_path)
 }
 
+/// Terms that let the loopback route carry `confidential` project data.
+fn fixture_disclosure() -> impkeeper_security::disclosure::DisclosureProfile {
+    impkeeper_security::disclosure::DisclosureProfile {
+        region: "local".into(),
+        retention: "none".into(),
+        training_use: "none".into(),
+        source: "loopback fixture".into(),
+        source_date: "2026-12-29".into(),
+    }
+}
+
 /// Registry with both models catalogued; consent is enabled for route A and
 /// enabled or missing for route B.
 fn create_registry(dir: &Path, consent_b: bool) -> PathBuf {
@@ -352,6 +363,15 @@ fn create_registry(dir: &Path, consent_b: bool) -> PathBuf {
                 }]),
             )
             .expect("apply refresh");
+        registry
+            .record_disclosure_profile(
+                ProviderKind::OpenAiCompatible,
+                account,
+                model,
+                MODEL_VERSION,
+                &fixture_disclosure(),
+            )
+            .expect("record disclosure profile");
         if consent {
             registry
                 .decide_consent(

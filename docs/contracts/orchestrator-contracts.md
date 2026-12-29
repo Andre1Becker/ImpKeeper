@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Contract | `ORCHESTRATOR_CONTRACT_VERSION = 49`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 48 |
+| SQLite schema | 49 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
 | Latest change | Version 49, 2026-12-29, [ADR 0193](../adr/0193-wp01-effective-autonomy.md): file changes use the stored effective autonomy level |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |

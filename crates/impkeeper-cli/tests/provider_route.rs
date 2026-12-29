@@ -133,6 +133,17 @@ fn create_vault(dir: &Path) -> (PathBuf, PathBuf) {
     (vault_path, passphrase_path)
 }
 
+/// Terms that let the loopback route carry `confidential` project data.
+fn fixture_disclosure() -> impkeeper_security::disclosure::DisclosureProfile {
+    impkeeper_security::disclosure::DisclosureProfile {
+        region: "local".into(),
+        retention: "none".into(),
+        training_use: "none".into(),
+        source: "loopback fixture".into(),
+        source_date: "2026-12-29".into(),
+    }
+}
+
 fn create_registry(dir: &Path, consent: Consent) -> PathBuf {
     let path = dir.join("capability.sqlite");
     let clock: Arc<dyn Clock> = Arc::new(TestClock(Arc::new(FixedClock::new(1_000))));
@@ -156,6 +167,15 @@ fn create_registry(dir: &Path, consent: Consent) -> PathBuf {
             }]),
         )
         .expect("apply refresh");
+    registry
+        .record_disclosure_profile(
+            ProviderKind::OpenAiCompatible,
+            ACCOUNT,
+            MODEL,
+            MODEL_VERSION,
+            &fixture_disclosure(),
+        )
+        .expect("record disclosure profile");
     let decision = match consent {
         Consent::Enabled => Some(ConsentDecision::Enabled),
         Consent::Disabled => Some(ConsentDecision::Declined),
