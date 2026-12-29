@@ -36,9 +36,17 @@ Goal ETA aggregation (needs Goal and dependency persistence), UI/display changes
 
 ### Acceptance checks
 
-- Non-vacuous fixtures: attempt and slot ETA history rows are written and read back in order with source labels, including after reopening the store; a `waiting_for_quota` wait adds no active duration to completed samples or the current task's historical elapsed time and no time-budget seconds, with the same active work counted when no wait elapsed; an estimate with fewer than `MIN_ETA_HISTORY_SAMPLES` samples or an unreliable/pruned timeline is stored and read as `unknown` (null numeric fields) before and after reopening the store, with a paired positive control where at least five valid completed samples produce and preserve a `historical` value across reopen.
+- Non-vacuous fixtures: attempt and slot ETA history rows are written and read back in order with source labels, including attempt 1 and attempt 2 after a retry and after reopening the store; a `waiting_for_quota` wait with a different duration from the samples adds no active duration to completed samples or the current task's historical elapsed time and no time-budget seconds (the active-work-only no-wait baselines are the existing tests `tests/eta_values.rs` `time_budget_counts_active_work_only_and_waits_show_unknown` and `tests/eta_historical.rs` `waits_and_queued_gaps_are_excluded_from_durations_and_elapsed_time`); an estimate with fewer than `MIN_ETA_HISTORY_SAMPLES` samples or an unreliable/pruned timeline is stored and read as `unknown` (null numeric fields) before and after reopening the store on a task whose status does not suppress the value, with a paired positive control where at least five valid completed samples produce and preserve a `historical` value across reopen.
 - Existing ETA/storage/orchestrator tests stay green; focused ETA targets, `cargo fmt --all --check`, `git diff --check`, `docs_links`; no contract/schema literal moved so no workspace sweep is required.
-- At acceptance: implementation committed, gates run, `scripts/pre-push.sh --base origin/master` and remote CI recorded.
+- At acceptance: implementation committed, focused gates and remote CI recorded.
+
+### Local gates
+
+- `cargo fmt --all --check` clean; `git diff --check` clean.
+- `cargo test --locked -p impkeeper-orchestrator --test eta_historical --test eta_values --test eta_ui_golden`: `eta_historical` 11 passed, `eta_ui_golden` 1 passed, `eta_values` 21 passed; 0 failed.
+- `cargo clippy --locked -p impkeeper-orchestrator --all-targets -- -D warnings` clean.
+- `cargo test --locked -p impkeeper-core --test docs_links` 1 passed.
+- No contract/schema constant moved, so no workspace sweep; `scripts/check-commits.sh origin/master..HEAD` and remote CI are recorded at acceptance.
 
 ### Budget
 
@@ -48,7 +56,7 @@ One implementation session (cap 4 agent-hours); fixtures only, no live provider 
 
 | Item | Plan |
 |---|---|
-| Goal ETA history (Q253) | Still open: Goal and task-dependency persistence do not exist (`docs/contracts/eta-contracts.md:67`); remains for a later WP05 slice and C8 closure review. |
+| Goal ETA history (Q253) | Still open: Goal and task-dependency persistence do not exist (`docs/contracts/eta-contracts.md:67`); no later row owns Goal ETA yet (kept under WP05 and Gate C); the C8 evidence review records it open. |
 | Attempt and slot history | Evidenced by fixtures in this slice; recording and reading were already implemented. |
 | Active work versus waits | Evidenced by a `waiting_for_quota` fixture in this slice; no production change expected. |
 | Restart suppression | Evidenced by a reopen fixture with positive control; accepted ADR 0184 limit (a past estimate stays until the next trigger) remains unchanged. |

@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
-use impkeeper_core::task::{ResumePolicy, WaitReason};
-use impkeeper_orchestrator::{CheckpointDraft, EtaBoundDraft, EtaSource, EtaValue, Orchestrator};
+use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use impkeeper_orchestrator::{
+    CheckpointDraft, EtaBoundDraft, EtaSource, EtaStage, EtaValue, Orchestrator, QuotaWaitDraft,
+};
 use impkeeper_storage::{ClaimedTask, FinishOutcome, LeaseProof, WaitRequest};
 use rusqlite::{Connection, params};
 
@@ -124,6 +126,41 @@ impl Fx {
         self.clock.advance(5_000); // queued gap
     }
 
+    /// Enters a `waiting_for_quota` wait with a reported reset, advances past
+    /// the reset and resumes, adding the same queued gap as `wait`. No active
+    /// work is added while the task waits.
+    fn quota_wait(&mut self, task: &str, seconds: i64) {
+        self.checkpoint(task);
+        let version = self.version(P, task);
+        let reset_at = self.clock.now_unix_seconds() + seconds;
+        let waited = self
+            .orch
+            .wait_for_quota(
+                QuotaWaitDraft {
+                    project_id: P,
+                    task_id: task,
+                    expected_version: version,
+                    reason: WaitReason::Quota,
+                    resume_policy: ResumePolicy::Auto,
+                    next_eligible_at: Some(reset_at),
+                    wait_source: "reported_reset",
+                },
+                &self.clock,
+                &Redactor::empty(),
+            )
+            .expect("quota wait");
+        assert_eq!(waited.status, TaskStatus::WaitingForQuota);
+        assert_eq!(waited.wait_reason.as_deref(), Some("quota"));
+        assert_eq!(waited.next_eligible_at, Some(reset_at));
+        assert_unknown(&self.orch.task_eta(P, task).unwrap());
+        self.clock.advance(seconds);
+        let version = self.version(P, task);
+        self.orch
+            .resume(P, task, version, &self.clock, &Redactor::empty())
+            .expect("resume after quota wait");
+        self.clock.advance(5_000); // queued gap
+    }
+
     fn checkpoint(&mut self, task: &str) {
         self.orch
             .checkpoint(
@@ -185,9 +222,28 @@ fn assert_historical(value: &EtaValue, median: i64, sample_size: u32) {
 fn assert_unknown(value: &EtaValue) {
     assert_eq!(value.source, EtaSource::Unknown, "{value:?}");
     assert_eq!(value.estimated_at, None);
+    assert_eq!(value.rounded_estimated_at, None);
+    assert_eq!(value.remaining_seconds, None);
     assert_eq!(value.earliest_at, None);
     assert_eq!(value.latest_at, None);
+    assert_eq!(value.coarse_stage, EtaStage::Unknown);
     assert_eq!(value.sample_size, None);
+}
+
+fn reopen(fx: Fx) -> Fx {
+    let Fx {
+        orch,
+        clock,
+        path,
+        _dir,
+    } = fx;
+    drop(orch);
+    Fx {
+        orch: open(&path, &clock),
+        clock,
+        path,
+        _dir,
+    }
 }
 
 #[test]
@@ -406,6 +462,113 @@ fn unreliable_timelines_are_dropped() {
     assert_unknown(&fx.orch.task_eta(P, "stale").unwrap());
     fx.finish(&claim, FinishOutcome::Completed);
     assert_unknown(&fx.probe("probe-stale"));
+}
+
+#[test]
+fn quota_wait_time_is_excluded_from_historical_duration() {
+    let mut fx = fx();
+    for index in 0..5 {
+        let task = format!("quota-done-{index}");
+        fx.create(P, &task);
+        fx.clock.advance(700); // queued before the claim
+        fx.claim(P, &task);
+        fx.clock.advance(100);
+        fx.quota_wait(&task, 10_000);
+        let claim = fx.claim(P, &task);
+        fx.clock.advance(200);
+        fx.finish(&claim, FinishOutcome::Completed);
+    }
+    fx.create(P, "current");
+    fx.claim(P, "current");
+    fx.clock.advance(100);
+    fx.quota_wait("current", 20_000);
+    fx.claim(P, "current");
+    fx.clock.advance(150);
+    fx.orch
+        .checkpoint(
+            P,
+            "current",
+            &CheckpointDraft::minimal(2, "goal", "after quota wait"),
+            &fx.clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    let value = fx.orch.task_eta(P, "current").unwrap();
+    // Every sample waited 10_000 seconds in waiting_for_quota and 5_000 in the
+    // queue; only the 300 seconds of active work count. The current task waits
+    // 20_000 seconds instead, so counting wait time in the samples or the
+    // current elapsed time changes the result (the samples' wait would raise
+    // the median above the active work; the current wait would push the
+    // elapsed time past the median and yield unknown). At the claim trigger
+    // the current task has 100 active seconds (the pre-wait work), so 200
+    // seconds of the 300-second median remain; while actively working the
+    // absolute estimate stays put, so the later checkpoint keeps the same
+    // snapshot.
+    assert_eq!(value.source, EtaSource::Historical, "{value:?}");
+    assert_eq!(value.sample_size, Some(5));
+    assert_eq!(value.remaining_seconds, Some(200));
+    assert_eq!(value.estimated_at, Some(value.computed_at + 200));
+    assert_eq!(value.earliest_at, Some(value.computed_at + 200));
+    assert_eq!(value.latest_at, Some(value.computed_at + 200));
+}
+
+#[test]
+fn unsupported_estimates_stay_unchanged_unknown_across_restart_with_positive_control() {
+    let mut fx = fx();
+    fx.history(P, "done", &[100, 200, 300, 400]);
+    // Four samples are below the minimum: no numeric estimate and no
+    // historical row, and the stored unknown row of a still-queued task (its
+    // status is not suppressed) is returned verbatim after reopening the
+    // store. The task is cancelled only after that check.
+    fx.create(P, "probe-4");
+    let before = fx.orch.task_eta(P, "probe-4").unwrap();
+    assert_unknown(&before);
+    assert!(before.computed_at > 0);
+    fx = reopen(fx);
+    let after = fx.orch.task_eta(P, "probe-4").unwrap();
+    assert_unknown(&after);
+    assert_eq!(after, before);
+    for value in fx.orch.list_eta_history(P, "probe-4").unwrap() {
+        assert_eq!(value.source, EtaSource::Unknown);
+    }
+    fx.cancel("probe-4");
+
+    // Paired positive control: a fifth valid completed sample produces a
+    // historical estimate that survives reopening the store.
+    fx.completed(P, "done-4", 500);
+    fx.create(P, "probe-5");
+    let historical = fx.orch.task_eta(P, "probe-5").unwrap();
+    assert_historical(&historical, 300, 5);
+    fx = reopen(fx);
+    assert_eq!(fx.orch.task_eta(P, "probe-5").unwrap(), historical);
+
+    // A pruned sample timeline (one sample loses its creation event) leaves
+    // four usable samples; the next trigger stores unknown, which still holds
+    // after another reopen while the earlier historical row stays in history.
+    fx.sql()
+        .execute(
+            "DELETE FROM events WHERE task_id = 'done-1' AND type = 'task_created'",
+            [],
+        )
+        .unwrap();
+    let claim = fx.claim(P, "probe-5");
+    assert_eq!(claim.task.task_id, "probe-5");
+    let suppressed = fx.orch.task_eta(P, "probe-5").unwrap();
+    assert_unknown(&suppressed);
+    fx = reopen(fx);
+    let reopened = fx.orch.task_eta(P, "probe-5").unwrap();
+    assert_unknown(&reopened);
+    assert_eq!(reopened, suppressed);
+    let history = fx.orch.list_eta_history(P, "probe-5").unwrap();
+    let task_sources: Vec<EtaSource> = history
+        .iter()
+        .filter(|value| value.scope.as_str() == "task")
+        .map(|value| value.source)
+        .collect();
+    assert_eq!(
+        task_sources,
+        vec![EtaSource::Historical, EtaSource::Unknown]
+    );
 }
 
 #[test]

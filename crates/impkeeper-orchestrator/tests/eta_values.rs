@@ -1,13 +1,13 @@
 use std::path::Path;
 
-use impkeeper_core::clock::FixedClock;
+use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::event::{EventEnvelope, EventType};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::{
     AgentEstimate, CheckpointDraft, ContextEntryDraft, ContextSnapshotDraft, EtaBoundDraft,
-    EtaSource, EtaStage, EtaValue, HandoverDraft, Orchestrator, SteerUpdate,
+    EtaSource, EtaStage, EtaValue, HandoverDraft, Orchestrator, QuotaWaitDraft, SteerUpdate,
 };
 use impkeeper_storage::{
     Database, DelegationFence, DelegationState, FinishOutcome, LeaseProof, MIGRATIONS, NewEffect,
@@ -2120,4 +2120,353 @@ fn restart_does_not_inherit_hint_and_schema13_skips_malformed_hint() {
         )
         .unwrap_err();
     assert!(matches!(error, StorageError::Eta("eta_estimate_bounds")));
+}
+
+#[test]
+fn attempt_and_slot_eta_history_rows_are_ordered_labelled_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history-scopes.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let deadline = NOW + 7200;
+    let slot_deadline = NOW + 5000;
+    let expected_attempts;
+    let expected_slots;
+    {
+        let mut orch = open(&path, &clock);
+        create(&mut orch, &clock, "task-scope-history");
+        orch.set_eta_bound(
+            deadline_draft("task-scope-history", deadline),
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        let claim = orch
+            .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.task_id, "task-scope-history");
+        // Pause suppresses the running attempt to unknown; resume to queued
+        // keeps the attempt unknown until the task is actively executing again.
+        let version = task_version(&orch, "task-scope-history");
+        orch.pause(
+            PROJECT,
+            "task-scope-history",
+            version,
+            &CheckpointDraft::minimal(1, "eta goal", "pause"),
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        let version = task_version(&orch, "task-scope-history");
+        orch.resume(PROJECT, "task-scope-history", version, &clock, &redactor)
+            .unwrap();
+        let claim = orch
+            .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.task_id, "task-scope-history");
+        let fence = DelegationFence::from_claim(&claim).unwrap();
+        // An open slot gets its own deadline row; settling it and triggering
+        // recomputation records the slot unknown.
+        orch.database_mut()
+            .start_delegation(fence, "slot-a", false, &clock)
+            .unwrap();
+        orch.set_eta_bound(
+            EtaBoundDraft {
+                project_id: PROJECT,
+                task_id: "task-scope-history",
+                scope: "slot",
+                slot: "slot-a",
+                deadline_at: Some(slot_deadline),
+                time_budget_seconds: None,
+            },
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        orch.database_mut()
+            .settle_delegation(fence, "slot-a", DelegationState::Verified, &clock)
+            .unwrap();
+        orch.checkpoint(
+            PROJECT,
+            "task-scope-history",
+            &CheckpointDraft::minimal(2, "eta goal", "after settle"),
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        let history = orch
+            .list_eta_history(PROJECT, "task-scope-history")
+            .unwrap();
+        let attempts: Vec<EtaValue> = history
+            .iter()
+            .filter(|value| value.scope.as_str() == "attempt" && value.scope_ref == "1")
+            .cloned()
+            .collect();
+        let slots: Vec<EtaValue> = history
+            .iter()
+            .filter(|value| value.scope.as_str() == "slot" && value.scope_ref == "slot-a")
+            .cloned()
+            .collect();
+        assert_eq!(
+            attempts
+                .iter()
+                .map(|value| value.source)
+                .collect::<Vec<_>>(),
+            vec![
+                EtaSource::Unknown,
+                EtaSource::Deadline,
+                EtaSource::Unknown,
+                EtaSource::Deadline
+            ]
+        );
+        assert_eq!(
+            slots.iter().map(|value| value.source).collect::<Vec<_>>(),
+            vec![EtaSource::Deadline, EtaSource::Unknown]
+        );
+        for value in &attempts {
+            let expected = if value.source == EtaSource::Deadline {
+                Some(deadline)
+            } else {
+                None
+            };
+            assert_eq!(value.estimated_at, expected);
+            assert_eq!(value.rounded_estimated_at, expected);
+            assert_eq!(value.scope_ref, "1");
+        }
+        for value in &slots {
+            let expected = if value.source == EtaSource::Deadline {
+                Some(slot_deadline)
+            } else {
+                None
+            };
+            assert_eq!(value.estimated_at, expected);
+            assert_eq!(value.rounded_estimated_at, expected.map(round_eta_to_5_min));
+            assert_eq!(value.scope_ref, "slot-a");
+        }
+        assert_eq!(
+            orch.attempt_eta(PROJECT, "task-scope-history", 1).unwrap(),
+            attempts[attempts.len() - 1]
+        );
+        assert_eq!(
+            orch.slot_eta(PROJECT, "task-scope-history", "slot-a")
+                .unwrap(),
+            slots[slots.len() - 1]
+        );
+        expected_attempts = attempts;
+        expected_slots = slots;
+    }
+    let reopened = open(&path, &clock);
+    let history = reopened
+        .list_eta_history(PROJECT, "task-scope-history")
+        .unwrap();
+    let attempts: Vec<EtaValue> = history
+        .iter()
+        .filter(|value| value.scope.as_str() == "attempt" && value.scope_ref == "1")
+        .cloned()
+        .collect();
+    let slots: Vec<EtaValue> = history
+        .iter()
+        .filter(|value| value.scope.as_str() == "slot" && value.scope_ref == "slot-a")
+        .cloned()
+        .collect();
+    assert_eq!(attempts, expected_attempts);
+    assert_eq!(slots, expected_slots);
+    assert_eq!(
+        reopened
+            .attempt_eta(PROJECT, "task-scope-history", 1)
+            .unwrap(),
+        expected_attempts[expected_attempts.len() - 1]
+    );
+    assert_eq!(
+        reopened
+            .slot_eta(PROJECT, "task-scope-history", "slot-a")
+            .unwrap(),
+        expected_slots[expected_slots.len() - 1]
+    );
+}
+
+#[test]
+fn attempt_history_reads_back_in_order_across_a_retry_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attempt-retry-history.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let deadline = NOW + 7200;
+    let expected;
+    {
+        let mut orch = open(&path, &clock);
+        create(&mut orch, &clock, "task-attempt-retry");
+        orch.set_eta_bound(
+            deadline_draft("task-attempt-retry", deadline),
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        let claim = orch
+            .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.task_id, "task-attempt-retry");
+        assert_eq!(claim.task.attempt, 1);
+        assert_eq!(
+            orch.attempt_eta(PROJECT, "task-attempt-retry", 1)
+                .unwrap()
+                .estimated_at,
+            Some(deadline)
+        );
+        // Fail attempt 1 and retry: attempt 2 opens queued, the previous
+        // attempt is recorded unknown, and claiming attempt 2 records its own
+        // deadline row.
+        let version = task_version(&orch, "task-attempt-retry");
+        let lease = claim.lease.clone();
+        orch.finish(
+            &impkeeper_orchestrator::FinishRequest {
+                project_id: PROJECT,
+                task_id: "task-attempt-retry",
+                expected_version: version,
+                proof: LeaseProof {
+                    owner: &lease.owner,
+                    lease_epoch: lease.lease_epoch,
+                },
+                outcome: FinishOutcome::Failed {
+                    reason: "fixture_failure",
+                },
+            },
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        let version = task_version(&orch, "task-attempt-retry");
+        orch.retry(
+            PROJECT,
+            "task-attempt-retry",
+            version,
+            None,
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        assert_unknown(&orch.attempt_eta(PROJECT, "task-attempt-retry", 1).unwrap());
+        let claim = orch
+            .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.attempt, 2);
+        let rows: Vec<(String, EtaSource)> = orch
+            .list_eta_history(PROJECT, "task-attempt-retry")
+            .unwrap()
+            .into_iter()
+            .filter(|value| value.scope.as_str() == "attempt")
+            .map(|value| (value.scope_ref, value.source))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("1".to_string(), EtaSource::Unknown),
+                ("1".to_string(), EtaSource::Deadline),
+                ("1".to_string(), EtaSource::Unknown),
+                ("2".to_string(), EtaSource::Unknown),
+                ("2".to_string(), EtaSource::Deadline),
+            ]
+        );
+        let attempt_two = orch.attempt_eta(PROJECT, "task-attempt-retry", 2).unwrap();
+        assert_eq!(attempt_two.source, EtaSource::Deadline);
+        assert_eq!(attempt_two.estimated_at, Some(deadline));
+        expected = rows;
+    }
+    let reopened = open(&path, &clock);
+    let rows: Vec<(String, EtaSource)> = reopened
+        .list_eta_history(PROJECT, "task-attempt-retry")
+        .unwrap()
+        .into_iter()
+        .filter(|value| value.scope.as_str() == "attempt")
+        .map(|value| (value.scope_ref, value.source))
+        .collect();
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn quota_wait_excludes_wait_time_from_active_work_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quota-budget.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = open(&path, &clock);
+    create(&mut orch, &clock, "task-quota-budget");
+    let budget = 1000;
+    let configured = orch
+        .set_eta_bound(budget_draft("task-quota-budget", budget), &clock, &redactor)
+        .unwrap();
+    assert_eq!(configured.estimated_at, Some(NOW + budget));
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.task_id, "task-quota-budget");
+    clock.advance(200);
+    orch.checkpoint(
+        PROJECT,
+        "task-quota-budget",
+        &CheckpointDraft::minimal(1, "eta goal", "before quota wait"),
+        &clock,
+        &redactor,
+    )
+    .unwrap();
+    let reset_at = clock.now_unix_seconds() + 5000;
+    let version = task_version(&orch, "task-quota-budget");
+    let waited = orch
+        .wait_for_quota(
+            QuotaWaitDraft {
+                project_id: PROJECT,
+                task_id: "task-quota-budget",
+                expected_version: version,
+                reason: WaitReason::Quota,
+                resume_policy: ResumePolicy::Auto,
+                next_eligible_at: Some(reset_at),
+                wait_source: "reported_reset",
+            },
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+    assert_eq!(waited.status, TaskStatus::WaitingForQuota);
+    assert_unknown(&orch.task_eta(PROJECT, "task-quota-budget").unwrap());
+    clock.advance(5000); // the whole quota wait elapsed
+    let version = task_version(&orch, "task-quota-budget");
+    orch.resume(PROJECT, "task-quota-budget", version, &clock, &redactor)
+        .unwrap();
+    // 10_000 seconds passed in opening plus the 5_000-second wait; only the
+    // 200 active seconds reduce the budget.
+    let resumed = orch.task_eta(PROJECT, "task-quota-budget").unwrap();
+    assert_eq!(resumed.source, EtaSource::Deadline);
+    assert_eq!(resumed.estimated_at, Some(reset_at + (budget - 200)));
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.task_id, "task-quota-budget");
+    clock.advance(300);
+    orch.checkpoint(
+        PROJECT,
+        "task-quota-budget",
+        &CheckpointDraft::minimal(2, "eta goal", "after quota wait"),
+        &clock,
+        &redactor,
+    )
+    .unwrap();
+    let value = orch.task_eta(PROJECT, "task-quota-budget").unwrap();
+    assert_eq!(value.source, EtaSource::Deadline);
+    assert_eq!(value.estimated_at, Some(reset_at + (budget - 200)));
+    let raw = Connection::open(&path).unwrap();
+    let active_seconds: i64 = raw
+        .query_row(
+            "SELECT active_seconds FROM eta_bounds
+             WHERE project_id = ?1 AND task_id = ?2 AND scope = 'task' AND slot = ''",
+            rusqlite::params![PROJECT, "task-quota-budget"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(active_seconds, 500);
 }
