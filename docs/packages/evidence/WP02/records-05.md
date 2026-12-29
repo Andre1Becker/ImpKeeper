@@ -4,7 +4,7 @@
 
 ## Slice — TLS certificate rotation, trust installation and paired sessions (beta B4)
 
-Status: proposed. Recorded under the standing owner approval for beta B4.
+Status: accepted on 2026-12-29 under the standing owner approval (implementation `fe0eca0`, CI run [52552278761](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52552278761): commit-policy, checks, ui and desktop passed). Fixture evidence only; the second-device checks stay open.
 
 ### Gap analysis (master `89b84e6`)
 
@@ -48,6 +48,9 @@ One implementation session (cap 4 agent-hours); fixtures only, no live provider 
 
 ### Result and limits
 
+- Documented rotation procedure in [the LAN TLS runbook](../../../runbooks/lan-tls.md#rotate-the-certificate): `certificate generate` into `.next.pem` paths, a fingerprint check on each device, two same-directory renames, a stop and restart, trust re-installation, removal of the old certificate and the worker re-pairing steps; the [security contract](../../../contracts/security-contracts.md) records the rotation rule. No production code change.
+- The new test `cli_serve_runbook_certificate_rotation_keeps_paired_and_revoked_sessions` (`crates/impkeeper-cli/tests/service_product_api.rs`) runs the runbook's own five rotation blocks against a real loopback `serve`: the old certificate is served until the restart, the new fingerprint is served after, the device check prints the value `generate` reported, the paired session reads and writes after rotation and restart without re-authentication, and the revoked session and the used tokens answer `401`.
+
 The rotation test runs the runbook's shell blocks over real processes and loopback TLS. It does not prove more than that:
 
 - The LAN subject alternative names are replaced by `localhost`.
@@ -57,3 +60,8 @@ The rotation test runs the runbook's shell blocks over real processes and loopba
 - Trust-store acceptance of a `CA:FALSE` certificate and removal of the old one are unverified.
 
 Open owner-run checks: the installation on a real second device and a rotation with that device (browser reload and worker re-pairing included).
+
+### Review and gates
+
+- Independent review: `VERDICT: approve` with two important and two minor findings, all fixed in `fe0eca0`: the runbook step 2 named no device file while the test copied it under the old name (now `~/.config/impkeeper/lan-cert.next.pem` with its own bash block, a `mv` after the restart and five rotate blocks expected by the test); the limits were missing here and in the MVP task list while the runbook stated browser and worker outcomes as fact; the phone certificate-viewer wording; the security-contract anchor link. No focused re-review was needed (documentation and test fixes only, owner verification-depth preference).
+- Local gates: `service_product_api` rotation test 1 passed (46 filtered out); `certificate` 3 passed, `worker` 2 passed; clippy for `impkeeper-cli --all-targets` with `-D warnings`, `docs_links` (1 passed), `cargo fmt --all --check`, `git diff --check` and `scripts/pre-push.sh --base origin/master` all clean. No contract version bump and no ADR.
