@@ -24,7 +24,7 @@ Recorded under the standing owner approval for [beta H3](../../../work-plan/beta
 
 ## H3 follow-up proposal — a denial visible after a page reload
 
-Recorded under the standing owner approval for beta [H3](../../../work-plan/beta-chat-setup.md). Prerequisites: the accepted H3 slice above.
+Accepted on 2026-12-29 under the standing owner approval for beta [H3](../../../work-plan/beta-chat-setup.md): implementation `9dabf5b`, CI run 52491469955 (jobs commit-policy, checks, ui and desktop passed); see the [result](#h3-follow-up-result). Prerequisites: the accepted H3 slice above.
 
 **Gap analysis** (at `38df195`).
 
@@ -45,3 +45,26 @@ Recorded under the standing owner approval for beta [H3](../../../work-plan/beta
 **Limits kept.** `status` is the stored state, not current authority: an `approved` record older than an emergency stop can no longer be used, and a `pending` record past its expiry stays `pending` until something acts on it. A withdrawn and a materially changed record both read `invalidated`. The store's timeout resolution also records `denied` (`approvals.rs:856-867`); no production caller uses it today.
 
 **Budget.** One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services.
+
+### H3 follow-up result
+
+**Built.** Conversation task entries carry the nullable `latest_approval` (`{"approval_id", "status"}`) and the chat shows a decided status at the task after a reload. Product API contract 27, UI contract 59; no schema change, no ADR. Fixtures only.
+
+**Review.** The first independent review blocked: F1 (important, the de-duplication assertion in `ui/apps/web/tests/live-chat.test.tsx` was vacuous) and F2 (minor, stale schema number in the conversation contracts). Both are fixed in `9dabf5b`; a focused re-review of `a20e3c3..9dabf5b` approved with no remaining findings.
+
+**Local checks.** Passed:
+
+- `cargo test --locked --workspace --no-fail-fast`: 1826 passed, 0 failed. This run predates the final test edits; only the touched targets were rerun afterwards.
+- `cargo test --locked -p impkeeper-cli --test conversations`: 13; `cargo test --locked -p impkeeper-security --lib task_approvals`: 1; `docs_links`: 1.
+- Vitest `live-chat.test.tsx`: 32; Playwright `chat.spec.ts` and `live-workspace.spec.ts`: 38.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` (cached rerun), `cargo fmt --all --check` and `git diff --check`: clean.
+
+**CI on `9dabf5b`.** UI unit tests 574 passed; Playwright and accessibility checks 120 passed.
+
+**Limits and open items.**
+
+- The newest approval record wins: a later approval of another kind replaces an earlier read denial. The line states the latest approval of the task, not of the read.
+- The status is stored state, not authority: `approved` may be unusable after an emergency stop and `pending` may be past expiry.
+- Withdrawn and materially changed records both read `invalidated`; a timeout resolution reads `denied`.
+- The new fixtures are in `product_api.rs` and `conversations.rs`, not in `remote.rs`.
+- The H4 owner-run live trace remains open.

@@ -1,6 +1,6 @@
 # WP18 — Conversations (chat)
 
-- Status: In progress. Open: denial after reload (proposed) and changed-route live trace. The owner proposal run does not cover H4.
+- Status: In progress. Open: changed-route live trace (H4). The owner proposal run does not cover H4.
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
@@ -10,6 +10,6 @@
 - [Acceptance tests](details/WP18-checks.md)
 - [Slice 1 proposal — lean projects and agent profiles; Slice 2 proposal — conversation core; Slice 3 proposal — chat window; Slice 4a proposal — tasks from a conversation (backend and contract); Slice 4b proposal — tasks and approvals in the chat window; Slice 5a proposal — a reply may propose a task (backend and contract)](evidence/WP18/chat-01.md)
 - [Slice 5b proposal — task proposals in the chat window; Slice 5c proposal — confirmed task results in the chat window; Slice 5d proposal — confirmed task results in the chat history; H1a proposal — chat tool request boundary; H2 proposal — one bound read through the task dispatcher](evidence/WP18/chat-02.md)
-- [H3 proposal — approval, denial and result in the chat history; H3 follow-up proposal — a denial visible after a page reload](evidence/WP18/chat-03.md)
+- [H3 proposal — approval, denial and result in the chat history; H3 follow-up — a denial visible after a page reload (proposal and result)](evidence/WP18/chat-03.md)
 - [Slice history](evidence/WP18/records-01.md)
 - [Result; Live evidence — chat proposal and follow-up (2026-12-28)](evidence/WP18/records-02.md)
