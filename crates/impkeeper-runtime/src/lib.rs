@@ -10,6 +10,7 @@ pub mod shell;
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -388,6 +389,7 @@ fn execute_process(
     clock: Option<&dyn Clock>,
     cancelled: &impl Fn() -> bool,
     mut spec: ProcessSpec,
+    limits: Option<WorkerLimits>,
 ) -> (ToolRun, bool, bool) {
     if cancelled() {
         return (ToolRun::Cancelled, false, false);
@@ -404,6 +406,9 @@ fn execute_process(
         .stderr(Stdio::null());
     if let Some(dir) = &spec.current_dir {
         command.current_dir(dir);
+    }
+    if let Some(limits) = limits {
+        limits.apply_to(&mut command);
     }
     let Ok(mut child) = command.spawn() else {
         return (ToolRun::Unavailable, false, false);
@@ -524,7 +529,68 @@ pub fn run_process_worker(
     cancelled: &impl Fn() -> bool,
     spec: ProcessSpec,
 ) -> WorkerProcessRun {
-    let (run, started, stopped) = execute_process(deadline, clock, cancelled, spec);
+    supervise_worker(deadline, clock, cancelled, spec, None)
+}
+
+/// Kernel limits for one worker process (ADR 0198).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLimits {
+    /// `RLIMIT_AS` in MiB: address space, not resident memory.
+    pub address_space_mb: u32,
+    /// `RLIMIT_CPU` in seconds.
+    pub cpu_seconds: u32,
+}
+
+impl WorkerLimits {
+    /// Sets both limits in the child before `exec`. A failure fails the spawn,
+    /// so a worker that cannot be constrained never runs.
+    fn apply_to(self, command: &mut Command) {
+        let memory = libc::rlim_t::from(self.address_space_mb) * 1024 * 1024;
+        let cpu = libc::rlim_t::from(self.cpu_seconds);
+        // SAFETY: the closure runs between fork and exec and calls only
+        // async-signal-safe `getrlimit`/`setrlimit` on stack values.
+        unsafe {
+            command.pre_exec(move || {
+                for (resource, wanted) in [(libc::RLIMIT_AS, memory), (libc::RLIMIT_CPU, cpu)] {
+                    let mut limit = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    if libc::getrlimit(resource, &mut limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // Never raise an already stricter hard limit.
+                    limit.rlim_max = limit.rlim_max.min(wanted);
+                    limit.rlim_cur = limit.rlim_max;
+                    if libc::setrlimit(resource, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
+/// `run_process_worker` under kernel memory and CPU limits.
+pub fn run_limited_process_worker(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+    spec: ProcessSpec,
+    limits: WorkerLimits,
+) -> WorkerProcessRun {
+    supervise_worker(deadline, clock, cancelled, spec, Some(limits))
+}
+
+fn supervise_worker(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+    spec: ProcessSpec,
+    limits: Option<WorkerLimits>,
+) -> WorkerProcessRun {
+    let (run, started, stopped) = execute_process(deadline, clock, cancelled, spec, limits);
     let (outcome, bytes) = match run {
         ToolRun::Ready(bytes) => (WorkerOutcome::Ready, Some(bytes)),
         ToolRun::Unavailable => (WorkerOutcome::Unavailable, None),
@@ -892,7 +958,7 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
             ),
             ToolJob::Process(spec) => {
                 let (run, started, stopped) =
-                    execute_process(controls.deadline, controls.clock, &cancelled, spec);
+                    execute_process(controls.deadline, controls.clock, &cancelled, spec, None);
                 (run, Some((started, stopped)))
             }
         };

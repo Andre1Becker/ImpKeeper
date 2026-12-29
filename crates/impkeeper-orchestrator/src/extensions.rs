@@ -11,15 +11,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use impkeeper_core::clock::Clock;
+use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_extensions::{
-    CatalogEntry, CatalogFilter, ExposureProjection, FileEntry, ScopeContext,
+    CatalogEntry, CatalogFilter, ExposureProjection, FileEntry, ScopeContext, worker_timeout_cap,
 };
 use impkeeper_runtime::mcp::{
     EndpointIdentity, HttpPost, McpClient, McpClientSpec, McpError, McpServerIdentity,
     McpTransportSpec,
 };
-use impkeeper_runtime::{ProcessSpec, WorkerOutcome, run_process_worker};
+use impkeeper_runtime::{ProcessSpec, WorkerLimits, WorkerOutcome, run_limited_process_worker};
 use impkeeper_security::broker::{Broker, CredentialState};
 use impkeeper_storage::{
     ExtensionActivationRecord, ExtensionActivationRequest, ExtensionAuditRecord,
@@ -53,7 +54,11 @@ use impkeeper_storage::{
 };
 
 use crate::extensions_authority::ExtensionAuthority;
-use crate::{Orchestrator, OrchestratorError};
+use crate::{Orchestrator, OrchestratorError, TaskDispatch};
+
+/// Address space of a worker whose manifest declares `max_memory_mb` 0: the
+/// manifest maximum.
+const DEFAULT_WORKER_ADDRESS_SPACE_MB: u32 = 8192;
 
 impl Orchestrator {
     pub fn install_extension_package(
@@ -441,10 +446,72 @@ impl Orchestrator {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
+        if request.context.task_id.is_some() {
+            return Err(OrchestratorError::Authority("task_dispatch_unbound"));
+        }
+        self.supervise_extension_worker(
+            None,
+            request,
+            approval,
+            project_root,
+            worker_program,
+            broker,
+            cancelled,
+            clock,
+            redactor,
+        )
+    }
+
+    /// `run_extension_worker` for a claimed task, behind the task dispatch
+    /// gate (ADR 0198). A refusal records no run row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_task_extension_worker(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        request: &ExtensionWorkerRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        project_root: &Path,
+        worker_program: &Path,
+        broker: Option<&Broker>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
+        require_task_scope(&request.context, task)?;
+        self.supervise_extension_worker(
+            Some(task),
+            request,
+            approval,
+            project_root,
+            worker_program,
+            broker,
+            cancelled,
+            clock,
+            redactor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn supervise_extension_worker(
+        &mut self,
+        task: Option<&TaskDispatch<'_>>,
+        request: &ExtensionWorkerRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        project_root: &Path,
+        worker_program: &Path,
+        broker: Option<&Broker>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
         let plan = self
             .db
             .prepare_extension_worker_run(request, approval, clock, redactor)?;
         let is_cancelled = || cancelled.is_some_and(|check| check());
+        // Refuse before a credential outcome can write a run row.
+        if let Some(task) = task {
+            self.check_task_dispatch(&plan.project_id, task, Some(&plan.approval_ref), clock)?;
+        }
         for name in &plan.credential_names {
             let state = broker
                 .map(|broker| broker.credential_state(&plan.project_id, name))
@@ -517,6 +584,36 @@ impl Orchestrator {
                 redactor,
             );
         }
+        let manifest = self
+            .db
+            .get_extension_install(&plan.project_id, &request.key)?
+            .manifest;
+        // A declared zero means "host default", never a zero kernel limit.
+        let limits = WorkerLimits {
+            address_space_mb: match manifest.resource_limits.max_memory_mb {
+                0 => DEFAULT_WORKER_ADDRESS_SPACE_MB,
+                declared => declared,
+            },
+            cpu_seconds: match manifest.resource_limits.max_runtime_seconds {
+                0 => worker_timeout_cap(&manifest),
+                declared => declared,
+            },
+        };
+        if let Some(task) = task {
+            let declaration = ImpactDeclaration {
+                targets: vec![format!("extension_worker:{}", plan.extension_id)],
+                ..ImpactDeclaration::default()
+            };
+            self.admit_task_dispatch(
+                &plan.project_id,
+                task,
+                Some(&plan.approval_ref),
+                "extension_worker",
+                &declaration,
+                clock,
+                redactor,
+            )?;
+        }
         let deadline = clock
             .now_unix_seconds()
             .saturating_add(i64::from(plan.timeout_seconds));
@@ -534,7 +631,8 @@ impl Orchestrator {
             on_spawned: None,
             on_started: None,
         };
-        let run = run_process_worker(Some(deadline), Some(clock), &is_cancelled, spec);
+        let run =
+            run_limited_process_worker(Some(deadline), Some(clock), &is_cancelled, spec, limits);
         let (outcome, reason, digest, size) = match run.outcome {
             WorkerOutcome::Ready => {
                 let bytes = run.bytes.unwrap_or_default();
@@ -669,6 +767,51 @@ impl Orchestrator {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionMcpCallRecord, OrchestratorError> {
+        if request.context.task_id.is_some() {
+            return Err(OrchestratorError::Authority("task_dispatch_unbound"));
+        }
+        self.dispatch_mcp_call(
+            None, request, approval, transport, cancelled, clock, redactor,
+        )
+    }
+
+    /// `call_extension_mcp_tool` for a claimed task, behind the task dispatch
+    /// gate (ADR 0198). The gate runs before the server is contacted and its
+    /// read-only part again after discovery, before `tools/call`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_task_extension_mcp_tool(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        request: &ExtensionMcpCallRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        transport: ExtensionMcpTransport<'_>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpCallRecord, OrchestratorError> {
+        require_task_scope(&request.context, task)?;
+        self.dispatch_mcp_call(
+            Some(task),
+            request,
+            approval,
+            transport,
+            cancelled,
+            clock,
+            redactor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_mcp_call(
+        &mut self,
+        task: Option<&TaskDispatch<'_>>,
+        request: &ExtensionMcpCallRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        transport: ExtensionMcpTransport<'_>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpCallRecord, OrchestratorError> {
         let plan = self
             .db
             .prepare_extension_mcp_call(request, approval, clock, redactor)?;
@@ -683,20 +826,49 @@ impl Orchestrator {
                 .now_unix_seconds()
                 .saturating_add(i64::from(plan.timeout_seconds)),
         );
+        if let Some(task) = task {
+            // The server is opaque, so a tool call counts as an external effect.
+            let declaration = ImpactDeclaration {
+                external_effect: true,
+                targets: vec![format!("mcp:{}:{}", plan.server_id, plan.tool_name)],
+                ..ImpactDeclaration::default()
+            };
+            self.admit_task_dispatch(
+                &plan.project_id,
+                task,
+                Some(&plan.approval_ref),
+                "extension_mcp_call",
+                &declaration,
+                clock,
+                redactor,
+            )?;
+        }
+        let mut refused = None;
         let result = match build_mcp_client(&plan, transport) {
             Ok(mut client) => {
-                let outcome = client
+                let discovered = client
                     .connect_and_discover(deadline, Some(clock), &is_cancelled)
-                    .and_then(|_| client.discover_features(deadline, Some(clock), &is_cancelled))
-                    .and_then(|_| {
-                        client.call_tool(
-                            &plan.tool_name,
-                            arguments,
-                            deadline,
-                            Some(clock),
-                            &is_cancelled,
+                    .and_then(|_| client.discover_features(deadline, Some(clock), &is_cancelled));
+                let outcome = discovered.and_then(|_| {
+                    if let Some(task) = task
+                        && let Err(error) = self.check_task_dispatch(
+                            &plan.project_id,
+                            task,
+                            Some(&plan.approval_ref),
+                            clock,
                         )
-                    });
+                    {
+                        refused = Some(error);
+                        return Err(McpError::Cancelled);
+                    }
+                    client.call_tool(
+                        &plan.tool_name,
+                        arguments,
+                        deadline,
+                        Some(clock),
+                        &is_cancelled,
+                    )
+                });
                 let _shutdown = client.shutdown();
                 outcome
             }
@@ -724,9 +896,13 @@ impl Orchestrator {
             output_digest: &digest,
             output_size: size,
         };
-        Ok(self
+        let record = self
             .db
-            .finish_extension_mcp_call(&plan, &completion, clock, redactor)?)
+            .finish_extension_mcp_call(&plan, &completion, clock, redactor)?;
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(record),
+        }
     }
 }
 
@@ -742,6 +918,19 @@ pub enum ExtensionMcpTransport<'a> {
         endpoint: EndpointIdentity,
         post: HttpPost<'a>,
     },
+}
+
+/// A request that names a task must name the bound one.
+fn require_task_scope(
+    context: &ScopeContext,
+    task: &TaskDispatch<'_>,
+) -> Result<(), OrchestratorError> {
+    match context.task_id.as_deref() {
+        Some(task_id) if task_id != task.task_id => {
+            Err(OrchestratorError::Authority("task_dispatch_scope"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn transport_matches(plan: &ExtensionMcpPlan, transport: &ExtensionMcpTransport<'_>) -> bool {

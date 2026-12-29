@@ -14,7 +14,8 @@ Only the runner consults steering invalidations. Extension workers, extension MC
 - The unbound extension calls refuse a request whose scope names a task (`task_dispatch_unbound`).
 - An MCP tool call counts as an external effect, because the server is opaque. Worker and shell calls count as one target.
 - An action id that already passed admission is refused (`task_dispatch_replayed`), not dispatched again.
-- Extension workers start with `RLIMIT_AS` and `RLIMIT_CPU` from the manifest limits. A limit that cannot be set prevents the start.
+- Extension workers start with `RLIMIT_AS` and `RLIMIT_CPU` from the manifest limits. A limit that cannot be set prevents the start. A declared zero selects the host default (worker cap of 60 CPU seconds, 8192 MiB), never a zero kernel limit.
+- The runtime now depends on `libc` directly (already in the lockfile) and sets the limits in an `unsafe` `pre_exec` closure that only calls `getrlimit` and `setrlimit`.
 
 ## Consequences
 

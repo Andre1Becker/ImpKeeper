@@ -64,6 +64,11 @@ This contract covers the first [WP04](../packages/WP04-runtime-tools.md) slice a
 General tool registration, brokered transport for live calls, live routing and durable task events are outside this fixture contract.
 
 
+## Task-bound shell and worker limits (beta B3)
+
+- `shell::run_shell_gated` is `run_shell` with one fail-closed host gate. It runs after command, policy and missing-approval checks, before an approval is consumed and before any spawn; `Err(label)` denies with that label. `run_shell` keeps its behavior. Task binding is in the [orchestrator contract](orchestrator-contracts.md#task-bound-tool-dispatch).
+- `run_limited_process_worker` sets `RLIMIT_AS` and `RLIMIT_CPU` (`WorkerLimits`) before `exec`, never above an existing hard limit. A limit that cannot be set prevents the start. Extension workers use the manifest's `max_memory_mb` and `max_runtime_seconds`; a breach ends as `worker_failed`. A declared zero is never a zero kernel limit: `max_runtime_seconds` 0 limits CPU time to the host worker cap (60 seconds) and `max_memory_mb` 0 limits address space to 8192 MiB, the manifest maximum. Other process workers have no such limit. No contract version constant changes.
+
 ## Dispatch gate extension (headless runner slice)
 
 - `DispatchControls` gains one optional fail-closed `dispatch_gate: Option<Box<dyn FnMut() -> Result<(), &'static str> + 'a>>` invoked after policy, approval, credential and cancellation checks and immediately before the single tool dispatch. Returning `Ok(())` appends the fixed `dispatch_gate_allowed` event and continues to the job; returning `Err(label)` ends the run as `tool_denied` with that fixed denial label and performs no tool I/O. Callers that omit the field keep the previous behavior, event order and outcomes. No contract version constant changes.

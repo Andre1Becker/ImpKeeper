@@ -7,8 +7,9 @@
 //!
 //! Fixture control inputs (inside the bounded payload, for scenario tests
 //! only, never part of the extension contract): `fixture_mode` selects
-//! `ok`, `hang`, `fail`, `bad-handshake`, `oversize`, `invalid-output` or
-//! `sentinel`; `outside_probe` names a readable outside file used for the
+//! `ok`, `hang`, `fail`, `bad-handshake`, `oversize`, `invalid-output`,
+//! `sentinel`, `burn` (spins on the CPU) or `allocate` (reserves
+//! `allocate_mb` MiB and fails when the kernel refuses); `outside_probe` names a readable outside file used for the
 //! read-denial probe; `sentinel_path` names an outside file that the sentinel
 //! mode attempts to create.
 
@@ -126,6 +127,21 @@ fn main() -> ExitCode {
             std::thread::park();
         },
         "fail" => return ExitCode::from(1),
+        "burn" => loop {
+            std::hint::spin_loop();
+        },
+        "allocate" => {
+            let Some(mb) = input_value(&args.payload, "allocate_mb")
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                return ExitCode::from(2);
+            };
+            let mut buffer: Vec<u8> = Vec::new();
+            if buffer.try_reserve_exact(mb * 1024 * 1024).is_err() {
+                return ExitCode::from(6);
+            }
+            std::hint::black_box(&mut buffer);
+        }
         "oversize" => {
             let filler = "x".repeat(5000);
             println!("{filler}");

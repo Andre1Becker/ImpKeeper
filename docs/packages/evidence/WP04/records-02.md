@@ -39,6 +39,22 @@ Orchestrator contract 49 to 50 (task-bound dispatch, refusal of task-scoped requ
 - An over-budget dispatch parks the task; the approved dispatch runs once and a replay of its action id is refused.
 - A worker over its memory or CPU limit fails closed; the same worker within limits succeeds.
 
+### Result (implementation, fixtures only)
+
+B3 is partial. No production caller uses the three task-bound calls. The ungated versions have no production caller either, so no running path bypasses the gate.
+
+| Item | Result | Still open |
+|---|---|---|
+| Steering invalidation | Implemented for the task-bound extension worker, MCP call and shell calls. | File changes, MCP health check, browser, dry-run, workflow and unbound shell calls; no production caller. |
+| Impact budget | Implemented for the same three calls. | As above; budget configuration stays library-host only. |
+| Toolchain and MCP paths | Implemented as fixtures over the sandboxed shell and extension workers, stdio and loopback HTTP MCP. | No host toolchain or real MCP server. |
+| CPU/RAM refusal | Implemented for extension workers (`RLIMIT_AS`, `RLIMIT_CPU`). | Shell, MCP server, browser, dry-run and report processes; resident memory; a specific refusal label. |
+| Stale leases | Implemented for the three calls; runner, impact and file change checks were present before. | A lease that expires while a tool runs does not stop it. |
+
+Open remainder: a production caller for the three task-bound calls, a host toolchain, a real MCP server and the ungated paths. C1 covers only the Q275 file writes; no later cut row is recorded as owning this remainder.
+
+Tests: `crates/impkeeper-cli/tests/task_dispatch.rs`.
+
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services.

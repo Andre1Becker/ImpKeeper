@@ -224,6 +224,19 @@ pub fn run_shell(
     config: &ShellConfig<'_>,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> ShellReport {
+    run_shell_gated(step, policy, config, cancelled, || Ok(()))
+}
+
+/// `run_shell` with one fail-closed host gate. It runs after command, policy
+/// and missing-approval checks, before an approval is consumed and before any
+/// spawn or pool admission. `Err(label)` denies with that fixed label.
+pub fn run_shell_gated(
+    step: ShellStep,
+    policy: &PolicyEngine,
+    config: &ShellConfig<'_>,
+    cancelled: &(impl Fn() -> bool + Sync),
+    gate: impl FnOnce() -> Result<(), &'static str>,
+) -> ShellReport {
     let ShellStep {
         operation,
         target_project,
@@ -290,6 +303,13 @@ pub fn run_shell(
         Decision::Ask { high_assurance, .. } => (true, *high_assurance),
         _ => (false, false),
     };
+    if approval.is_none() && needs_approval {
+        report.outcome = ShellOutcome::Waiting;
+        report.wait_reason = Some("approval".to_string());
+        report.events.push("waiting");
+        return report;
+    }
+    let mut presented = None;
     if let Some((approval_id, scope)) = approval.as_ref() {
         if !scope_matches(scope, &config.project, risk, &command, &args) {
             report = denied(report, "approval_invalid");
@@ -315,6 +335,14 @@ pub fn run_shell(
                 return report;
             }
         }
+        presented = Some((store, approval_id, scope));
+    }
+    if let Err(label) = gate() {
+        report = denied(report, label);
+        report.events.push("tool_denied");
+        return report;
+    }
+    if let Some((store, approval_id, scope)) = presented {
         match store.revalidate(approval_id, scope) {
             Ok(ApprovalOutcome::Approved { .. }) => report.events.push("approval_revalidated"),
             Ok(ApprovalOutcome::AwaitingDecision) => {
@@ -334,11 +362,6 @@ pub fn run_shell(
                 return report;
             }
         }
-    } else if needs_approval {
-        report.outcome = ShellOutcome::Waiting;
-        report.wait_reason = Some("approval".to_string());
-        report.events.push("waiting");
-        return report;
     }
     report.events.push("command_allowed");
 

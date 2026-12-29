@@ -30,6 +30,7 @@ pub mod chat;
 pub mod conflicts;
 pub mod context;
 pub mod delegation;
+mod dispatch;
 pub mod drift;
 pub mod emergency_stop;
 pub mod eta;
@@ -51,6 +52,7 @@ pub mod service;
 pub mod telemetry;
 pub mod triggers;
 
+pub use dispatch::TaskDispatch;
 pub use extensions_authority::{ExtensionAuthority, extension_approval_scope};
 pub use failover::{
     FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution, ProviderFailureDraft,
