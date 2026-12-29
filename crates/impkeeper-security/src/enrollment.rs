@@ -23,7 +23,7 @@ pub const ENROLLMENT_TOKEN_PREFIX: &str = "enroll-";
 /// Random bytes encoded into a generated enrollment token.
 pub const ENROLLMENT_TOKEN_RANDOM_BYTES: usize = 32;
 /// A raw token file may carry one trailing LF or CRLF newline.
-const MAX_ENROLLMENT_TOKEN_READ_BYTES: u64 = (MAX_ENROLLMENT_TOKEN_BYTES + 2) as u64;
+pub const MAX_ENROLLMENT_TOKEN_READ_BYTES: u64 = (MAX_ENROLLMENT_TOKEN_BYTES + 2) as u64;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum EnrollmentTokenError {

@@ -5,14 +5,16 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 
 use impkeeper_core::clock::FixedClock;
+use impkeeper_providers::capability::CapabilityRegistry;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
+use impkeeper_security::vault::MAX_VAULT_FILE_BYTES;
 use impkeeper_storage::Database;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
 const NOW: i64 = 1_767_225_600;
 
-const CHECK_IDS: [&str; 8] = [
+const CHECK_IDS: [&str; 13] = [
     "doctor.binary_version",
     "doctor.data_directory",
     "doctor.schema_migrations",
@@ -21,6 +23,11 @@ const CHECK_IDS: [&str; 8] = [
     "doctor.live_call_guard",
     "doctor.canary_scan",
     "doctor.setup",
+    "doctor.vault",
+    "doctor.owner_auth",
+    "doctor.provider_routes",
+    "doctor.provider_consent",
+    "doctor.emergency_stop",
 ];
 
 fn doctor_cmd() -> Command {
@@ -120,8 +127,8 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         .map(|check| check["id"].as_str().expect("id"))
         .collect();
     assert_eq!(ids, CHECK_IDS);
-    assert_eq!(report["summary"]["ok"], 6);
-    assert_eq!(report["summary"]["info"], 2);
+    assert_eq!(report["summary"]["ok"], 7);
+    assert_eq!(report["summary"]["info"], 6);
     assert_eq!(report["summary"]["warn"], 0);
     assert_eq!(report["summary"]["fail"], 0);
 
@@ -179,7 +186,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
     );
     assert!(
         json_stdout.starts_with(
-            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":6,\"info\":2,\"warn\":0,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
+            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":7,\"info\":6,\"warn\":0,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
         ),
         "unexpected json key order: {json_stdout}"
     );
@@ -202,7 +209,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
             .iter()
             .filter(|line| line.starts_with("ok doctor."))
             .count(),
-        6
+        7
     );
     assert_eq!(
         lines
@@ -212,7 +219,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         1
     );
     assert!(human.contains("audit hash chain verified (2 entries)"));
-    assert!(human.contains("summary: ok=6 info=2 warn=0 fail=0 strict=false passed"));
+    assert!(human.contains("summary: ok=7 info=6 warn=0 fail=0 strict=false passed"));
     assert!(!human.contains("ok   doctor"), "human lines are not padded");
     assert!(!human.trim_start().starts_with('{'));
 
@@ -236,7 +243,7 @@ fn missing_database_fails_read_only_and_is_not_created() {
     assert_eq!(out.status.code(), Some(1));
     let report = report_of(&out);
     assert_eq!(report["passed"], false);
-    assert_eq!(report["summary"]["fail"], 4);
+    assert_eq!(report["summary"]["fail"], 9);
     for id in [
         "doctor.schema_migrations",
         "doctor.sqlite_integrity",
@@ -1117,13 +1124,14 @@ fn setup_check_reports_partial_and_activated_records_read_only() {
         record(step);
     }
     // Every step recorded is still incomplete until activation.
+    // The empty step details of this record fail the file checks, so only the
+    // setup finding is asserted here.
     assert_eq!(setup(&["--json"]).1["severity"], "warn");
     impkeeper_storage::db::Database::open(&db)
         .expect("open")
         .activate_setup(NOW)
         .expect("activate");
-    let (code, check) = setup(&["--json", "--strict"]);
-    assert_eq!(code, Some(0));
+    let (_, check) = setup(&["--json", "--strict"]);
     assert_eq!(check["severity"], "ok");
 
     rusqlite::Connection::open(&db)
@@ -1133,4 +1141,521 @@ fn setup_check_reports_partial_and_activated_records_read_only() {
     let (code, check) = setup(&["--json"]);
     assert_eq!(code, Some(1));
     assert_eq!(check["severity"], "fail");
+    // The checks that need the recorded details fail closed with it.
+    let report = report_of(&run_doctor(&db, &["--json"]));
+    for id in &INSTALLATION_IDS[..4] {
+        let check = check_by_id(&report, id);
+        assert_eq!(check["severity"], "fail", "{id}");
+        assert_eq!(check["detail"]["reason"], "unreadable", "{id}");
+    }
+}
+
+const OWNER_TOKEN_CANARY: &str = "canary-owner-token-4f1d9a2b7c6e8d30";
+const PASSPHRASE_CANARY: &str = "canary-passphrase-91be33d0aa";
+const PROVIDER_KEY_CANARY: &str = "canary-provider-key-77aa01";
+
+const SETUP_MANIFEST: &str = r#"version = 1
+deployment_mode = "headless"
+activate = true
+
+[owner_authentication]
+enrollment_token_file = "owner.token"
+
+[vault]
+file = "vault.bin"
+passphrase_file = "vault.pass"
+unlock_mode = "manual"
+
+[[agent_profiles]]
+name = "Helper"
+
+[[projects]]
+name = "App"
+root = "app"
+policy_preset = "standard"
+agent_profile = "helper"
+
+[provider]
+base_url = "https://api.example.com/v1"
+model = "fixture-model"
+model_version = "1"
+account_id = "account-a"
+project = "app"
+credential_file = "provider.key"
+consent = true
+"#;
+
+const INSTALLATION_IDS: [&str; 5] = [
+    "doctor.vault",
+    "doctor.owner_auth",
+    "doctor.provider_routes",
+    "doctor.provider_consent",
+    "doctor.emergency_stop",
+];
+
+fn owner_file(path: &Path, content: &str) {
+    fs::write(path, content).expect("write");
+    set_mode(path, 0o600);
+}
+
+/// An activated installation with a provider route, made by the real `setup`.
+fn activated_installation() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    owner_file(&dir.path().join("vault.pass"), PASSPHRASE_CANARY);
+    owner_file(&dir.path().join("provider.key"), PROVIDER_KEY_CANARY);
+    fs::write(dir.path().join("setup.toml"), SETUP_MANIFEST).expect("manifest");
+    let db = dir.path().join("state.db");
+    let out = doctor_cmd()
+        .current_dir(dir.path())
+        .args(["setup", "--manifest", "setup.toml"])
+        .arg("--db")
+        .arg(&db)
+        .args(["--audit-db", "audit.db"])
+        .output()
+        .expect("run setup");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A token of our own, so its absence from the output can be asserted.
+    owner_file(&dir.path().join("owner.token"), OWNER_TOKEN_CANARY);
+    (dir, db)
+}
+
+/// One JSON run that must leave the installation untouched and echo no secret,
+/// with and without `--strict` agreeing with the severities.
+fn inspect(dir: &Path, db: &Path) -> (Option<i32>, Value) {
+    let before = snapshot(dir);
+    let out = run_doctor(db, &["--json"]);
+    let strict = run_doctor(db, &["--json", "--strict"]);
+    let human = run_doctor(db, &[]);
+    assert_eq!(snapshot(dir), before, "doctor changed the data directory");
+    for output in [&out, &strict, &human] {
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            for canary in [OWNER_TOKEN_CANARY, PASSPHRASE_CANARY, PROVIDER_KEY_CANARY] {
+                assert!(!text.contains(canary), "secret echoed: {text}");
+            }
+        }
+    }
+    let report = report_of(&out);
+    let failed = report["summary"]["fail"] != 0;
+    let warned = report["summary"]["warn"] != 0;
+    assert_eq!(out.status.code(), Some(i32::from(failed)));
+    assert_eq!(human.status.code(), out.status.code());
+    assert_eq!(strict.status.code(), Some(i32::from(failed || warned)));
+    let text = String::from_utf8_lossy(&human.stdout);
+    for check in report["checks"].as_array().expect("checks") {
+        let line = format!(
+            "{} {} {}",
+            check["severity"].as_str().expect("severity"),
+            check["id"].as_str().expect("id"),
+            check["message"].as_str().expect("message")
+        );
+        assert!(text.contains(&line), "human output lacks {line}");
+    }
+    (out.status.code(), report)
+}
+
+fn assert_finding(report: &Value, id: &str, severity: &str, issue: &str) {
+    let check = check_by_id(report, id);
+    assert_eq!(check["severity"], severity, "{check}");
+    assert!(
+        check["detail"]["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|found| found == issue),
+        "{check}"
+    );
+    assert_eq!(
+        check["remediation"].is_string(),
+        matches!(severity, "warn" | "fail"),
+        "{check}"
+    );
+}
+
+#[test]
+fn installation_checks_report_not_recorded_without_a_setup_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0));
+    for id in &INSTALLATION_IDS[..4] {
+        let check = check_by_id(&report, id);
+        assert_eq!(check["severity"], "info", "{id}");
+        assert_eq!(check["detail"]["state"], "not_recorded", "{id}");
+    }
+    let stop = check_by_id(&report, "doctor.emergency_stop");
+    assert_eq!(stop["severity"], "ok");
+    assert_eq!(stop["detail"]["state"], "released");
+}
+
+#[test]
+fn installation_checks_pass_on_an_activated_setup() {
+    let (dir, db) = activated_installation();
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["summary"]["warn"], 0, "{report}");
+    for id in INSTALLATION_IDS {
+        assert_eq!(check_by_id(&report, id)["severity"], "ok", "{id}: {report}");
+    }
+    assert_eq!(
+        check_by_id(&report, "doctor.vault")["detail"]["mode"],
+        "0600"
+    );
+    let consent = check_by_id(&report, "doctor.provider_consent");
+    assert_eq!(consent["detail"]["models"], 1);
+    assert_eq!(consent["detail"]["consented"], 1);
+}
+
+#[test]
+fn vault_and_owner_auth_report_unsafe_missing_and_unreadable_files() {
+    let (dir, db) = activated_installation();
+    let vault = dir.path().join("vault.bin");
+    let pass = dir.path().join("vault.pass");
+    let token = dir.path().join("owner.token");
+
+    set_mode(&vault, 0o640);
+    set_mode(&token, 0o640);
+    set_mode(&pass, 0o640);
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    assert_finding(&report, "doctor.vault", "fail", "permissions");
+    assert_finding(
+        &report,
+        "doctor.vault",
+        "fail",
+        "passphrase_file_permissions",
+    );
+    assert_finding(&report, "doctor.owner_auth", "warn", "permissions");
+
+    set_mode(&vault, 0o600);
+    set_mode(&token, 0o600);
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0), "a passphrase finding alone only warns");
+    assert_finding(
+        &report,
+        "doctor.vault",
+        "warn",
+        "passphrase_file_permissions",
+    );
+    set_mode(&pass, 0o600);
+
+    let alias = dir.path().join("pass.alias");
+    fs::hard_link(&pass, &alias).expect("link");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.vault", "warn", "passphrase_file_hard_link");
+    fs::remove_file(&alias).expect("unlink");
+
+    owner_file(&pass, &"p".repeat(5000));
+    let report = report_of(&run_doctor(&db, &["--json"]));
+    assert_finding(&report, "doctor.vault", "warn", "passphrase_file_size");
+    owner_file(&pass, PASSPHRASE_CANARY);
+
+    // Not through `inspect`, whose snapshot cannot read these files.
+    for mode in [0o000, 0o200] {
+        set_mode(&pass, mode);
+        let report = report_of(&run_doctor(&db, &["--json"]));
+        assert_finding(
+            &report,
+            "doctor.vault",
+            "warn",
+            "passphrase_file_not_readable",
+        );
+        assert_finding(
+            &report,
+            "doctor.provider_routes",
+            "fail",
+            "vault_passphrase_file",
+        );
+    }
+    set_mode(&pass, 0o600);
+
+    fs::remove_file(&pass).expect("remove passphrase");
+    fs::create_dir(&pass).expect("passphrase directory");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(
+        &report,
+        "doctor.vault",
+        "warn",
+        "passphrase_file_not_a_readable_file",
+    );
+    fs::remove_dir(&pass).expect("remove directory");
+    owner_file(&pass, PASSPHRASE_CANARY);
+
+    fs::hard_link(&token, dir.path().join("token.alias")).expect("link");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.owner_auth", "warn", "hard_link");
+    fs::remove_file(dir.path().join("token.alias")).expect("unlink");
+
+    let original = fs::read(&vault).expect("vault");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&vault)
+        .expect("open vault")
+        .set_len(MAX_VAULT_FILE_BYTES + 1)
+        .expect("sparse vault");
+    let report = report_of(&run_doctor(&db, &["--json"]));
+    assert_finding(&report, "doctor.vault", "fail", "size");
+    fs::write(&vault, original).expect("restore vault");
+
+    fs::hard_link(&vault, dir.path().join("vault.alias")).expect("link");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.vault", "fail", "hard_link");
+    fs::remove_file(dir.path().join("vault.alias")).expect("unlink");
+
+    set_mode(dir.path(), 0o720);
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.vault", "fail", "parent_untrusted");
+    set_mode(dir.path(), 0o700);
+
+    // Not through `inspect`, whose snapshot cannot read this file either.
+    set_mode(&token, 0o200);
+    let report = report_of(&run_doctor(&db, &["--json"]));
+    assert_finding(&report, "doctor.owner_auth", "fail", "not_readable");
+    set_mode(&token, 0o600);
+
+    fs::write(&token, "short").expect("short token");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.owner_auth", "fail", "size");
+
+    fs::remove_file(&token).expect("remove token");
+    fs::remove_file(&pass).expect("remove passphrase");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.owner_auth", "warn", "missing");
+    assert_finding(&report, "doctor.vault", "info", "passphrase_file_absent");
+    // The route names the passphrase file, so the route check fails.
+    assert_eq!(code, Some(1));
+
+    std::os::unix::fs::symlink(&vault, &token).expect("symlink");
+    fs::rename(&vault, dir.path().join("vault.moved")).expect("move vault");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.owner_auth", "fail", "not_a_readable_file");
+    assert_finding(&report, "doctor.vault", "fail", "missing");
+}
+
+#[test]
+fn provider_route_and_consent_report_missing_invalid_and_declined_state() {
+    let (dir, db) = activated_installation();
+    let route = dir.path().join("state.db.provider-route.json");
+    let registry = dir.path().join("state.db.provider-capability.sqlite");
+    let original = fs::read_to_string(&route).expect("route");
+
+    set_mode(&route, 0o640);
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0));
+    assert_finding(&report, "doctor.provider_routes", "warn", "permissions");
+    set_mode(&route, 0o600);
+
+    // The writable opener the remediation relies on keeps the registry readable.
+    drop(CapabilityRegistry::open(&registry, Arc::new(FixedClock::new(NOW))).expect("registry"));
+    let (_, report) = inspect(dir.path(), &db);
+    assert_eq!(
+        check_by_id(&report, "doctor.provider_consent")["severity"],
+        "ok"
+    );
+
+    let mut with_ca: Value = serde_json::from_str(&original).expect("route json");
+    let ca = dir.path().join("ca.pem");
+    with_ca["ca_certificate_file"] = ca.to_str().expect("path").into();
+    owner_file(&route, &with_ca.to_string());
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(
+        &report,
+        "doctor.provider_routes",
+        "fail",
+        "ca_certificate_file",
+    );
+    owner_file(&ca, "fixture");
+    set_mode(&ca, 0o200);
+    let report = report_of(&run_doctor(&db, &["--json"]));
+    assert_finding(
+        &report,
+        "doctor.provider_routes",
+        "fail",
+        "ca_certificate_file",
+    );
+    fs::remove_file(&ca).expect("remove ca");
+    owner_file(&route, &original);
+
+    let grants = dir.path().join("state.db.provider-grants.sqlite");
+    fs::rename(&registry, dir.path().join("registry.moved")).expect("move registry");
+    fs::remove_file(&grants).expect("remove grants");
+    fs::create_dir(&grants).expect("grants directory");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    assert_finding(&report, "doctor.provider_routes", "fail", "capability_db");
+    assert_finding(
+        &report,
+        "doctor.provider_routes",
+        "fail",
+        "grant_store_file",
+    );
+    let consent = check_by_id(&report, "doctor.provider_consent");
+    assert_eq!(consent["severity"], "fail");
+    assert_eq!(consent["detail"]["reason"], "registry_unreadable");
+    assert!(!registry.exists(), "doctor must not create the registry");
+    fs::rename(dir.path().join("registry.moved"), &registry).expect("restore");
+    fs::remove_dir(&grants).expect("remove directory");
+
+    // Every failover model needs its own consent.
+    let mut failover: Value = serde_json::from_str(&original).expect("route json");
+    failover["version"] = 2.into();
+    failover["failover"] = serde_json::json!({
+        "paid_fallback_authorized": false,
+        "routes": [{
+            "base_url": "https://api.example.com/v1",
+            "model": "fixture-model",
+            "model_version": "1",
+            "account_id": "account-b",
+            "credential_ref": "other",
+            "fallback_billed": false,
+        }],
+    });
+    owner_file(&route, &failover.to_string());
+    let (_, report) = inspect(dir.path(), &db);
+    assert_eq!(
+        check_by_id(&report, "doctor.provider_routes")["severity"],
+        "ok"
+    );
+    let consent = check_by_id(&report, "doctor.provider_consent");
+    assert_eq!(consent["detail"]["models"], 2, "{consent}");
+    assert_eq!(consent["detail"]["consented"], 1, "{consent}");
+
+    owner_file(&route, &original);
+
+    Connection::open(&registry)
+        .expect("open registry")
+        .execute("UPDATE model_consent SET decision = 'declined'", [])
+        .expect("decline");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0));
+    let consent = check_by_id(&report, "doctor.provider_consent");
+    assert_eq!(consent["severity"], "warn");
+    assert_eq!(consent["detail"]["consented"], 0);
+    assert!(
+        consent["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("provider-consent list")
+    );
+
+    Connection::open(&registry)
+        .expect("open registry")
+        .execute(
+            "DELETE FROM schema_migrations
+             WHERE version = (SELECT MAX(version) FROM schema_migrations)",
+            [],
+        )
+        .expect("age registry");
+    let (_, report) = inspect(dir.path(), &db);
+    let consent = check_by_id(&report, "doctor.provider_consent");
+    assert_eq!(consent["severity"], "warn");
+    assert_eq!(consent["detail"]["reason"], "registry_schema");
+    // `impkeeper migrate` would switch the registry to WAL and break the check.
+    let remediation = consent["remediation"].as_str().expect("remediation");
+    assert!(!remediation.contains("migrate"), "{remediation}");
+    assert!(remediation.contains("--provider-route"), "{remediation}");
+
+    owner_file(&route, "{\"version\": 1}");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    assert_finding(&report, "doctor.provider_routes", "fail", "route_invalid");
+    assert_eq!(
+        check_by_id(&report, "doctor.provider_consent")["detail"]["reason"],
+        "route_unreadable"
+    );
+
+    // Two route fields naming one file.
+    owner_file(&route, &original.replace("audit.db", "state.db"));
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(
+        &report,
+        "doctor.provider_routes",
+        "fail",
+        "paths_not_distinct",
+    );
+
+    fs::remove_file(&route).expect("remove route");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(&report, "doctor.provider_routes", "fail", "missing");
+}
+
+#[test]
+fn emergency_stop_check_reports_active_old_schema_and_broken_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    Database::open(&db)
+        .expect("open")
+        .activate_emergency_stop("owner", &FixedClock::new(NOW))
+        .expect("activate");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0));
+    let stop = check_by_id(&report, "doctor.emergency_stop");
+    assert_eq!(stop["severity"], "warn");
+    assert_eq!(stop["detail"]["state"], "active");
+    assert_eq!(stop["detail"]["stop_epoch"], 1);
+    assert!(stop["remediation"].is_string());
+
+    let sql = |statement: &str| {
+        Connection::open(&db)
+            .expect("open")
+            .execute_batch(statement)
+            .expect("sql");
+    };
+    sql("PRAGMA ignore_check_constraints = ON; UPDATE emergency_stop_state SET active = 7");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let stop = check_by_id(&report, "doctor.emergency_stop");
+    assert_eq!(stop["severity"], "fail");
+    assert_eq!(stop["detail"]["reason"], "unreadable");
+
+    sql("DROP TABLE emergency_stop_state");
+    let (_, report) = inspect(dir.path(), &db);
+    let stop = check_by_id(&report, "doctor.emergency_stop");
+    assert_eq!(stop["severity"], "fail");
+    assert_eq!(stop["detail"]["reason"], "table_missing");
+
+    sql("DELETE FROM schema_migrations WHERE version >= 12");
+    let (_, report) = inspect(dir.path(), &db);
+    let stop = check_by_id(&report, "doctor.emergency_stop");
+    assert_eq!(stop["severity"], "warn");
+    assert_eq!(stop["detail"]["state"], "unavailable");
+    assert!(
+        stop["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains(&format!("migrate --db '{}'", db.display()))
+    );
+}
+
+#[test]
+fn installation_checks_fail_closed_on_a_record_without_usable_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let mut store = Database::open(&db).expect("open");
+    for (step, detail) in [
+        ("owner_authentication", serde_json::json!({})),
+        ("vault", serde_json::json!({"file": "relative"})),
+        (
+            "projects",
+            serde_json::json!({"provider": {"route_file": 1}}),
+        ),
+    ] {
+        store.complete_setup_step(step, &detail, NOW).expect("step");
+    }
+    drop(store);
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    for id in &INSTALLATION_IDS[..4] {
+        let check = check_by_id(&report, id);
+        assert_eq!(check["severity"], "fail", "{id}");
+        assert_eq!(check["detail"]["reason"], "record_invalid", "{id}");
+    }
 }

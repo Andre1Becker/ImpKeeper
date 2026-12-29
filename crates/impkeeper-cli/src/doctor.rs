@@ -8,19 +8,33 @@
 //! no `--fix` exist here.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Args;
 use impkeeper_core::DOCTOR_CONTRACT_VERSION;
+use impkeeper_core::clock::SystemClock;
 use impkeeper_core::live::LiveCallPolicy;
+use impkeeper_providers::capability::{CapabilityRegistry, ConsentDecision, RegistryError};
+use impkeeper_providers::contract::ProviderKind;
 use impkeeper_security::audit::{AuditError, GENESIS_HASH, verify_chain_read_only};
+use impkeeper_security::enrollment::{MAX_ENROLLMENT_TOKEN_READ_BYTES, MIN_ENROLLMENT_TOKEN_BYTES};
 use impkeeper_security::scanner::SecretScanner;
+use impkeeper_security::secret_input::MAX_PASSPHRASE_BYTES;
+use impkeeper_security::vault::{MAX_VAULT_FILE_BYTES, open_trusted_parent};
+use impkeeper_storage::emergency_stop::read_emergency_stop_state;
 use impkeeper_storage::migrations;
-use impkeeper_storage::setup::{SetupPhase, read_setup_progress};
+use impkeeper_storage::setup::{SetupPhase, read_setup_progress, read_setup_step_detail};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::provider_route::{
+    ProviderRouteConfig, missing_route_references, parse_provider_route,
+    validate_provider_route_paths,
+};
 
 /// Stable check IDs of doctor contract v1 (WP01 core checks).
 pub const CHECK_BINARY_VERSION: &str = "doctor.binary_version";
@@ -31,6 +45,13 @@ pub const CHECK_AUDIT_CHAIN: &str = "doctor.audit_chain";
 pub const CHECK_LIVE_CALL_GUARD: &str = "doctor.live_call_guard";
 pub const CHECK_CANARY_SCAN: &str = "doctor.canary_scan";
 pub const CHECK_SETUP: &str = "doctor.setup";
+pub const CHECK_VAULT: &str = "doctor.vault";
+pub const CHECK_OWNER_AUTH: &str = "doctor.owner_auth";
+pub const CHECK_PROVIDER_ROUTES: &str = "doctor.provider_routes";
+pub const CHECK_PROVIDER_CONSENT: &str = "doctor.provider_consent";
+pub const CHECK_EMERGENCY_STOP: &str = "doctor.emergency_stop";
+/// The migration that added the emergency-stop tables.
+const EMERGENCY_STOP_MIGRATION: i64 = 12;
 
 /// Upper bound of `--canary` values the doctor scans for in one run.
 pub const MAX_DOCTOR_CANARIES: usize = 16;
@@ -57,7 +78,7 @@ pub struct DoctorArgs {
     pub canary: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Ok,
@@ -860,6 +881,524 @@ fn check_setup(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
     }
 }
 
+/// The recorded detail of a setup step, or the check that replaces the
+/// finding when the record cannot be read.
+fn recorded_step(
+    id: &'static str,
+    db: &Path,
+    database: &DatabaseAccess,
+    step: &str,
+) -> Result<Option<Value>, Box<DoctorCheck>> {
+    let detail = match database.connection() {
+        Some(conn) => read_setup_step_detail(conn, step).map_err(|err| classify_sqlite_error(&err)),
+        None => Err(database.reason().unwrap_or("unreadable")),
+    };
+    detail.map_err(|reason| {
+        Box::new(with_remediation(
+            check(
+                id,
+                Severity::Fail,
+                "the setup record is not readable",
+                json!({"reason": reason}),
+            ),
+            database_remediation(reason, db),
+        ))
+    })
+}
+
+fn not_recorded(id: &'static str, message: &str) -> DoctorCheck {
+    check(
+        id,
+        Severity::Info,
+        message,
+        json!({"state": "not_recorded"}),
+    )
+}
+
+fn record_invalid(id: &'static str, db: &Path) -> DoctorCheck {
+    with_remediation(
+        check(
+            id,
+            Severity::Fail,
+            "the setup record names no usable path",
+            json!({"reason": "record_invalid"}),
+        ),
+        database_remediation("unreadable", db),
+    )
+}
+
+fn recorded_path(value: &Value) -> Option<PathBuf> {
+    value
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// A path as it may appear inside a suggested command.
+fn command_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.chars().any(|c| c.is_control() || c == '\'') {
+        "<path from the detail>".into()
+    } else {
+        text
+    }
+}
+
+type Issues = Vec<(Severity, &'static str)>;
+
+/// Metadata of a file the record names; the file is never opened. A missing or
+/// unusable entry is added to `issues` under `missing` or `unusable`.
+fn file_metadata(
+    path: &Path,
+    missing: (Severity, &'static str),
+    unusable: (Severity, &'static str),
+    issues: &mut Issues,
+) -> Option<fs::Metadata> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta),
+        Ok(_) => {
+            issues.push(unusable);
+            None
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            issues.push(missing);
+            None
+        }
+        Err(_) => {
+            issues.push(unusable);
+            None
+        }
+    }
+}
+
+fn owned_by_caller(meta: &fs::Metadata) -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+
+/// The result of a check over one recorded file: the worst issue decides.
+fn file_result(
+    id: &'static str,
+    subject: &str,
+    path: &Path,
+    issues: Issues,
+    meta: Option<&fs::Metadata>,
+    remediation: String,
+) -> DoctorCheck {
+    let severity = issues
+        .iter()
+        .map(|issue| issue.0)
+        .max()
+        .unwrap_or(Severity::Ok);
+    let labels: Vec<&str> = issues.iter().map(|issue| issue.1).collect();
+    let message = if labels.is_empty() {
+        format!("{subject} passed the offline check")
+    } else {
+        format!("{subject}: {}", labels.join(", "))
+    };
+    let mut detail = json!({
+        "state": "recorded",
+        "path": path.display().to_string(),
+        "issues": labels,
+    });
+    if let Some(meta) = meta {
+        detail["mode"] = json!(format!("{:04o}", meta.mode() & 0o777));
+    }
+    let result = check(id, severity, message, detail);
+    if severity >= Severity::Warn {
+        with_remediation(result, remediation)
+    } else {
+        result
+    }
+}
+
+/// Vault and passphrase file metadata; neither file is opened or decrypted.
+fn check_vault(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let detail = match recorded_step(CHECK_VAULT, db, database, "vault") {
+        Ok(Some(detail)) => detail,
+        Ok(None) => return not_recorded(CHECK_VAULT, "no vault is recorded by setup"),
+        Err(result) => return *result,
+    };
+    let (Some(path), Some(passphrase)) = (
+        recorded_path(&detail["file"]),
+        recorded_path(&detail["passphrase_file"]),
+    ) else {
+        return record_invalid(CHECK_VAULT, db);
+    };
+    let mut issues = Issues::new();
+    let meta = file_metadata(
+        &path,
+        (Severity::Fail, "missing"),
+        (Severity::Fail, "not_a_readable_file"),
+        &mut issues,
+    );
+    // The same refusals as `Vault::open`, from metadata alone.
+    if let Some(meta) = &meta {
+        if meta.mode() & 0o077 != 0 || meta.mode() & 0o400 == 0 {
+            issues.push((Severity::Fail, "permissions"));
+        }
+        if !owned_by_caller(meta) {
+            issues.push((Severity::Fail, "owner"));
+        }
+        if meta.nlink() > 1 {
+            issues.push((Severity::Fail, "hard_link"));
+        }
+        if meta.len() > MAX_VAULT_FILE_BYTES {
+            issues.push((Severity::Fail, "size"));
+        }
+        if open_trusted_parent(&path).is_err() {
+            issues.push((Severity::Fail, "parent_untrusted"));
+        }
+    }
+    if let Some(passphrase) = file_metadata(
+        &passphrase,
+        (Severity::Info, "passphrase_file_absent"),
+        (Severity::Warn, "passphrase_file_not_a_readable_file"),
+        &mut issues,
+    ) {
+        // The refusals of the passphrase readers, from metadata alone.
+        if passphrase.mode() & 0o077 != 0 || !owned_by_caller(&passphrase) {
+            issues.push((Severity::Warn, "passphrase_file_permissions"));
+        }
+        if passphrase.mode() & 0o400 == 0 {
+            issues.push((Severity::Warn, "passphrase_file_not_readable"));
+        }
+        if passphrase.nlink() != 1 {
+            issues.push((Severity::Warn, "passphrase_file_hard_link"));
+        }
+        if passphrase.len() > (MAX_PASSPHRASE_BYTES + 2) as u64 {
+            issues.push((Severity::Warn, "passphrase_file_size"));
+        }
+    }
+    let remediation = format!(
+        "restore the vault file from backup, make it and the passphrase file owner-only (`chmod 600 '{}'`, `chmod 600 '{}'`) and remove group/other write access from its directory",
+        command_path(&path),
+        command_path(&passphrase)
+    );
+    file_result(
+        CHECK_VAULT,
+        "vault file",
+        &path,
+        issues,
+        meta.as_ref(),
+        remediation,
+    )
+}
+
+/// Enrollment token file metadata; the token is never read.
+fn check_owner_auth(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let detail = match recorded_step(CHECK_OWNER_AUTH, db, database, "owner_authentication") {
+        Ok(Some(detail)) => detail,
+        Ok(None) => {
+            return not_recorded(
+                CHECK_OWNER_AUTH,
+                "no owner authentication is recorded by setup",
+            );
+        }
+        Err(result) => return *result,
+    };
+    let Some(path) = recorded_path(&detail["file"]) else {
+        return record_invalid(CHECK_OWNER_AUTH, db);
+    };
+    let mut issues = Issues::new();
+    let meta = file_metadata(
+        &path,
+        (Severity::Warn, "missing"),
+        (Severity::Fail, "not_a_readable_file"),
+        &mut issues,
+    );
+    if let Some(meta) = &meta {
+        if meta.len() < MIN_ENROLLMENT_TOKEN_BYTES as u64
+            || meta.len() > MAX_ENROLLMENT_TOKEN_READ_BYTES
+        {
+            issues.push((Severity::Fail, "size"));
+        }
+        if meta.mode() & 0o400 == 0 {
+            issues.push((Severity::Fail, "not_readable"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            issues.push((Severity::Warn, "permissions"));
+        }
+        if !owned_by_caller(meta) {
+            issues.push((Severity::Warn, "owner"));
+        }
+        if meta.nlink() > 1 {
+            issues.push((Severity::Warn, "hard_link"));
+        }
+    }
+    let shown = command_path(&path);
+    let remediation = format!(
+        "make the file owner-only (`chmod 600 '{shown}'`); to replace a missing or invalid file, move it away and run `impkeeper enrollment issue --token-file '{shown}'`"
+    );
+    file_result(
+        CHECK_OWNER_AUTH,
+        "enrollment token file",
+        &path,
+        issues,
+        meta.as_ref(),
+        remediation,
+    )
+}
+
+/// What the setup record says about the provider route.
+enum RecordedRoute {
+    NotRecorded,
+    Invalid,
+    File(PathBuf),
+}
+
+fn recorded_route(
+    id: &'static str,
+    db: &Path,
+    database: &DatabaseAccess,
+) -> Result<RecordedRoute, Box<DoctorCheck>> {
+    let Some(detail) = recorded_step(id, db, database, "projects")? else {
+        return Ok(RecordedRoute::NotRecorded);
+    };
+    if !detail.is_object() {
+        return Ok(RecordedRoute::Invalid);
+    }
+    Ok(match detail.get("provider") {
+        None => RecordedRoute::NotRecorded,
+        Some(provider) => recorded_path(&provider["route_file"])
+            .map_or(RecordedRoute::Invalid, RecordedRoute::File),
+    })
+}
+
+/// Parses the route file that setup recorded, if it is a regular file.
+fn read_route(path: &Path) -> Option<ProviderRouteConfig> {
+    parse_provider_route(path, "service").ok()
+}
+
+/// The recorded route file and the metadata of the files it names.
+fn check_provider_routes(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let path = match recorded_route(CHECK_PROVIDER_ROUTES, db, database) {
+        Ok(RecordedRoute::File(path)) => path,
+        Ok(RecordedRoute::NotRecorded) => {
+            return not_recorded(
+                CHECK_PROVIDER_ROUTES,
+                "no provider route is recorded by setup",
+            );
+        }
+        Ok(RecordedRoute::Invalid) => return record_invalid(CHECK_PROVIDER_ROUTES, db),
+        Err(result) => return *result,
+    };
+    let mut issues = Issues::new();
+    let meta = file_metadata(
+        &path,
+        (Severity::Fail, "missing"),
+        (Severity::Fail, "not_a_readable_file"),
+        &mut issues,
+    );
+    if let Some(meta) = &meta {
+        if meta.mode() & 0o077 != 0 || !owned_by_caller(meta) {
+            issues.push((Severity::Warn, "permissions"));
+        }
+        match read_route(&path) {
+            None => issues.push((Severity::Fail, "route_invalid")),
+            Some(config) => {
+                // Stands in for the opening test of `load_provider_route`.
+                let readable = |file: &Path| {
+                    fs::symlink_metadata(file)
+                        .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o400 != 0)
+                };
+                for field in missing_route_references(&config, readable) {
+                    issues.push((Severity::Fail, field));
+                }
+                if validate_provider_route_paths(&config, db, "service").is_err() {
+                    issues.push((Severity::Fail, "paths_not_distinct"));
+                }
+            }
+        }
+    }
+    let remediation = format!(
+        "restore the provider route file and the files it names (the issues list the fields), keep it owner-only (`chmod 600 '{}'`); `impkeeper setup` never replaces a route file",
+        command_path(&path)
+    );
+    file_result(
+        CHECK_PROVIDER_ROUTES,
+        "provider route",
+        &path,
+        issues,
+        meta.as_ref(),
+        remediation,
+    )
+}
+
+/// Operator consent for every model of the recorded route, read from the
+/// capability registry without migrating it.
+fn check_provider_consent(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let path = match recorded_route(CHECK_PROVIDER_CONSENT, db, database) {
+        Ok(RecordedRoute::File(path)) => path,
+        Ok(RecordedRoute::NotRecorded) => {
+            return not_recorded(
+                CHECK_PROVIDER_CONSENT,
+                "no provider route is recorded by setup",
+            );
+        }
+        Ok(RecordedRoute::Invalid) => return record_invalid(CHECK_PROVIDER_CONSENT, db),
+        Err(result) => return *result,
+    };
+    let Some(config) = read_route(&path) else {
+        return with_remediation(
+            check(
+                CHECK_PROVIDER_CONSENT,
+                Severity::Fail,
+                "consent cannot be checked without a valid provider route",
+                json!({"reason": "route_unreadable"}),
+            ),
+            "repair the provider route reported by `doctor.provider_routes`",
+        );
+    };
+    let registry_path = command_path(&config.capability_db);
+    let records = CapabilityRegistry::open_read_only(&config.capability_db, Arc::new(SystemClock))
+        .and_then(|registry| registry.consent_overview());
+    let records = match records {
+        Ok(records) => records,
+        Err(RegistryError::Migration(message)) if message == "registry schema is not current" => {
+            // Not `impkeeper migrate`: it switches the file to WAL, which the
+            // read-only registry opener refuses.
+            return with_remediation(
+                check(
+                    CHECK_PROVIDER_CONSENT,
+                    Severity::Warn,
+                    "the capability registry schema is not current",
+                    json!({"reason": "registry_schema"}),
+                ),
+                format!(
+                    "start `impkeeper serve` or `impkeeper run` with `--provider-route '{}'`, which updates an older registry and keeps its journal mode; a schema newer than this binary needs a newer binary",
+                    command_path(&path)
+                ),
+            );
+        }
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_PROVIDER_CONSENT,
+                    Severity::Fail,
+                    "the capability registry is not readable",
+                    json!({"reason": "registry_unreadable"}),
+                ),
+                "restore the capability registry named by the provider route from backup",
+            );
+        }
+    };
+    let failover = config.failover.iter().flat_map(|failover| &failover.routes);
+    let models: Vec<(&str, &str, &str)> = std::iter::once((
+        config.account_id.as_str(),
+        config.model.as_str(),
+        config.model_version.as_str(),
+    ))
+    .chain(failover.map(|route| {
+        (
+            route.account_id.as_str(),
+            route.model.as_str(),
+            route.model_version.as_str(),
+        )
+    }))
+    .collect();
+    let consented = models
+        .iter()
+        .filter(|(account, model, version)| {
+            records.iter().any(|record| {
+                record.provider == ProviderKind::OpenAiCompatible
+                    && record.account_id == *account
+                    && record.model_id == *model
+                    && record.model_version == *version
+                    && record.catalogued
+                    && record.consent == Some(ConsentDecision::Enabled)
+            })
+        })
+        .count();
+    let detail = json!({
+        "state": "recorded",
+        "models": models.len(),
+        "consented": consented,
+    });
+    if consented == models.len() {
+        return check(
+            CHECK_PROVIDER_CONSENT,
+            Severity::Ok,
+            "operator consent is recorded for every route model",
+            detail,
+        );
+    }
+    with_remediation(
+        check(
+            CHECK_PROVIDER_CONSENT,
+            Severity::Warn,
+            format!(
+                "operator consent is missing for {} of {} route model(s)",
+                models.len() - consented,
+                models.len()
+            ),
+            detail,
+        ),
+        format!(
+            "review with `impkeeper provider-consent list --capability-db '{registry_path}'`; consent is an operator decision (`impkeeper provider-consent grant`)"
+        ),
+    )
+}
+
+/// The durable global stop state.
+fn check_emergency_stop(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let state = match database.connection() {
+        Some(conn) => read_emergency_stop_state(conn)
+            .and_then(|state| {
+                let expected = state.is_none()
+                    && table_exists(conn, "schema_migrations")?
+                    && schema_migration_versions(conn)?.contains(&EMERGENCY_STOP_MIGRATION);
+                Ok((state, expected))
+            })
+            .map_err(|_| "unreadable"),
+        None => Err(database.reason().unwrap_or("unreadable")),
+    };
+    match state {
+        Ok((Some(state), _)) if state.active => with_remediation(
+            check(
+                CHECK_EMERGENCY_STOP,
+                Severity::Warn,
+                "the emergency stop is active",
+                json!({"state": "active", "stop_epoch": state.stop_epoch}),
+            ),
+            "review the stop report in the live view of the local service; only the owner releases the stop, and only when it is safe",
+        ),
+        Ok((Some(state), _)) => check(
+            CHECK_EMERGENCY_STOP,
+            Severity::Ok,
+            "the emergency stop is not active",
+            json!({"state": "released", "stop_epoch": state.stop_epoch}),
+        ),
+        Ok((None, false)) => with_remediation(
+            check(
+                CHECK_EMERGENCY_STOP,
+                Severity::Warn,
+                "the database predates the emergency stop",
+                json!({"state": "unavailable"}),
+            ),
+            format!("run `impkeeper migrate --db '{}'`", command_path(db)),
+        ),
+        Ok((None, true)) => with_remediation(
+            check(
+                CHECK_EMERGENCY_STOP,
+                Severity::Fail,
+                "emergency-stop tables are missing",
+                json!({"reason": "table_missing"}),
+            ),
+            database_remediation("unreadable", db),
+        ),
+        Err(reason) => with_remediation(
+            check(
+                CHECK_EMERGENCY_STOP,
+                Severity::Fail,
+                "the emergency stop state is not readable",
+                json!({"reason": reason}),
+            ),
+            database_remediation(reason, db),
+        ),
+    }
+}
+
 fn build_report(args: &DoctorArgs, checks: Vec<DoctorCheck>) -> DoctorReport {
     let mut summary = DoctorSummary {
         ok: 0,
@@ -932,12 +1471,20 @@ fn run_checks(args: &DoctorArgs) -> DoctorReport {
     checks.push(check_sqlite_integrity(&args.db, &database));
     checks.push(check_audit_chain(&args.db, &database));
     let setup = check_setup(&args.db, &database);
+    let installation = [
+        check_vault(&args.db, &database),
+        check_owner_auth(&args.db, &database),
+        check_provider_routes(&args.db, &database),
+        check_provider_consent(&args.db, &database),
+        check_emergency_stop(&args.db, &database),
+    ];
     // Release a pending-WAL snapshot before the canary scan walks the data
     // directory, and keep the documented check order.
     drop(database);
     checks.push(check_live_call_guard());
     checks.push(check_canary_scan(&data_dir, &args.canary));
     checks.push(setup);
+    checks.extend(installation);
     build_report(args, checks)
 }
 

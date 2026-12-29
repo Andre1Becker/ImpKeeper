@@ -368,7 +368,7 @@ Status: accepted 2026-12-29 under the standing owner approval for beta S5, with 
 
 ## Slice 16 — remaining read-only doctor coverage (beta S7)
 
-Status: proposal. Recorded under the standing owner approval for beta S7; implementation starts under the same approval.
+Status: implemented, awaiting CI and acceptance. Recorded under the standing owner approval for beta S7; implementation starts under the same approval.
 
 **Gap analysis (code at `f30ac96`).** The items of the [beta row S7](../work-plan/beta-release-ready.md):
 
@@ -389,13 +389,23 @@ Status: proposal. Recorded under the standing owner approval for beta S7; implem
 
 **Contracts.** [Doctor](../contracts/doctor-contracts.md) check table. `DOCTOR_CONTRACT_VERSION` stays 1: checks are only appended.
 
-**Allowed files.** `crates/impkeeper-cli/src/doctor.rs`, `crates/impkeeper-cli/src/provider_route.rs` (split parsing from the referenced-file checks, no behaviour change), `crates/impkeeper-cli/tests/doctor.rs`, read-only helpers in `crates/impkeeper-storage` (`setup.rs`, `emergency_stop.rs`, `lib.rs`), `.github/workflows/ci.yml` (check-ID list), the doctor contract, this brief, the roadmap and package index.
+**Allowed files.** `crates/impkeeper-cli/src/doctor.rs`, `crates/impkeeper-cli/src/provider_route.rs` (split parsing from the referenced-file checks, no behaviour change), `crates/impkeeper-cli/tests/doctor.rs`, read-only helpers in `crates/impkeeper-storage` (`setup.rs`, `emergency_stop.rs`), one constant made public in `crates/impkeeper-security` (`enrollment.rs`), `.github/workflows/ci.yml` (check-ID list), the doctor contract, this brief, the roadmap and package index.
 
 **Acceptance checks.** `tests/doctor.rs` runs the binary against fixtures for the ok, info, warn and fail states of each new check, `--strict` exit codes, human and JSON agreement, an unchanged data directory, no token, passphrase or vault content in output, and fail-closed unreadable sources.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
 
 **Stays open.** Token stores (subscription OAuth, enrollment, session and grant stores) and hand-written route files are named only on command lines, so the doctor cannot find them. Durable task state, quota, knowledge, extension and UI checks stay with their packages.
+
+**Result (2026-12-29, local fixture evidence).** The five checks are implemented. The independent review blocked on one finding and raised one important and four minor ones; the fixes have not been re-reviewed:
+
+- The registry-schema remediation no longer names `impkeeper migrate`, which switches the registry to WAL; it names `serve` or `run` with `--provider-route`.
+- Metadata refusals of the real readers are now reported: passphrase file without owner-read bit, hard-linked or over 514 bytes; unreadable route references; hard-linked token file.
+- Fixtures were added for vault size, passphrase non-file and the CA file; the emergency-stop `migrate` path is quoted.
+
+Commands and counts: `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo test --locked --workspace --no-fail-fast` 1811 passed, 0 failed (of these `doctor` 32, `setup_cli` 20, `setup_wizard` 6, `setup_interactive` 10, `setup_api` 6, `setup_activation` 1, `provider_route` 11, `docs_links` 1, `impkeeper-security` library 247); gitleaks on the changed files found no leaks. No CI run is recorded yet.
+
+Limits: metadata only, and only for files the setup record names (plus what the route file names). Foreign-owner cases are untested. Check 12 depends on the `RegistryError::Migration` message `registry schema is not current`. No test upgrades an older registry through `serve` or `run`.
 
 ## Slice history
 

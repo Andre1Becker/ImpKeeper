@@ -263,6 +263,50 @@ pub(crate) fn load_provider_route(
     path: &Path,
     command: &str,
 ) -> Result<ProviderRouteConfig, Box<dyn std::error::Error>> {
+    let config = parse_provider_route(path, command)?;
+    if !missing_route_references(&config, readable_regular_file).is_empty() {
+        return Err(provider_route_error(command));
+    }
+    Ok(config)
+}
+
+/// Field names of the referenced files that are not usable; `readable` is the
+/// caller's test for the files that must exist.
+pub(crate) fn missing_route_references(
+    config: &ProviderRouteConfig,
+    readable: impl Fn(&Path) -> bool,
+) -> Vec<&'static str> {
+    let mut unusable = Vec::new();
+    for (field, path) in [
+        ("vault_file", &config.vault_file),
+        ("vault_passphrase_file", &config.vault_passphrase_file),
+        ("capability_db", &config.capability_db),
+    ] {
+        if !readable(path) {
+            unusable.push(field);
+        }
+    }
+    for (field, path) in [
+        ("grant_store_file", &config.grant_store_file),
+        ("broker_audit_db", &config.broker_audit_db),
+    ] {
+        if !writable_store_path(path) {
+            unusable.push(field);
+        }
+    }
+    if let Some(ca) = &config.ca_certificate_file
+        && !readable(ca)
+    {
+        unusable.push("ca_certificate_file");
+    }
+    unusable
+}
+
+/// Reads and validates the route file itself; no referenced file is touched.
+pub(crate) fn parse_provider_route(
+    path: &Path,
+    command: &str,
+) -> Result<ProviderRouteConfig, Box<dyn std::error::Error>> {
     let invalid = || provider_route_error(command);
     if !readable_regular_file(path) {
         return Err(invalid());
@@ -341,19 +385,6 @@ pub(crate) fn load_provider_route(
         ca_certificate_file: parsed.ca_certificate_file.map(path_from),
         failover,
     };
-    if !readable_regular_file(&config.vault_file)
-        || !readable_regular_file(&config.vault_passphrase_file)
-        || !readable_regular_file(&config.capability_db)
-        || !writable_store_path(&config.grant_store_file)
-        || !writable_store_path(&config.broker_audit_db)
-    {
-        return Err(invalid());
-    }
-    if let Some(ca) = &config.ca_certificate_file
-        && !readable_regular_file(ca)
-    {
-        return Err(invalid());
-    }
     Ok(config)
 }
 

@@ -136,6 +136,28 @@ pub fn read_setup_progress(conn: &Connection) -> rusqlite::Result<SetupProgress>
     })
 }
 
+/// The recorded detail of one setup step over a read-only connection. `None`
+/// without a setup record or before the step; an unparsable detail is `Null`.
+pub fn read_setup_step_detail(conn: &Connection, step: &str) -> rusqlite::Result<Option<Value>> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'setup_record')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let detail: Option<String> = conn
+        .query_row(
+            "SELECT detail FROM setup_steps WHERE step = ?1",
+            [step],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(detail.map(|text| serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
 #[derive(Debug, Error)]
 pub enum SetupError {
     #[error("already_activated")]

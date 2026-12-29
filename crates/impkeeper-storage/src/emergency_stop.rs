@@ -179,6 +179,19 @@ fn load_state_conn(conn: &Connection) -> Result<Option<EmergencyStopState>, Stor
     }))
 }
 
+/// The global stop state over a read-only connection; `None` when any
+/// emergency-stop table is missing.
+pub fn read_emergency_stop_state(
+    conn: &Connection,
+) -> Result<Option<EmergencyStopState>, StorageError> {
+    if !schema_present(conn)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        load_state_conn(conn)?.unwrap_or_else(EmergencyStopState::inert),
+    ))
+}
+
 fn is_token(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max_chars
