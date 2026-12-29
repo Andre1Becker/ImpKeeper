@@ -597,9 +597,9 @@ fn schema_40_refuses_and_upgrades() {
         "file_change_schema"
     );
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 9);
+    assert_eq!(applied.len(), 10);
     assert_eq!(applied[0].name, "0041_task_file_changes");
-    assert_eq!(db.schema_version().expect("schema"), 49);
+    assert_eq!(db.schema_version().expect("schema"), 50);
     assert_eq!(db.file_change(PROJECT, TASK, "c").expect("lookup"), None);
     db.get_task(PROJECT, TASK).expect("legacy task");
 }

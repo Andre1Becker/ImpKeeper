@@ -95,14 +95,14 @@ pub use impkeeper_extensions::{
     SKILL_FILE_PATH, file_kind_for_path, validate_relative_path,
 };
 pub use impkeeper_knowledge::{
-    AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
-    IndexTelemetryAction, IndexTelemetryDraft, IndexTelemetryRecord, InvalidationRecord,
-    KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin,
-    KnowledgeRecord, KnowledgeSource, KnowledgeTelemetryCount, KnowledgeTelemetrySummary,
-    ProjectSnapshot, RetentionPolicy, RetrievalSemanticState, RetrievalTelemetryDraft,
-    RetrievalTelemetryRecord, SearchRequest, SearchResponse, SearchScope, SemanticBackendStatus,
-    SemanticScorer, analytics_sharing_enabled, derive_retrieval_telemetry_draft,
-    semantic_backend_status, summarize_knowledge_telemetry,
+    AggregateCounts, ExperienceDetails, ExperienceOutcome, ExportDecision, FixtureSemanticScorer,
+    IndexBuild, IndexEntry, IndexEntryKind, IndexTelemetryAction, IndexTelemetryDraft,
+    IndexTelemetryRecord, InvalidationRecord, KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord,
+    KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, KnowledgeTelemetryCount,
+    KnowledgeTelemetrySummary, ProjectSnapshot, RetentionPolicy, RetrievalSemanticState,
+    RetrievalTelemetryDraft, RetrievalTelemetryRecord, RootCause, SearchRequest, SearchResponse,
+    SearchScope, SemanticBackendStatus, SemanticScorer, analytics_sharing_enabled,
+    derive_retrieval_telemetry_draft, semantic_backend_status, summarize_knowledge_telemetry,
 };
 pub use impkeeper_storage::{
     ActionOutput, ActionOutputDraft, COMPRESSION_SIGNAL_SCHEMA_REASON, CompressionSaturation,
@@ -141,13 +141,14 @@ pub use impkeeper_storage::{
 };
 pub use impkeeper_storage::{
     AggregateExportOutcome, AggregateExportRequest, AggregateLayerCount, BoundarySettingsDraft,
-    BoundarySettingsRecord, ExportAuditRow, FreshnessOutcome, GlobalPromotionResolution,
-    IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion,
-    KnowledgeRecordDraft, KnowledgeReviewResolution, MAX_INDEX_SCOPES, PreferenceCapture,
-    PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
-    PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
-    RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
-    ReviewRequestRow, TelemetryPruneDraft, TelemetryPruneOutcome,
+    BoundarySettingsRecord, ExperienceDecayOutcome, ExperienceVerification, ExportAuditRow,
+    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
+    KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution,
+    MAX_INDEX_SCOPES, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow,
+    ProjectDeletionOutcome, ProjectExportOutcome, PromotionOutcome, PromotionRequestRow,
+    PruneOutcome, QuarantinedRecord, RebuildOutcome, RetentionPolicyDraft, RetentionPolicyRecord,
+    RetentionPurgeOutcome, ReviewOutcome, ReviewRequestRow, TelemetryPruneDraft,
+    TelemetryPruneOutcome,
 };
 pub use impkeeper_storage::{
     ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,

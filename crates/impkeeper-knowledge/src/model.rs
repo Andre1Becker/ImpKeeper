@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::KnowledgeError;
+use crate::index::{IndexEntry, IndexEntryKind};
 
 pub const MAX_KNOWLEDGE_TOKEN_CHARS: usize = 128;
 pub const MAX_KNOWLEDGE_TITLE_CHARS: usize = 128;
@@ -16,6 +17,7 @@ pub const MAX_KNOWLEDGE_SOURCE_PATH_CHARS: usize = 256;
 pub const MAX_KNOWLEDGE_SOURCE_REVISION_CHARS: usize = 128;
 pub const MAX_KNOWLEDGE_REPETITIONS: u32 = 1_000;
 pub const MAX_KNOWLEDGE_APPROVAL_REF_CHARS: usize = 128;
+pub const MAX_EXPERIENCE_MAX_AGE_SECONDS: u32 = 31_536_000;
 
 pub const KNOWLEDGE_LAYER_ORDER: [KnowledgeLayer; 6] = [
     KnowledgeLayer::GlobalMemory,
@@ -50,12 +52,38 @@ pub const RETENTION_CLASS_ORDER: [RetentionClass; 4] = [
     RetentionClass::Persistent,
 ];
 
-pub const MEMORY_KIND_ORDER: [MemoryKind; 5] = [
+pub const MEMORY_KIND_ORDER: [MemoryKind; 6] = [
     MemoryKind::Preference,
     MemoryKind::TemporaryInstruction,
     MemoryKind::Convention,
     MemoryKind::Procedure,
     MemoryKind::Fact,
+    MemoryKind::Experience,
+];
+
+pub const EXPERIENCE_OUTCOME_ORDER: [ExperienceOutcome; 3] = [
+    ExperienceOutcome::VerifiedSolution,
+    ExperienceOutcome::FailedApproach,
+    ExperienceOutcome::RootCause,
+];
+
+pub const ROOT_CAUSE_ORDER: [RootCause; 16] = [
+    RootCause::Reasoning,
+    RootCause::Capability,
+    RootCause::Context,
+    RootCause::Compression,
+    RootCause::Retrieval,
+    RootCause::Tool,
+    RootCause::Provider,
+    RootCause::Infrastructure,
+    RootCause::Authentication,
+    RootCause::Quota,
+    RootCause::Budget,
+    RootCause::Input,
+    RootCause::Planning,
+    RootCause::Verification,
+    RootCause::Policy,
+    RootCause::ExternalDependency,
 ];
 
 pub const KNOWLEDGE_FLAG_ORDER: [KnowledgeFlag; 6] = [
@@ -218,6 +246,7 @@ pub enum MemoryKind {
     Procedure,
     #[default]
     Fact,
+    Experience,
 }
 
 impl MemoryKind {
@@ -228,6 +257,7 @@ impl MemoryKind {
             Self::Convention => "convention",
             Self::Procedure => "procedure",
             Self::Fact => "fact",
+            Self::Experience => "experience",
         }
     }
 
@@ -236,6 +266,88 @@ impl MemoryKind {
             .into_iter()
             .find(|kind| kind.as_str() == value)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExperienceOutcome {
+    VerifiedSolution,
+    FailedApproach,
+    RootCause,
+}
+
+impl ExperienceOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::VerifiedSolution => "verified_solution",
+            Self::FailedApproach => "failed_approach",
+            Self::RootCause => "root_cause",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        EXPERIENCE_OUTCOME_ORDER
+            .into_iter()
+            .find(|outcome| outcome.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootCause {
+    Reasoning,
+    Capability,
+    Context,
+    Compression,
+    Retrieval,
+    Tool,
+    Provider,
+    Infrastructure,
+    Authentication,
+    Quota,
+    Budget,
+    Input,
+    Planning,
+    Verification,
+    Policy,
+    ExternalDependency,
+}
+
+impl RootCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reasoning => "reasoning",
+            Self::Capability => "capability",
+            Self::Context => "context",
+            Self::Compression => "compression",
+            Self::Retrieval => "retrieval",
+            Self::Tool => "tool",
+            Self::Provider => "provider",
+            Self::Infrastructure => "infrastructure",
+            Self::Authentication => "authentication",
+            Self::Quota => "quota",
+            Self::Budget => "budget",
+            Self::Input => "input",
+            Self::Planning => "planning",
+            Self::Verification => "verification",
+            Self::Policy => "policy",
+            Self::ExternalDependency => "external_dependency",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        ROOT_CAUSE_ORDER
+            .into_iter()
+            .find(|cause| cause.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperienceDetails {
+    pub outcome: ExperienceOutcome,
+    pub root_cause: Option<RootCause>,
+    pub max_age_seconds: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -287,6 +399,7 @@ pub struct KnowledgeRecord {
     pub retention: RetentionClass,
     pub revision: u64,
     pub sources: Vec<KnowledgeSource>,
+    pub experience: Option<ExperienceDetails>,
     pub user_authored: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -386,7 +499,79 @@ pub fn validate_knowledge_record(record: &KnowledgeRecord) -> Result<(), Knowled
     {
         return Err(input_error());
     }
+    match record.memory_kind {
+        MemoryKind::Experience => {
+            let Some(details) = &record.experience else {
+                return Err(input_error());
+            };
+            if details.max_age_seconds == 0
+                || details.max_age_seconds > MAX_EXPERIENCE_MAX_AGE_SECONDS
+            {
+                return Err(input_error());
+            }
+            match details.outcome {
+                ExperienceOutcome::RootCause => {
+                    if details.root_cause.is_none() {
+                        return Err(input_error());
+                    }
+                }
+                ExperienceOutcome::VerifiedSolution | ExperienceOutcome::FailedApproach => {
+                    if details.root_cause.is_some() {
+                        return Err(input_error());
+                    }
+                }
+            }
+            if !matches!(
+                record.layer,
+                KnowledgeLayer::ProjectKnowledge | KnowledgeLayer::GlobalMemory
+            ) {
+                return Err(input_error());
+            }
+            if record.layer == KnowledgeLayer::GlobalMemory {
+                if !record.sources.is_empty() {
+                    return Err(input_error());
+                }
+            } else if record.sources.is_empty() {
+                return Err(input_error());
+            }
+        }
+        _ => {
+            if record.experience.is_some() {
+                return Err(input_error());
+            }
+        }
+    }
     Ok(())
+}
+
+/// A verified experience record is source-invalid when any evidence reference
+/// path is absent from the active scope file entries or its indexed revision
+/// differs from the recorded source revision.
+pub fn experience_source_invalid(record: &KnowledgeRecord, entries: &[IndexEntry]) -> bool {
+    if record.memory_kind != MemoryKind::Experience {
+        return false;
+    }
+    record.sources.iter().any(|source| {
+        !entries.iter().any(|entry| {
+            entry.kind == IndexEntryKind::File
+                && entry.path == source.path
+                && entry.revision == source.revision
+        })
+    })
+}
+
+/// A verified experience record is age-expired at the injected clock when the
+/// time since its last recorded change or verification reaches its bounded
+/// configured maximum age.
+pub fn experience_age_expired(record: &KnowledgeRecord, now_unix_seconds: i64) -> bool {
+    if record.memory_kind != MemoryKind::Experience {
+        return false;
+    }
+    let Some(details) = &record.experience else {
+        return true;
+    };
+    let age = now_unix_seconds.saturating_sub(record.updated_at);
+    age >= i64::from(details.max_age_seconds)
 }
 
 /// Flags duplicates, conflicts, stale facts, weak provenance and broken

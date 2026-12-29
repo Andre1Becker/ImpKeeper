@@ -169,6 +169,7 @@ fn record_draft<'a>(
             path: "src/lib.rs".to_string(),
             revision: "a1".to_string(),
         }],
+        experience: None,
         user_authored: false,
         expires_at: None,
         authorized_change: false,

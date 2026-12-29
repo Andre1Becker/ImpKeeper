@@ -15,7 +15,8 @@ use crate::index::{
     is_index_reference_token, validate_project_snapshot,
 };
 use crate::model::{
-    KnowledgeLayer, KnowledgeRecord, MAX_KNOWLEDGE_TOKEN_CHARS, Sensitivity, is_knowledge_token,
+    KnowledgeLayer, KnowledgeRecord, MAX_KNOWLEDGE_TOKEN_CHARS, MemoryKind, Sensitivity,
+    VerificationStatus, experience_age_expired, experience_source_invalid, is_knowledge_token,
     is_quarantined_for_scope, validate_source_path,
 };
 
@@ -180,6 +181,8 @@ pub struct SearchResponse {
     pub skipped_expired_count: usize,
     pub skipped_sensitive_count: usize,
     pub skipped_restricted_count: usize,
+    pub skipped_unverified_experience_count: usize,
+    pub skipped_stale_experience_count: usize,
     pub deduplicated_count: usize,
     pub budget_exhausted: bool,
     pub result_limit_reached: bool,
@@ -709,6 +712,8 @@ pub fn search_knowledge_with_scorer(
     let mut skipped_expired_count = 0usize;
     let mut skipped_sensitive_count = 0usize;
     let mut skipped_restricted_count = 0usize;
+    let mut skipped_unverified_experience_count = 0usize;
+    let mut skipped_stale_experience_count = 0usize;
     for entry in entries {
         if entry.project_id != request.scope.project_id {
             quarantined_count += 1;
@@ -746,6 +751,26 @@ pub fn search_knowledge_with_scorer(
         if record.sensitivity == Sensitivity::Sensitive && !request.authorized_sensitive {
             skipped_sensitive_count += 1;
             continue;
+        }
+        if record.memory_kind == MemoryKind::Experience {
+            match record.verification {
+                VerificationStatus::Verified => {}
+                VerificationStatus::Stale => {
+                    skipped_stale_experience_count += 1;
+                    continue;
+                }
+                VerificationStatus::Unverified | VerificationStatus::Contradicted => {
+                    skipped_unverified_experience_count += 1;
+                    continue;
+                }
+            }
+            if record.experience.is_none()
+                || experience_source_invalid(record, entries)
+                || experience_age_expired(record, request.now_unix_seconds)
+            {
+                skipped_stale_experience_count += 1;
+                continue;
+            }
         }
         if let Some(candidate) = score_record(record, &effective_request, &terms) {
             candidates.push(candidate);
@@ -863,6 +888,8 @@ pub fn search_knowledge_with_scorer(
         skipped_expired_count,
         skipped_sensitive_count,
         skipped_restricted_count,
+        skipped_unverified_experience_count,
+        skipped_stale_experience_count,
         deduplicated_count,
         budget_exhausted,
         result_limit_reached,

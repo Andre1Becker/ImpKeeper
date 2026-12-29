@@ -14,12 +14,13 @@
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_knowledge::{
-    ExclusionReason, IndexEntry, IndexEntryKind, IndexExclusion, InvalidationRecord,
-    KnowledgeError, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord,
-    KnowledgeSource, MAX_KNOWLEDGE_APPROVAL_REF_CHARS, MAX_KNOWLEDGE_REPETITIONS,
-    MAX_KNOWLEDGE_TOKEN_CHARS, MemoryKind, PreferenceAction, PreferenceSignal, ProjectSnapshot,
-    RetentionClass, SearchRequest, SearchResponse, SemanticScorer, Sensitivity, VerificationStatus,
-    build_project_index, compute_invalidation, detect_knowledge_flags, detect_preference,
+    ExclusionReason, ExperienceDetails, ExperienceOutcome, IndexEntry, IndexEntryKind,
+    IndexExclusion, InvalidationRecord, KnowledgeError, KnowledgeFlagRecord, KnowledgeLayer,
+    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, MAX_KNOWLEDGE_APPROVAL_REF_CHARS,
+    MAX_KNOWLEDGE_REPETITIONS, MAX_KNOWLEDGE_TOKEN_CHARS, MemoryKind, PreferenceAction,
+    PreferenceSignal, ProjectSnapshot, RetentionClass, RootCause, SearchRequest, SearchResponse,
+    SemanticScorer, Sensitivity, VerificationStatus, build_project_index, compute_invalidation,
+    detect_knowledge_flags, detect_preference, experience_age_expired, experience_source_invalid,
     is_index_reference_token, is_knowledge_token, search_knowledge_with_scorer,
     validate_knowledge_record, validate_project_snapshot,
 };
@@ -47,7 +48,7 @@ pub const KNOWLEDGE_TABLES: [&str; 13] = [
     "knowledge_index_telemetry",
     "knowledge_retrieval_telemetry",
 ];
-const KNOWLEDGE_RECORD_COLUMNS: [&str; 18] = [
+const KNOWLEDGE_RECORD_COLUMNS: [&str; 21] = [
     "project_id",
     "knowledge_id",
     "layer",
@@ -66,6 +67,9 @@ const KNOWLEDGE_RECORD_COLUMNS: [&str; 18] = [
     "updated_at",
     "expires_at",
     "memory_kind",
+    "experience_outcome",
+    "experience_root_cause",
+    "experience_max_age_seconds",
 ];
 const INDEX_ENTRY_COLUMNS: [&str; 19] = [
     "project_id",
@@ -236,7 +240,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 25 {
+    if version < 50 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -340,9 +344,29 @@ pub struct KnowledgeRecordDraft<'a> {
     pub sensitivity: Sensitivity,
     pub retention: RetentionClass,
     pub sources: Vec<KnowledgeSource>,
+    pub experience: Option<ExperienceDetails>,
     pub user_authored: bool,
     pub expires_at: Option<i64>,
     pub authorized_change: bool,
+}
+
+pub struct ExperienceVerification<'a> {
+    pub project_id: &'a str,
+    pub knowledge_id: &'a str,
+    pub decision: &'a str,
+    pub evidence: Vec<KnowledgeSource>,
+    pub actor: &'a str,
+    pub authorized_change: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExperienceDecayOutcome {
+    pub project_id: String,
+    pub marked_stale: Vec<String>,
+    pub source_invalidated: Vec<String>,
+    pub age_expired: Vec<String>,
+    pub unchanged: usize,
+    pub decayed_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,6 +582,9 @@ type KnowledgeRow = (
     i64,
     Option<i64>,
     String,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
 );
 
 type IndexRow = (
@@ -590,7 +617,8 @@ pub(crate) fn load_record_row(
         .query_row(
             "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                     verification, confidence_percent, sensitivity, retention, revision,
-                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind,
+                    experience_outcome, experience_root_cause, experience_max_age_seconds
              FROM knowledge_records WHERE project_id = ?1 AND knowledge_id = ?2",
             params![project_id, knowledge_id],
             |row| {
@@ -613,6 +641,9 @@ pub(crate) fn load_record_row(
                     row.get(15)?,
                     row.get(16)?,
                     row.get(17)?,
+                    row.get(18)?,
+                    row.get(19)?,
+                    row.get(20)?,
                 ))
             },
         )
@@ -638,6 +669,53 @@ pub(crate) fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, St
         serde_json::from_str(&row.12).map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
     let memory_kind =
         MemoryKind::parse(&row.17).ok_or(StorageError::Knowledge("knowledge_stored"))?;
+    if memory_kind != MemoryKind::Experience
+        && (row.18.is_some() || row.19.is_some() || row.20.is_some())
+    {
+        return Err(StorageError::Knowledge("knowledge_stored"));
+    }
+    let experience_outcome = match row.18.as_deref() {
+        Some(value) => Some(
+            ExperienceOutcome::parse(value).ok_or(StorageError::Knowledge("knowledge_stored"))?,
+        ),
+        None => None,
+    };
+    let experience_root_cause = match row.19.as_deref() {
+        Some(value) => {
+            Some(RootCause::parse(value).ok_or(StorageError::Knowledge("knowledge_stored"))?)
+        }
+        None => None,
+    };
+    match experience_outcome {
+        Some(ExperienceOutcome::RootCause) => {
+            if experience_root_cause.is_none() {
+                return Err(StorageError::Knowledge("knowledge_stored"));
+            }
+        }
+        Some(_) => {
+            if experience_root_cause.is_some() {
+                return Err(StorageError::Knowledge("knowledge_stored"));
+            }
+        }
+        None => {
+            if experience_root_cause.is_some() {
+                return Err(StorageError::Knowledge("knowledge_stored"));
+            }
+        }
+    }
+    let experience = match (experience_outcome, row.20) {
+        (Some(outcome), Some(max_age_seconds)) => {
+            let max_age_seconds = u32::try_from(max_age_seconds)
+                .map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
+            Some(ExperienceDetails {
+                outcome,
+                root_cause: experience_root_cause,
+                max_age_seconds,
+            })
+        }
+        (None, None) => None,
+        _ => return Err(StorageError::Knowledge("knowledge_stored")),
+    };
     let record = KnowledgeRecord {
         project_id: row.0,
         knowledge_id: row.1,
@@ -653,6 +731,7 @@ pub(crate) fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, St
         retention,
         revision,
         sources,
+        experience,
         user_authored: row.13 != 0,
         created_at: row.14,
         updated_at: row.15,
@@ -943,7 +1022,8 @@ pub(crate) fn load_all_records(
     let mut stmt = conn.prepare(
         "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                 verification, confidence_percent, sensitivity, retention, revision,
-                sources, user_authored, created_at, updated_at, expires_at, memory_kind
+                sources, user_authored, created_at, updated_at, expires_at, memory_kind,
+                experience_outcome, experience_root_cause, experience_max_age_seconds
          FROM knowledge_records
          WHERE project_id = ?1
          ORDER BY knowledge_id ASC",
@@ -969,6 +1049,9 @@ pub(crate) fn load_all_records(
                 row.get(15)?,
                 row.get(16)?,
                 row.get(17)?,
+                row.get(18)?,
+                row.get(19)?,
+                row.get(20)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1169,8 +1252,9 @@ fn write_knowledge_record_tx(
         "INSERT INTO knowledge_records
             (project_id, knowledge_id, layer, scope_id, origin, title, content,
              verification, confidence_percent, sensitivity, retention, revision,
-             sources, user_authored, created_at, updated_at, expires_at, memory_kind)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             sources, user_authored, created_at, updated_at, expires_at, memory_kind,
+             experience_outcome, experience_root_cause, experience_max_age_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(project_id, knowledge_id) DO UPDATE SET
             layer = excluded.layer,
             scope_id = excluded.scope_id,
@@ -1186,7 +1270,10 @@ fn write_knowledge_record_tx(
             sources = excluded.sources,
             user_authored = excluded.user_authored,
             updated_at = excluded.updated_at,
-            expires_at = excluded.expires_at",
+            expires_at = excluded.expires_at,
+            experience_outcome = excluded.experience_outcome,
+            experience_root_cause = excluded.experience_root_cause,
+            experience_max_age_seconds = excluded.experience_max_age_seconds",
         params![
             stored.project_id,
             stored.knowledge_id,
@@ -1206,6 +1293,16 @@ fn write_knowledge_record_tx(
             now,
             stored.expires_at,
             stored.memory_kind.as_str(),
+            stored.experience.as_ref().map(|value| value.outcome.as_str()),
+            stored
+                .experience
+                .as_ref()
+                .and_then(|value| value.root_cause)
+                .map(RootCause::as_str),
+            stored
+                .experience
+                .as_ref()
+                .map(|value| i64::from(value.max_age_seconds)),
         ],
     )?;
     upsert_sensitive_review_tx(tx, &stored, now)?;
@@ -1433,6 +1530,7 @@ impl Database {
             retention: draft.retention,
             revision: 1,
             sources: draft.sources.clone(),
+            experience: draft.experience.clone(),
             user_authored: draft.user_authored,
             created_at: now,
             updated_at: now,
@@ -1442,6 +1540,13 @@ impl Database {
             && expires_at <= now
         {
             return Err(StorageError::Knowledge("knowledge_expiry"));
+        }
+        if candidate.memory_kind == MemoryKind::Experience
+            && candidate.layer == KnowledgeLayer::GlobalMemory
+        {
+            return Err(StorageError::Knowledge(
+                "knowledge_experience_project_scoped",
+            ));
         }
         validate_knowledge_record(&candidate).map_err(knowledge_error)?;
         let payload = json!({
@@ -1460,6 +1565,19 @@ impl Database {
             "title": candidate.title,
             "content": candidate.content,
             "sources": candidate.sources,
+            "experience_outcome": candidate
+                .experience
+                .as_ref()
+                .map(|value| value.outcome.as_str()),
+            "experience_root_cause": candidate
+                .experience
+                .as_ref()
+                .and_then(|value| value.root_cause)
+                .map(RootCause::as_str),
+            "experience_max_age_seconds": candidate
+                .experience
+                .as_ref()
+                .map(|value| i64::from(value.max_age_seconds)),
         });
         let redacted = redactor
             .redact(&payload)
@@ -1480,6 +1598,9 @@ impl Database {
             "user_authored",
             "confidence_percent",
             "revision",
+            "experience_outcome",
+            "experience_root_cause",
+            "experience_max_age_seconds",
         ] {
             if object.get(key) != payload.get(key) {
                 return Err(StorageError::Knowledge("knowledge_redaction"));
@@ -1542,7 +1663,8 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                     verification, confidence_percent, sensitivity, retention, revision,
-                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind,
+                    experience_outcome, experience_root_cause, experience_max_age_seconds
              FROM knowledge_records
              WHERE project_id = ?1
              ORDER BY knowledge_id ASC
@@ -1569,6 +1691,9 @@ impl Database {
                     row.get(15)?,
                     row.get(16)?,
                     row.get(17)?,
+                    row.get(18)?,
+                    row.get(19)?,
+                    row.get(20)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1639,6 +1764,186 @@ impl Database {
             actor: actor.to_string(),
             authorized,
             deleted_at: now,
+        })
+    }
+
+    /// Verifies or contradicts an experience record with bounded evidence
+    /// references, storing the new status and replacing the evidence in one
+    /// immediate transaction. Leaves the record and evidence unchanged on any
+    /// refusal.
+    pub fn resolve_experience_verification(
+        &mut self,
+        verification: &ExperienceVerification<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<KnowledgeRecord, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_knowledge_identity(verification.project_id, verification.knowledge_id)?;
+        validate_identity_token(
+            "knowledge_identity",
+            verification.actor,
+            MAX_KNOWLEDGE_ACTOR_CHARS,
+        )?;
+        let status = match verification.decision {
+            "verify" => VerificationStatus::Verified,
+            "contradict" => VerificationStatus::Contradicted,
+            _ => return Err(StorageError::Knowledge("knowledge_input")),
+        };
+        let record = load_record_row(
+            &self.conn,
+            verification.project_id,
+            verification.knowledge_id,
+        )?
+        .ok_or(StorageError::Knowledge("knowledge_not_found"))?;
+        if record.memory_kind != MemoryKind::Experience {
+            return Err(StorageError::Knowledge("knowledge_experience_required"));
+        }
+        if verification.evidence.is_empty() {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let now = clock.now_unix_seconds();
+        let candidate = KnowledgeRecord {
+            verification: status,
+            sources: verification.evidence.clone(),
+            updated_at: now,
+            ..record.clone()
+        };
+        validate_knowledge_record(&candidate).map_err(knowledge_error)?;
+        if record.user_authored && !verification.authorized_change {
+            return Err(StorageError::Knowledge(
+                "knowledge_change_authorization_required",
+            ));
+        }
+        let payload = json!({
+            "project_id": candidate.project_id,
+            "knowledge_id": candidate.knowledge_id,
+            "decision": verification.decision,
+            "verification": candidate.verification.as_str(),
+            "memory_kind": candidate.memory_kind.as_str(),
+            "actor": verification.actor,
+            "title": candidate.title,
+            "content": candidate.content,
+            "sources": candidate.sources,
+        });
+        let redacted = redactor
+            .redact(&payload)
+            .map_err(|_| StorageError::Knowledge("knowledge_redaction"))?;
+        let object = redacted
+            .as_object()
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?;
+        for key in [
+            "project_id",
+            "knowledge_id",
+            "decision",
+            "verification",
+            "memory_kind",
+            "actor",
+        ] {
+            if object.get(key) != payload.get(key) {
+                return Err(StorageError::Knowledge("knowledge_redaction"));
+            }
+        }
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?
+            .to_string();
+        let content = object
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?
+            .to_string();
+        let sources: Vec<KnowledgeSource> = serde_json::from_value(
+            object
+                .get("sources")
+                .cloned()
+                .ok_or(StorageError::Knowledge("knowledge_redaction"))?,
+        )
+        .map_err(|_| StorageError::Knowledge("knowledge_redaction"))?;
+        let final_record = KnowledgeRecord {
+            title,
+            content,
+            sources,
+            ..candidate
+        };
+        validate_knowledge_record(&final_record)
+            .map_err(|_| StorageError::Knowledge("knowledge_redaction"))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored =
+            write_knowledge_record_tx(&tx, &final_record, verification.authorized_change, now)?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    /// Marks verified experience records `stale` when a referenced source
+    /// revision changed or is absent from the active index scope, or when the
+    /// injected clock reaches the record's bounded configured maximum age.
+    /// Leaves valid verified experience, other kinds, other projects and
+    /// `global` untouched.
+    pub fn apply_experience_decay(
+        &mut self,
+        project_id: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExperienceDecayOutcome, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        if project_id == "global" {
+            return Err(StorageError::Knowledge("knowledge_identity"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({ "project_id": project_id }),
+            "knowledge_redaction",
+        )?;
+        let entries = load_index_entries_active_scope(&self.conn, project_id)?;
+        let records = load_all_records(&self.conn, project_id)?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut marked_stale = Vec::new();
+        let mut source_invalidated = Vec::new();
+        let mut age_expired = Vec::new();
+        let mut unchanged = 0usize;
+        for record in &records {
+            if record.memory_kind != MemoryKind::Experience
+                || record.verification != VerificationStatus::Verified
+            {
+                continue;
+            }
+            let source_invalid = experience_source_invalid(record, &entries);
+            let expired = experience_age_expired(record, now);
+            if !source_invalid && !expired {
+                unchanged += 1;
+                continue;
+            }
+            tx.execute(
+                "UPDATE knowledge_records
+                 SET verification = 'stale', revision = revision + 1, updated_at = ?1
+                 WHERE project_id = ?2 AND knowledge_id = ?3",
+                params![now, project_id, record.knowledge_id],
+            )?;
+            if source_invalid {
+                source_invalidated.push(record.knowledge_id.clone());
+            } else {
+                age_expired.push(record.knowledge_id.clone());
+            }
+            marked_stale.push(record.knowledge_id.clone());
+        }
+        tx.commit()?;
+        marked_stale.sort();
+        source_invalidated.sort();
+        age_expired.sort();
+        Ok(ExperienceDecayOutcome {
+            project_id: project_id.to_string(),
+            marked_stale,
+            source_invalidated,
+            age_expired,
+            unchanged,
+            decayed_at: now,
         })
     }
 
@@ -2037,6 +2342,7 @@ impl Database {
             retention: RetentionClass::Project,
             revision: 1,
             sources: Vec::new(),
+            experience: None,
             user_authored: input_origin == KnowledgeOrigin::Explicit,
             created_at: now,
             updated_at: now,
@@ -2411,7 +2717,12 @@ impl Database {
             sensitivity: source.sensitivity,
             retention: RetentionClass::Persistent,
             revision: 1,
-            sources: source.sources.clone(),
+            sources: if source.memory_kind == MemoryKind::Experience {
+                Vec::new()
+            } else {
+                source.sources.clone()
+            },
+            experience: source.experience.clone(),
             user_authored: source.user_authored,
             created_at: now,
             updated_at: now,
@@ -2562,7 +2873,8 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                     verification, confidence_percent, sensitivity, retention, revision,
-                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind,
+                    experience_outcome, experience_root_cause, experience_max_age_seconds
              FROM knowledge_records
              WHERE project_id = ?1
                AND layer = 'global_memory'
@@ -2591,6 +2903,9 @@ impl Database {
                     row.get(15)?,
                     row.get(16)?,
                     row.get(17)?,
+                    row.get(18)?,
+                    row.get(19)?,
+                    row.get(20)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;

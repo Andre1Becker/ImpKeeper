@@ -102,6 +102,7 @@ fn record(project: &str, id: &str, title: &str, content: &str) -> KnowledgeRecor
             path: "src/lib.rs".to_string(),
             revision: "a1".to_string(),
         }],
+        experience: None,
         user_authored: true,
         created_at: 100,
         updated_at: 100,

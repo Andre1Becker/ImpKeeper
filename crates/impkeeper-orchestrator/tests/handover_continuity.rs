@@ -371,11 +371,11 @@ fn paused_task(path: &Path, clock: &FixedClock) -> (Orchestrator, u32) {
 
 #[test]
 fn failover_build_commits_canonical_context_handover_and_continuation() {
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 51);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 52);
     assert_eq!(impkeeper_core::CONTEXT_ENGINE_CONTRACT_VERSION, 7);
     assert_eq!(impkeeper_core::QUOTA_FAILOVER_CONTRACT_VERSION, 9);
     assert_eq!(impkeeper_core::SESSION_HANDOVER_CONTRACT_VERSION, 1);
-    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 49);
+    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 50);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("failover-build.sqlite");

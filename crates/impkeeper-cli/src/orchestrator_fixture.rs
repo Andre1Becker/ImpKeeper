@@ -4980,7 +4980,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
-        "schema_version": 49,
+        "schema_version": 50,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",
@@ -11708,6 +11708,7 @@ fn knowledge_draft<'a>(
             path: "src/lib.rs".to_string(),
             revision: "a1".to_string(),
         }],
+        experience: None,
         user_authored: true,
         expires_at: None,
         authorized_change: false,

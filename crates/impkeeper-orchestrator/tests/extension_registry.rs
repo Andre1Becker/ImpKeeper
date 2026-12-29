@@ -2265,8 +2265,8 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
         );
     }
     assert_eq!(impkeeper_core::EXTENSION_CONTRACT_VERSION, 6);
-    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 49);
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 51);
+    assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 50);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 52);
     assert_eq!(
         impkeeper_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         impkeeper_core::EXTENSION_CONTRACT_VERSION
@@ -2407,7 +2407,7 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
          DROP TABLE conversations;
          DELETE FROM sqlite_sequence WHERE name LIKE 'extension_%';
          ALTER TABLE quota_snapshots DROP COLUMN window_label;
-         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49);",
+         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50);",
     )
     .unwrap();
     db_path
@@ -2870,7 +2870,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 24);
+    assert_eq!(applied.len(), 25);
     assert_eq!(applied[0].version, 26);
     assert_eq!(applied[0].name, "0026_extensions");
     assert_eq!(applied[1].version, 27);
@@ -2901,7 +2901,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     assert_eq!(applied[13].name, "0039_result_conflicts");
     assert_eq!(applied[14].name, "0040_compression_signals");
     assert_eq!(applied[15].name, "0041_task_file_changes");
-    assert_eq!(orch.database().schema_version().unwrap(), 49);
+    assert_eq!(orch.database().schema_version().unwrap(), 50);
     assert!(orch.database().has_extension_schema().unwrap());
     let after: Vec<(String, Vec<String>)> = {
         let raw = Connection::open(&db_path).unwrap();
@@ -2913,10 +2913,10 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             })
             .collect()
     };
-    // schema_migrations gained exactly the 0026 through 0049 rows; every other table is identical.
+    // schema_migrations gained exactly the 0026 through 0050 rows; every other table is identical.
     for ((table, rows_before), (_, rows_after)) in before.iter().zip(after.iter()) {
         if table == "schema_migrations" {
-            assert_eq!(rows_after.len(), rows_before.len() + 24);
+            assert_eq!(rows_after.len(), rows_before.len() + 25);
             assert!(rows_after.iter().any(|row| row.contains("0026_extensions")));
             assert!(
                 rows_after
@@ -3003,7 +3003,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     assert_eq!(orch.list_extension_installs(ALPHA, 8).unwrap().len(), 1);
     // Migration list ends at 0040.
     let last = impkeeper_storage::MIGRATIONS.last().unwrap();
-    assert_eq!((last.version, last.name), (49, "0049_provider_disclosure"));
+    assert_eq!((last.version, last.name), (50, "0050_knowledge_experience"));
 }
 
 #[test]

@@ -189,11 +189,12 @@ pub use impkeeper_core::resource::{
 };
 pub use impkeeper_extensions::WorkerInput;
 pub use knowledge::{
-    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
-    KNOWLEDGE_SCHEMA_REASON, KNOWLEDGE_TABLES, KnowledgeDeletion, KnowledgeRecordDraft,
-    KnowledgeReviewResolution, MAX_INDEX_SCOPES, MAX_KNOWLEDGE_LIST, PreferenceCapture,
-    PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome, PromotionRequestRow, PruneOutcome,
-    QuarantinedRecord, RebuildOutcome, ReviewOutcome, ReviewRequestRow,
+    ExperienceDecayOutcome, ExperienceVerification, FreshnessOutcome, GlobalPromotionResolution,
+    IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KNOWLEDGE_TABLES,
+    KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution, MAX_INDEX_SCOPES,
+    MAX_KNOWLEDGE_LIST, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow,
+    PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
+    ReviewOutcome, ReviewRequestRow,
 };
 pub use knowledge_boundary::{
     AggregateExportOutcome, AggregateExportRequest, AggregateLayerCount, BoundarySettingsDraft,

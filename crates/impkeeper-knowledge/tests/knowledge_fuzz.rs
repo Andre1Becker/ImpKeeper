@@ -441,6 +441,7 @@ fn value_record(title: String, content: String) -> KnowledgeRecord {
             path: "src/lib.rs".to_string(),
             revision: "r1".to_string(),
         }],
+        experience: None,
         user_authored: false,
         created_at: 1,
         updated_at: 1,

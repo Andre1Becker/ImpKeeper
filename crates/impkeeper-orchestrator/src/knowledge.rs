@@ -15,12 +15,13 @@ use impkeeper_knowledge::{
 };
 use impkeeper_storage::{
     AggregateExportOutcome, AggregateExportRequest, BoundarySettingsDraft, BoundarySettingsRecord,
-    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
-    KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution, PreferenceCapture,
-    PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
-    PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
-    RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
-    ReviewRequestRow, TelemetryPruneDraft, TelemetryPruneOutcome,
+    ExperienceDecayOutcome, ExperienceVerification, FreshnessOutcome, GlobalPromotionResolution,
+    IndexScopeState, IndexSnapshotOutcome, KnowledgeDeletion, KnowledgeRecordDraft,
+    KnowledgeReviewResolution, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow,
+    ProjectDeletionOutcome, ProjectExportOutcome, PromotionOutcome, PromotionRequestRow,
+    PruneOutcome, QuarantinedRecord, RebuildOutcome, RetentionPolicyDraft, RetentionPolicyRecord,
+    RetentionPurgeOutcome, ReviewOutcome, ReviewRequestRow, TelemetryPruneDraft,
+    TelemetryPruneOutcome,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -68,6 +69,28 @@ impl Orchestrator {
             clock,
             redactor,
         )?)
+    }
+
+    pub fn resolve_experience_verification(
+        &mut self,
+        verification: &ExperienceVerification<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<KnowledgeRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .resolve_experience_verification(verification, clock, redactor)?)
+    }
+
+    pub fn apply_experience_decay(
+        &mut self,
+        project_id: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExperienceDecayOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .apply_experience_decay(project_id, clock, redactor)?)
     }
 
     pub fn index_project_snapshot(
