@@ -4,7 +4,7 @@
 
 ## Slice — reversible file-change caller and checkpoint fork through serve (beta C1)
 
-Status: proposed. Recorded under the standing owner approval for beta C1.
+Status: accepted on 2026-12-29 under the standing owner approval (implementation `f47f6b7`, CI run [52571835349](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52571835349): commit-policy, checks, ui and desktop passed). Fixture evidence only.
 
 ### Gap analysis (master `443189d`; `orc` = `crates/impkeeper-orchestrator/src`, `cli` = `crates/impkeeper-cli/src`)
 
@@ -45,9 +45,11 @@ A model-driven file-change tool in the runner tool loop, a product API or UI for
 - Through `impkeeper fork-task` and `impkeeper serve`: a fork from the origin's completed step-3 checkpoint creates a linked queued task with its own worktree reference and completes through `serve` with zero loopback provider requests, zero tool dispatches and no second journal row; a `dispatched` family effect refuses the fork with `fork_effect_uncertain` and succeeds after reconciliation.
 - Existing reversible file-change, checkpoint-fork, runner and service tests stay green; focused targets and the workspace test once (contract literal moved); `cargo fmt --all --check`, clippy `-D warnings`, `docs_links` and `scripts/pre-push.sh --base origin/master`.
 
-### Result (implementation, fixtures only)
+### Result and limits
 
-Implementation in this worktree (uncommitted; acceptance pending): orchestrator contract 50 to 51, SQLite schema 49 unchanged, no migration.
+Implementation `f47f6b7`, CI run [52571835349](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52571835349): orchestrator contract 50 to 51, SQLite schema 49 unchanged, no migration.
+
+Built: the headless CLI `impkeeper file-change preview|apply|revert`; the read-only `Orchestrator::preview_file_change` returning `FileChangePreview`; `OrchestratorError::label()` with the fixed `file_change_*` labels including `file_change_schema`; the storage read-only `check_file_change_scope`; and the checkpoint-fork-through-`fork-task`-and-`serve` fixture (0 provider requests, 0 tool dispatches, 1 journal row; an uncertain effect refuses `fork_effect_uncertain` until reconciliation).
 
 | Item | Result | Still open |
 |---|---|---|
@@ -58,7 +60,23 @@ Implementation in this worktree (uncommitted; acceptance pending): orchestrator 
 | Checkpoint fork through serve | Implemented fixture: a fork from the origin's completed step-3 checkpoint completes through `impkeeper serve` with zero loopback provider requests, zero tool dispatch and one journal row in total; `fork-task` refuses `fork_effect_uncertain` until reconciliation. Authority re-check is covered in the new fixture by an emergency-stop refusal test (`emergency_stop_active`) and in `crates/impkeeper-orchestrator/tests/checkpoint_fork.rs:119-123`. | No Git worktree is created; `worktree_ref` stays a host-supplied reference. |
 | Steering invalidation on file changes | not wired | The CLI caller has no task step binding; file changes still do not consult steering records (WP04 remainder). |
 
-Tests (local, all passed): `cargo test --locked -p impkeeper-orchestrator --test reversible_file_changes` 13 passed; `cargo test --locked -p impkeeper-cli --bin impkeeper` 37 passed (includes the two caller budget/policy unit tests); `cargo test --locked -p impkeeper-cli --test file_change` 5 passed; `cargo test --locked -p impkeeper-cli --test checkpoint_fork_serve` 3 passed; `cargo test --locked --workspace --no-fail-fast` 1855 passed, 0 failed (151 test targets); `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean; `docs_links` 1 passed.
+Limits and open items:
+
+- No model-driven runner tool-loop caller, product API or UI caller; the headless CLI is the only production caller and the host supplies the task scope and lease proof.
+- Preview is not a reservation: a decided but denied or expired approval can still refuse a later apply after preview reports `impact_wait: false`.
+- The CLI always passes `Redactor::empty()`, like its other commands, so `file_change_secret` cannot trigger through the production caller; the library refusal stays covered by the orchestrator fixtures (ADR 0182 limit).
+- The CLI opens and migrates the state database like its other commands before the call; the preview "writes no ..." claim covers the file-change call, not the open.
+- Budget refusal is proven through the caller entry functions in-process, not through the CLI binary; the CLI configures no host policy or budget (the contract stays host-only).
+- `worktree_ref` is a host-supplied reference; no Git worktree is allocated.
+- Steering invalidation on file changes stays open (the CLI caller has no task step binding).
+- Authority re-check on the fork is covered by the new emergency-stop refusal (`emergency_stop_active`) and by `crates/impkeeper-orchestrator/tests/checkpoint_fork.rs:119-123`.
+
+### Review and gates
+
+- Independent review: `VERDICT: approve`; findings F1–F9 applied in `f47f6b7`, no design dispute, no focused re-review: F1 `OrchestratorError::label()` maps `file_change_schema` with a guarded arm before `InvalidInput(_)`, asserted in the schema-40 test; F2 the three ADR amendments are `- Amended by beta C1 (2026-12-29)` header bullets with the historical Consequences wording restored; F3 changelog row 51 carried the pending placeholder through implementation and is filled here; F4 the empty CLI redactor is stated here and in the contract; F5 `--content` accepts leading hyphens (`allow_hyphen_values`) and `--content-file` reads at most 1 MiB + 1 byte; F6 the unreachable preview proof re-check is dropped (`check_file_change_intent` already refuses an inactive task and a missing proof with `stale_lease`); F7 the contract notes the CLI opens and migrates the state database like its other commands; F8 pointers added in [evidence-38](evidence-38.md) and [WP01 records-05](../WP01/records-05.md), and the wording-only registry-contract edit needs no version bump (precedent `8dbcf2e`); F9 the serve/fork fixture adds a fork emergency-stop refusal.
+- Accepted rulings: the headless CLI is the real production caller (runner tool loop, product API and UI remain open); budget refusal is proven through the caller entry functions in-process (no CLI budget surface, the contract stays host-only); the recorded limits stand (preview not a reservation; a decided denied or expired approval can still refuse a later apply; host-supplied `worktree_ref` with no Git worktree allocation; steering invalidation on file changes open).
+- Local gates: `cargo fmt --all --check` clean; `git diff --check` clean; `cargo test --locked -p impkeeper-orchestrator --test reversible_file_changes` 13 passed; `cargo test --locked -p impkeeper-cli --bin impkeeper` 37 passed; `cargo test --locked -p impkeeper-cli --test file_change` 5 passed; `cargo test --locked -p impkeeper-cli --test checkpoint_fork_serve` 3 passed; `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo test --locked --workspace --no-fail-fast` 1855 passed, 0 failed (151 test targets); `docs_links` 1 passed; `scripts/check-commits.sh origin/master..HEAD` 2 commits checked; `scripts/pre-push.sh --base origin/master` passed (602s).
+- Remote CI: [run 52571835349](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52571835349) on `f47f6b7` passed commit-policy, checks, ui and desktop. Accepted under the standing owner approval; fixture evidence only, WP05 and Gate C remain open.
 
 ### Budget
 
