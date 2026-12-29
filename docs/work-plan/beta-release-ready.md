@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: C4 (expose the opt-in plan quota probe and classify unsupported, unknown and stale readings without treating them as zero). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: C4 (expose the opt-in plan quota probe and classify unsupported, unknown and stale readings without treating them as zero), proposed. H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
