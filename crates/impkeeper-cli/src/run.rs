@@ -191,6 +191,7 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
                 })?;
             crate::provider_route::prepare_provider_auth(
                 config,
+                &args.db,
                 "run",
                 &passphrase,
                 &[],

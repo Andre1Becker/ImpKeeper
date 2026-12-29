@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::Redactor;
@@ -18,9 +19,11 @@ use impkeeper_providers::live_transport::{LiveHttpsTransport, QuotaInjection};
 use impkeeper_providers::quota_failover::{QuotaState, RouteCandidate, RouteRequirements};
 use impkeeper_security::approvals::ApprovalStore;
 use impkeeper_security::audit::AuditLog;
-use impkeeper_security::broker::{Broker, GrantStore};
+use impkeeper_security::broker::{Broker, BrokerError, GrantStore};
 use impkeeper_security::secret_input::{MAX_PASSPHRASE_BYTES, validate_passphrase_text};
 use impkeeper_security::vault::Vault;
+use impkeeper_storage::emergency_stop::read_emergency_stop_state;
+use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
 pub(crate) const MAX_PROVIDER_PATH_CHARS: usize = 1024;
@@ -637,6 +640,18 @@ pub(crate) fn read_passphrase_file(
     Ok(passphrase.to_string())
 }
 
+/// Latest emergency-stop activation in the state database, read afresh so a
+/// stop made by another process counts (ADR 0197).
+fn stop_watermark(state_db: &Path) -> Result<Option<i64>, BrokerError> {
+    let read = || -> Option<Option<i64>> {
+        let conn = Connection::open_with_flags(state_db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        conn.busy_timeout(Duration::from_secs(5)).ok()?;
+        let state = read_emergency_stop_state(&conn).ok()?;
+        Some(state.and_then(|state| state.activated_at))
+    };
+    read().ok_or(BrokerError::GrantStore)
+}
+
 /// Opens the vault, broker audit log, durable grant store, WP03 capability
 /// registry and HTTPS transport, unlocks the vault and returns the accepted
 /// production broker provider auth. Every failure is fail-closed and does not
@@ -644,6 +659,7 @@ pub(crate) fn read_passphrase_file(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_provider_auth(
     config: &ProviderRouteConfig,
+    state_db: &Path,
     command: &str,
     passphrase: &str,
     extra_audit_secrets: &[String],
@@ -674,6 +690,8 @@ pub(crate) fn prepare_provider_auth(
         redactor,
         Arc::new(grant_store),
     );
+    let state_db = state_db.to_path_buf();
+    let broker = broker.with_stop_watermark(move || stop_watermark(&state_db));
     broker
         .unlock_vault(passphrase.as_bytes())
         .map_err(|_| -> Box<dyn std::error::Error> { "vault unlock failed".into() })?;

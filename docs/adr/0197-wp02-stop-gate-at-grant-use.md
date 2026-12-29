@@ -20,6 +20,7 @@
 - Persistent grants stay usable, as in ADR 0041.
 - The grant rows of a store that no broker has used since the stop still read as not revoked.
 - A request past its grant check when the stop commits can still reach the provider.
+- The watermark is per state database: `run --db <other>` on the same grant store does not see the stop.
 
 ## Rejected alternatives
 

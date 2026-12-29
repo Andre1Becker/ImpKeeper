@@ -796,6 +796,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     let provider_auth = match &provider_config {
         Some(config) => prepare_provider_auth(
             config,
+            &args.db,
             "service",
             route_passphrase.as_deref().unwrap_or_default(),
             &api_secret_values,

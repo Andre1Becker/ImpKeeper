@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -281,6 +281,9 @@ struct TlsFixtureServer {
     port: u16,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<Vec<Value>>>,
+    /// While set, a received request is not answered.
+    hold: Arc<AtomicBool>,
+    received: Arc<AtomicUsize>,
 }
 
 fn start_tls_server(responses: Vec<&[u8]>) -> (TlsFixtureServer, String) {
@@ -307,10 +310,14 @@ fn start_tls_server(responses: Vec<&[u8]>) -> (TlsFixtureServer, String) {
     );
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
+    let hold = Arc::new(AtomicBool::new(false));
+    let hold_thread = Arc::clone(&hold);
+    let received = Arc::new(AtomicUsize::new(0));
+    let received_thread = Arc::clone(&received);
     let handle = thread::spawn(move || {
         let mut captured = Vec::new();
         let mut next = 0usize;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !stop_thread.load(Ordering::SeqCst) && Instant::now() < deadline {
             match listener.accept() {
                 Ok((socket, _)) => {
@@ -352,6 +359,13 @@ fn start_tls_server(responses: Vec<&[u8]>) -> (TlsFixtureServer, String) {
                         continue;
                     }
                     captured.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    received_thread.store(captured.len(), Ordering::SeqCst);
+                    while hold_thread.load(Ordering::SeqCst)
+                        && !stop_thread.load(Ordering::SeqCst)
+                        && Instant::now() < deadline
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
                     let tls = stream.get_mut();
                     match responses.get(next) {
                         Some(reply) => {
@@ -389,6 +403,8 @@ fn start_tls_server(responses: Vec<&[u8]>) -> (TlsFixtureServer, String) {
             port,
             stop,
             handle: Some(handle),
+            hold,
+            received,
         },
         cert_pem,
     )
@@ -1274,6 +1290,17 @@ impl Drop for ApiServe {
 
 impl ApiServe {
     fn start(dir: &Path, route: &Path, stop_file: &Path, api_audit_db: &Path, write: bool) -> Self {
+        Self::start_with(dir, Some(route), stop_file, api_audit_db, write)
+    }
+
+    /// Without a route the service holds no broker and no grant store.
+    fn start_with(
+        dir: &Path,
+        route: Option<&Path>,
+        stop_file: &Path,
+        api_audit_db: &Path,
+        write: bool,
+    ) -> Self {
         let token_file = dir.join("api-enrollment.txt");
         fs::write(&token_file, API_ENROLL_TOKEN).expect("token file");
         let root = project_root(dir);
@@ -1286,8 +1313,6 @@ impl ApiServe {
             .arg("--project-root")
             .arg(root)
             .args(["--report", "reports/test-report.json"])
-            .arg("--provider-route")
-            .arg(route)
             .args(["--poll-millis", "20", "--owner", "cli-serve"])
             .arg("--stop-file")
             .arg(stop_file)
@@ -1302,6 +1327,15 @@ impl ApiServe {
         if write {
             command.arg("--api-write");
         }
+        match route {
+            Some(route) => command.arg("--provider-route").arg(route),
+            None => command.args(["--base-url", "http://127.0.0.1:9"]).args([
+                "--model",
+                MODEL,
+                "--model-version",
+                MODEL_VERSION,
+            ]),
+        };
         let mut child = command.spawn().expect("spawn serve");
         let stdout = child.stdout.take().expect("stdout");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1862,4 +1896,208 @@ fn serve_product_api_emergency_stop_release_checks_grant_revocation() {
             serde_json::json!({"reason": "emergency_stop_grant_revoke_failed"}),
         )
     );
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemClock.now_unix_seconds()
+}
+
+/// Beta B2: a stop during a held provider call revokes the grant of that
+/// call, the halt holds across a restart although a later grant and the
+/// provider turns are there, and only the owner release and resume run it.
+#[test]
+fn serve_emergency_stop_during_dispatch_holds_across_restart_until_release() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The held first turn, then the two turns the resumed run needs.
+    let (server, cert_pem) = start_tls_server(vec![TOOL_TURN, TOOL_TURN, CITATION_TURN]);
+    server.hold.store(true, Ordering::SeqCst);
+    let fixture = prepare_route_fixture(dir.path(), server.port, &cert_pem, Consent::Enabled, None);
+    let store = GrantStore::open(&fixture.grant_store_file).expect("grant store");
+    let port = server.port;
+    let temporary = |id: &str, created_at: i64| Grant {
+        expires_at: Some(4_000_000_000),
+        created_at,
+        ..grant(port, id, false)
+    };
+    store
+        .insert(&temporary("grant-before", 1_000))
+        .expect("insert grant");
+    let stop_file = dir.path().join("service.stop");
+    let api_audit_db = dir.path().join("api-audit.sqlite");
+    let start = || {
+        ApiServe::start(
+            dir.path(),
+            &fixture.route_file,
+            &stop_file,
+            &api_audit_db,
+            true,
+        )
+    };
+    let serve = start();
+    let session = serve.enroll();
+    let tasks = format!("/api/v1/projects/{PROJECT}/tasks");
+    let detail = |serve: &ApiServe| {
+        let (status, body) = serve.request("GET", &format!("{tasks}/{TASK}"), &session, "");
+        assert_eq!(status, 200, "detail: {body}");
+        serde_json::from_str::<Value>(&body).expect("detail JSON")["task"].clone()
+    };
+    let resume = |serve: &ApiServe| {
+        let body = json!({"action": "resume", "expected_version": detail(serve)["version"]});
+        serve.request(
+            "POST",
+            &format!("{tasks}/{TASK}/control"),
+            &session,
+            &body.to_string(),
+        )
+    };
+    let submit = json!({"task_id": TASK, "goal": GOAL}).to_string();
+    let (status, body) = serve.request("POST", &tasks, &session, &submit);
+    assert_eq!(status, 201, "submit: {body}");
+    wait_until("first provider request", || {
+        server.received.load(Ordering::SeqCst) == 1
+    });
+
+    let (status, body) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!(status, 200, "stop: {body}");
+    let stopped: Value = serde_json::from_str(&body).expect("stop JSON");
+    let activated_at = stopped["emergency_stop"]["activated_at"]
+        .as_i64()
+        .expect("activated_at");
+    assert_eq!(
+        revoked_flags(&fixture.grant_store_file),
+        [("grant-before".to_string(), true)]
+    );
+    wait_until("blocked task", || detail(&serve)["status"] == "blocked");
+    server.hold.store(false, Ordering::SeqCst);
+    serve.finish(&stop_file);
+
+    // A later grant is usable as far as the broker is concerned.
+    wait_until("the second after the stop", || unix_now() > activated_at);
+    store
+        .insert(&temporary("grant-after", unix_now()))
+        .expect("insert grant");
+    let serve = start();
+    // Many service ticks at the 20 ms poll interval.
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(detail(&serve)["status"], "blocked");
+    let (status, body) = resume(&serve);
+    assert_eq!(status, 409, "resume during the stop: {body}");
+    assert_eq!(server.received.load(Ordering::SeqCst), 1);
+
+    let release = json!({
+        "expected_version": stopped["emergency_stop"]["version"],
+        "selected": [{"project_id": PROJECT, "task_id": TASK}],
+    });
+    let (status, body) = serve.request(
+        "POST",
+        "/api/v1/emergency-stop/release",
+        &session,
+        &release.to_string(),
+    );
+    assert_eq!(status, 200, "release: {body}");
+    // Release resumes nothing.
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(server.received.load(Ordering::SeqCst), 1);
+    let (status, body) = resume(&serve);
+    assert_eq!(status, 200, "resume: {body}");
+    wait_until("completed task", || detail(&serve)["status"] == "completed");
+    serve.finish(&stop_file);
+    assert_eq!(server.finish().len(), 3);
+    assert_eq!(
+        revoked_flags(&fixture.grant_store_file),
+        [
+            ("grant-before".to_string(), true),
+            ("grant-after".to_string(), false)
+        ]
+    );
+}
+
+/// Beta B2, ADR 0197: the product API of a `serve` without `--provider-route`
+/// stops and releases without any grant store; the broker of the next `run`
+/// still refuses the temporary grant from before the stop.
+#[test]
+fn run_refuses_a_pre_stop_grant_after_a_brokerless_stop_and_release() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cli.sqlite");
+    let root = project_root(dir.path());
+    let (server, cert_pem) = start_tls_server(vec![TOOL_TURN, CITATION_TURN]);
+    let fixture = prepare_route_fixture(dir.path(), server.port, &cert_pem, Consent::Enabled, None);
+    let store = GrantStore::open(&fixture.grant_store_file).expect("grant store");
+    let port = server.port;
+    let temporary = |id: &str, created_at: i64| Grant {
+        task_id: None,
+        expires_at: Some(4_000_000_000),
+        created_at,
+        ..grant(port, id, false)
+    };
+    store
+        .insert(&temporary("grant-before", 1_000))
+        .expect("insert grant");
+
+    let stop_file = dir.path().join("service.stop");
+    let api_audit_db = dir.path().join("api-audit.sqlite");
+    let serve = ApiServe::start_with(dir.path(), None, &stop_file, &api_audit_db, true);
+    let session = serve.enroll();
+    let (status, body) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!(status, 200, "stop: {body}");
+    let stopped: Value = serde_json::from_str(&body).expect("stop JSON");
+    let release = json!({
+        "expected_version": stopped["emergency_stop"]["version"],
+        "selected": [],
+    });
+    let (status, body) = serve.request(
+        "POST",
+        "/api/v1/emergency-stop/release",
+        &session,
+        &release.to_string(),
+    );
+    assert_eq!(status, 200, "release: {body}");
+    serve.finish(&stop_file);
+    // The gap this slice closes: the store was not touched.
+    assert_eq!(
+        revoked_flags(&fixture.grant_store_file),
+        [("grant-before".to_string(), false)]
+    );
+    let activated_at = stopped["emergency_stop"]["activated_at"]
+        .as_i64()
+        .expect("activated_at");
+    wait_until("the second after the stop", || unix_now() > activated_at);
+
+    let refused = cli(&run_route_args(&db, &root, &fixture.route_file));
+    assert_ne!(refused.json()["outcome"], "completed", "{}", refused.stdout);
+    assert_eq!(
+        refused.json()["reason"],
+        "credential_denied",
+        "{}",
+        refused.stdout
+    );
+    assert_eq!(server.received.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        revoked_flags(&fixture.grant_store_file),
+        [("grant-before".to_string(), true)]
+    );
+
+    store
+        .insert(&temporary("grant-after", unix_now()))
+        .expect("insert grant");
+    let mut args = run_route_args(&db, &root, &fixture.route_file);
+    let task = args.iter().position(|arg| arg == TASK).expect("task arg");
+    args[task] = "task-2".into();
+    let done = cli(&args);
+    assert_eq!(
+        done.json()["outcome"],
+        "completed",
+        "{}{}",
+        done.stdout,
+        done.stderr
+    );
+    assert_eq!(server.finish().len(), 2);
 }

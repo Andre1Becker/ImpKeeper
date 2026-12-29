@@ -317,6 +317,9 @@ pub fn record_grant_revoked(audit: &AuditLog, grant: &Grant) -> Result<(), Broke
     Ok(())
 }
 
+/// Latest emergency-stop activation time; `None` before any activation.
+type StopWatermark = Box<dyn Fn() -> Result<Option<i64>, BrokerError> + Send + Sync>;
+
 type WorkerFn<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>;
 
 /// HTTP envelope built by the trusted provider adapter, not parsed from the
@@ -337,6 +340,7 @@ pub struct Broker {
     audit: Arc<AuditLog>,
     clock: Arc<dyn Clock>,
     redactor: Redactor,
+    stop_watermark: Option<StopWatermark>,
 }
 
 fn with_lossy_text<T>(bytes: &[u8], use_text: impl FnOnce(&str) -> T) -> T {
@@ -440,6 +444,7 @@ impl Broker {
             audit,
             clock,
             redactor,
+            stop_watermark: None,
         }
     }
 
@@ -462,6 +467,28 @@ impl Broker {
             audit,
             clock,
             redactor,
+            stop_watermark: None,
+        }
+    }
+
+    /// Applies the latest emergency stop before every grant selection (ADR
+    /// 0197), so a stop made by a caller without this grant store still ends
+    /// its temporary grants. A source error refuses the use.
+    pub fn with_stop_watermark(
+        mut self,
+        source: impl Fn() -> Result<Option<i64>, BrokerError> + Send + Sync + 'static,
+    ) -> Self {
+        self.stop_watermark = Some(Box::new(source));
+        self
+    }
+
+    fn apply_stop_watermark(&self, now: i64) -> Result<(), BrokerError> {
+        let Some(source) = &self.stop_watermark else {
+            return Ok(());
+        };
+        match source()? {
+            Some(stopped_at) => self.revoke_temporary_grants_for_release(stopped_at, now),
+            None => Ok(()),
         }
     }
 
@@ -777,6 +804,10 @@ impl Broker {
 
         // 3. Find a matching grant and validate approval binding. A grant
         //    requiring approval cannot be used without an approved exact scope.
+        if let Err(error) = self.apply_stop_watermark(self.clock.now_unix_seconds()) {
+            self.audit_denial(req, "emergency_stop_grant_revoke_failed");
+            return Err(error);
+        }
         let mut state = self.grant_state()?;
         if let Some(store) = &self.grant_store {
             state.grants = store.list()?;
@@ -1712,6 +1743,39 @@ mod tests {
             grant_path,
             broker,
         }
+    }
+
+    /// ADR 0197: an unreadable stop state and a refused revocation both
+    /// refuse the use before the worker sees the credential.
+    #[test]
+    fn a_stop_that_cannot_be_applied_refuses_the_grant_use() {
+        let mut f = durable_fixture();
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        let mut temporary = grant("provider-key", "project-a", "grant-s1");
+        temporary.expires_at = Some(20_000);
+        f.broker.store_grant(temporary).unwrap();
+        let use_grant = |broker: &Broker| {
+            broker.request_credential(&request("project-a", "provider-key"), &mut |_| {
+                panic!("worker must not run")
+            })
+        };
+        f.broker = f
+            .broker
+            .with_stop_watermark(|| Err(BrokerError::GrantStore));
+        assert!(matches!(use_grant(&f.broker), Err(BrokerError::GrantStore)));
+        f.broker = f.broker.with_stop_watermark(|| Ok(Some(10_000)));
+        let raw = rusqlite::Connection::open(&f.grant_path).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER refuse_revoke BEFORE UPDATE OF revoked ON broker_grants
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+        assert!(matches!(use_grant(&f.broker), Err(BrokerError::GrantStore)));
+        raw.execute_batch("DROP TRIGGER refuse_revoke").unwrap();
+        assert!(matches!(
+            use_grant(&f.broker),
+            Err(BrokerError::GrantRevoked)
+        ));
     }
 
     #[test]

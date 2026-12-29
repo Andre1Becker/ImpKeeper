@@ -55,3 +55,10 @@ Stop UI, routes or schema changes, a stop command, revoking persistent grants, l
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services.
+
+### Result
+
+- The broker applies the release rule to its own store before each grant selection; `run` and `serve` with `--provider-route` give it the activation time of the state database. No orchestrator code change.
+- Fixtures: stop during a held call, halt across restart, release and resume (`serve`); brokerless stop and release followed by `run`; failed state read and failed revocation at use (broker unit test).
+- No test shows a running `serve` picking up another process's stop, and the `serve` test would pass without the new rule. `serve` is covered only through the shared `prepare_provider_auth` wiring.
+- Accepted limits: a request past its grant check when the stop commits can still reach the provider (the runner drops the response); a temporary grant added after a stop needs a `created_at` later than the activation and not in the future; rows of a store that no broker has used since the stop still read as not revoked; the watermark is per state database.
