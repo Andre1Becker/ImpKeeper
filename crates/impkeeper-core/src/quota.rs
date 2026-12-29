@@ -9,6 +9,11 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::live::{
+    LiveCallAuthorization, LiveCallDenied, LiveCallPolicy, LiveRouteKey, LiveRouteRule,
+    RouteBillingMode,
+};
+
 /// Thresholds from Round 3 Q30: evaluate alternatives at 65 %, prepare a
 /// checkpoint at 80 %, consider moving new work at 90 % and switch or wait at
 /// exhaustion (100 %). A threshold never interrupts healthy work.
@@ -33,6 +38,16 @@ pub const MAX_QUOTA_WINDOW_LABEL_CHARS: usize = 16;
 /// Canonical hundredths-of-percent scale of a recorded `reported` plan quota
 /// snapshot: limit 10_000 represents 100.00 % utilization (Round 29 Q333/Q336).
 pub const PLAN_QUOTA_PERCENT_LIMIT: u64 = 10_000;
+/// Freshness bound of a recorded plan quota reading (seconds); aligned with the
+/// WP12 UI `QUOTA_USAGE_STALE_AFTER_SECONDS = 900` bound. A reading older than
+/// this, or with a provider reset that has passed, is `stale`, never current.
+pub const PLAN_QUOTA_READING_STALE_AFTER_SECONDS: i64 = 900;
+/// Environment flag that must be explicitly set to `1` before any plan-quota
+/// usage probe call (in addition to the live-call opt-in and a valid
+/// subscription route rule).
+pub const PLAN_QUOTA_PROBE_OPT_IN_ENV: &str = "IMPKEEPER_ALLOW_PLAN_QUOTA_PROBE";
+/// Minimum seconds between two plan-quota probes for one route/account.
+pub const MIN_PLAN_QUOTA_PROBE_INTERVAL_SECONDS: i64 = 300;
 
 /// True when `label` is a bounded provider-declared plan quota window label:
 /// 1..=`MAX_QUOTA_WINDOW_LABEL_CHARS` ASCII letters, digits, `_` or `-`.
@@ -363,6 +378,212 @@ pub fn calculate_telemetry_cost_micros(
         return Err("telemetry_cost");
     }
     Ok(cost as u64)
+}
+
+// Classification of one plan-quota reading (beta C4). `unknown`, `unsupported`
+// and `stale` never render as zero and carry no invented reset.
+quota_enum!(PlanQuotaReadingClass {
+    Reported => "reported",
+    Unsupported => "unsupported",
+    Unknown => "unknown",
+    Stale => "stale",
+});
+
+/// True when a plan-quota reading is stale at `now_unix_seconds`: older than
+/// [`PLAN_QUOTA_READING_STALE_AFTER_SECONDS`] or with a provider reset at or
+/// before `now`. A stale reading is never current or reported.
+pub fn plan_quota_reading_is_stale(
+    recorded_at: i64,
+    reset_at: Option<i64>,
+    now_unix_seconds: i64,
+) -> bool {
+    now_unix_seconds.saturating_sub(recorded_at) > PLAN_QUOTA_READING_STALE_AFTER_SECONDS
+        || reset_at.is_some_and(|reset| reset <= now_unix_seconds)
+}
+
+/// True only when the probe opt-in flag value is exactly `1`; any other
+/// value or an absent flag refuses the probe.
+pub fn parse_plan_quota_probe_opt_in(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Fixed fail-closed denial labels of the plan-quota probe gate.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum PlanQuotaProbeDenied {
+    #[error("plan quota probe opt-in is not set")]
+    NotOptedIn,
+    #[error("plan quota probe denied: {0}")]
+    Live(LiveCallDenied),
+    #[error("plan quota probe interval has not elapsed")]
+    Interval,
+}
+
+impl PlanQuotaProbeDenied {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NotOptedIn => "quota_probe_opt_in_required",
+            Self::Live(denied) => denied.label(),
+            Self::Interval => "quota_probe_interval",
+        }
+    }
+}
+
+/// Opt-in plan-quota probe policy: the probe opt-in flag plus the recorded
+/// live-call route rules (ADR 0009, Round 20, ADR 0199). Denies by default;
+/// every refusal path opens no socket.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanQuotaProbePolicy {
+    live_calls: LiveCallPolicy,
+    allow_probe: bool,
+}
+
+impl PlanQuotaProbePolicy {
+    /// Default policy: no probe is authorized.
+    pub fn deny_all() -> Self {
+        Self {
+            live_calls: LiveCallPolicy::deny_all(),
+            allow_probe: false,
+        }
+    }
+
+    /// Build a policy from explicit values and already typed route rules.
+    pub fn from_values(
+        allow_live_calls: bool,
+        allow_probe: bool,
+        rules: Vec<LiveRouteRule>,
+    ) -> Self {
+        Self {
+            live_calls: LiveCallPolicy::from_values(allow_live_calls, rules),
+            allow_probe,
+        }
+    }
+
+    /// Read the probe opt-in env flag and the live-call policy env rules.
+    pub fn from_env() -> Self {
+        let opt_in = std::env::var(PLAN_QUOTA_PROBE_OPT_IN_ENV).ok();
+        let allow_probe = parse_plan_quota_probe_opt_in(opt_in.as_deref());
+        Self {
+            live_calls: LiveCallPolicy::from_env(),
+            allow_probe,
+        }
+    }
+
+    /// True only when the probe opt-in is set and at least one live route rule
+    /// is valid and authorized.
+    pub fn is_any_authorized(&self) -> bool {
+        self.allow_probe && self.live_calls.is_any_authorized()
+    }
+
+    /// Configured billing mode of a route rule, read-only. Used to classify an
+    /// API-key route as `unsupported` before any call.
+    pub fn configured_mode(&self, route: &LiveRouteKey) -> Option<RouteBillingMode> {
+        self.live_calls.route_mode(route)
+    }
+
+    /// Authorize one route for a plan-quota probe. The probe opt-in is checked
+    /// first, then the live-call route rules.
+    pub fn authorize(
+        &self,
+        route: &LiveRouteKey,
+    ) -> Result<LiveCallAuthorization, PlanQuotaProbeDenied> {
+        if !self.allow_probe {
+            return Err(PlanQuotaProbeDenied::NotOptedIn);
+        }
+        self.live_calls
+            .authorize(route)
+            .map_err(PlanQuotaProbeDenied::Live)
+    }
+}
+
+#[cfg(test)]
+mod plan_quota_probe_tests {
+    use super::*;
+
+    #[test]
+    fn plan_quota_reading_staleness_uses_the_shared_bound_and_passed_reset() {
+        assert_eq!(PLAN_QUOTA_READING_STALE_AFTER_SECONDS, 900);
+        assert!(!plan_quota_reading_is_stale(1_000, None, 1_900));
+        assert!(plan_quota_reading_is_stale(1_000, None, 1_901));
+        assert!(!plan_quota_reading_is_stale(1_000, Some(1_901), 1_900));
+        assert!(plan_quota_reading_is_stale(1_000, Some(1_900), 1_900));
+        assert!(plan_quota_reading_is_stale(1_000, Some(500), 1_000));
+    }
+
+    #[test]
+    fn plan_quota_probe_policy_denies_by_default_and_requires_both_gates() {
+        let route = LiveRouteKey::new("openai", "acct-1");
+        let rule = LiveRouteRule {
+            key: route.clone(),
+            mode: RouteBillingMode::Subscription,
+        };
+        let denied = PlanQuotaProbePolicy::deny_all()
+            .authorize(&route)
+            .expect_err("default policy denies");
+        assert_eq!(denied.label(), "quota_probe_opt_in_required");
+        assert!(!PlanQuotaProbePolicy::deny_all().is_any_authorized());
+
+        let no_opt_in = PlanQuotaProbePolicy::from_values(true, false, vec![rule.clone()]);
+        assert_eq!(
+            no_opt_in
+                .authorize(&route)
+                .expect_err("opt-in missing")
+                .label(),
+            "quota_probe_opt_in_required"
+        );
+
+        let no_live = PlanQuotaProbePolicy::from_values(false, true, vec![rule.clone()]);
+        assert_eq!(
+            no_live
+                .authorize(&route)
+                .expect_err("live disabled")
+                .label(),
+            "live_not_allowed"
+        );
+
+        let no_rule = PlanQuotaProbePolicy::from_values(true, true, vec![]);
+        assert_eq!(
+            no_rule.authorize(&route).expect_err("no rule").label(),
+            "live_route_missing"
+        );
+
+        let allowed = PlanQuotaProbePolicy::from_values(true, true, vec![rule]);
+        assert!(allowed.is_any_authorized());
+        let auth = allowed.authorize(&route).expect("authorized");
+        assert_eq!(auth.route, route);
+        assert_eq!(auth.mode, RouteBillingMode::Subscription);
+    }
+
+    #[test]
+    fn plan_quota_reading_class_labels_are_fixed() {
+        assert_eq!(PlanQuotaReadingClass::Reported.as_str(), "reported");
+        assert_eq!(PlanQuotaReadingClass::Unsupported.as_str(), "unsupported");
+        assert_eq!(PlanQuotaReadingClass::Unknown.as_str(), "unknown");
+        assert_eq!(PlanQuotaReadingClass::Stale.as_str(), "stale");
+    }
+
+    #[test]
+    fn plan_quota_probe_opt_in_accepts_only_the_exact_flag_value_one() {
+        assert_eq!(
+            PLAN_QUOTA_PROBE_OPT_IN_ENV,
+            "IMPKEEPER_ALLOW_PLAN_QUOTA_PROBE"
+        );
+        assert!(parse_plan_quota_probe_opt_in(Some("1")));
+        for refused in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("yes"),
+            Some(" 1"),
+            Some("1 "),
+            Some("11"),
+        ] {
+            assert!(
+                !parse_plan_quota_probe_opt_in(refused),
+                "value {refused:?} must refuse the probe"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

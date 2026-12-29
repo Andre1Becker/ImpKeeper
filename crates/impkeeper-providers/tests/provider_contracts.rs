@@ -2319,7 +2319,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 7);
+    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 8);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {

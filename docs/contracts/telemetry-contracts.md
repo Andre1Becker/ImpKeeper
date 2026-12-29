@@ -317,7 +317,7 @@ This contract integrates the recorded boundary telemetry of WP05–WP09. The pac
 | Package contract | Current package version | Telemetry versions | Storage and orchestrator modules |
 |---|---|---|---|
 | [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 42` | 1 | `impkeeper-storage::task_telemetry` reads `tasks`, `events`, `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`; `impkeeper-orchestrator::telemetry` |
-| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | 1 | `cost_evidence_recorded` events with their strict 16-key payload, `route_selection_explanations` and `failover_decisions` `selected_effort` |
+| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | 1 | `cost_evidence_recorded` events with their strict 16-key payload, `route_selection_explanations` and `failover_decisions` `selected_effort` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 1 | `context_cache_observations` labelled rows |
 | [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 1 | `extension_worker_runs` task-scoped timeout count |
 

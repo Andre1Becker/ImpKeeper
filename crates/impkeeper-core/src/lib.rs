@@ -41,7 +41,7 @@ pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 2;
 /// Version of the WP06 quota ledger and controlled-failover contract.
-pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 8;
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 9;
 /// Version of the WP17 activity office projection and app-wide achievements contract.
 pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 /// Version of the live-smoke policy, ledger and record contract.

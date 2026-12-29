@@ -674,6 +674,15 @@ impl LiveCallPolicy {
         })
     }
 
+    /// Read-only billing mode of a configured route rule; `None` when no rule
+    /// is configured for the route or the rule set is invalid.
+    pub fn route_mode(&self, route: &LiveRouteKey) -> Option<RouteBillingMode> {
+        if self.invalid.is_some() {
+            return None;
+        }
+        self.routes.get(route).cloned()
+    }
+
     /// True only when the opt-in flag is set, the rule set is valid and at
     /// least one route is configured. Default CI fails when this is true.
     pub fn is_any_authorized(&self) -> bool {

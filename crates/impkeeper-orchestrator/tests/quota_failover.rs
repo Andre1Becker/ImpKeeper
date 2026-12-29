@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::event::{EventEnvelope, EventType};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::live::LiveRouteKey;
+use impkeeper_core::quota::{PlanQuotaReadingClass, plan_quota_reading_is_stale};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::{
@@ -12,6 +14,7 @@ use impkeeper_orchestrator::{
     QuotaReserveDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, ReservationState,
     RouteMode, ThresholdStage,
 };
+use impkeeper_providers::quota_probe::PlanQuotaReading;
 use impkeeper_providers::quota_usage::parse_subscription_quota_usage;
 use impkeeper_providers::subscription::SubscriptionRoute;
 use impkeeper_storage::{
@@ -1776,4 +1779,312 @@ fn parsed_plan_quota_usage_observation_records_reported_snapshot_and_reads_back(
     assert!(!truncated);
     assert_eq!(latest_rows[0].window, QuotaWindow::Session);
     assert_eq!(latest_rows[1].window, QuotaWindow::Weekly);
+}
+
+#[test]
+fn plan_quota_reading_records_reported_unknown_never_zero_and_skips_unsupported_stale() {
+    fn count_snapshots(path: &Path) -> i64 {
+        let conn = Connection::open(path).expect("count connection");
+        conn.query_row("SELECT COUNT(*) FROM quota_snapshots", [], |row| row.get(0))
+            .expect("count snapshots")
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan-quota-reading.sqlite");
+    let clock = FixedClock::new(NOW);
+    let later = FixedClock::new(NOW + 60);
+    let mut orch = open(&path, &clock);
+    let route = LiveRouteKey::new("anthropic", "acct-1");
+    let scope_ref = "anthropic:acct-1";
+
+    let payload = r#"{
+        "five_hour":{"utilization":78.0,"resets_at":"2026-11-16T18:00:00Z"},
+        "seven_day":{"utilization":13.0,"resets_at":"2026-11-23T10:00:00Z"}
+    }"#;
+    let observations =
+        parse_subscription_quota_usage(SubscriptionRoute::AnthropicClaudeCode, payload)
+            .expect("valid fixture usage");
+    assert_eq!(observations.len(), 2);
+    let reported = PlanQuotaReading::Reported {
+        route: SubscriptionRoute::AnthropicClaudeCode,
+        recorded_at: NOW,
+        observations: observations.clone(),
+    };
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &reported, &clock)
+        .expect("record reported reading");
+    assert_eq!(record.class, PlanQuotaReadingClass::Reported);
+    assert_eq!(record.snapshots.len(), 2);
+    assert_eq!(record.snapshots[0].scope, LimitScope::Account);
+    assert_eq!(record.snapshots[0].scope_ref, scope_ref);
+    assert_eq!(record.snapshots[0].window, QuotaWindow::Session);
+    assert_eq!(record.snapshots[0].label, QuotaLabel::Reported);
+    assert_eq!(record.snapshots[0].window_label.as_deref(), Some("5h"));
+    assert_eq!(record.snapshots[0].reset_at, observations[0].reset_at);
+    assert_eq!(record.snapshots[1].window, QuotaWindow::Weekly);
+    assert_eq!(record.snapshots[1].window_label.as_deref(), Some("Weekly"));
+    // Freshness bound aligned with the 900-second UI stale bound.
+    assert!(!plan_quota_reading_is_stale(
+        record.snapshots[0].recorded_at,
+        record.snapshots[0].reset_at,
+        NOW + 900
+    ));
+    assert!(plan_quota_reading_is_stale(
+        record.snapshots[0].recorded_at,
+        record.snapshots[0].reset_at,
+        NOW + 901
+    ));
+    let latest = orch
+        .latest_quota_snapshot(
+            PROJECT,
+            LimitScope::Account,
+            scope_ref,
+            QuotaWindow::Session,
+        )
+        .expect("latest read")
+        .expect("reported snapshot");
+    assert_eq!(latest.label, QuotaLabel::Reported);
+    assert_eq!(latest.used_value, Some(7_800));
+    assert_eq!(latest.window_label.as_deref(), Some("5h"));
+    let rows_after_reported = count_snapshots(&path);
+
+    // Unknown records two label=unknown rows with SQL NULL values (never 0)
+    // and no invented reset or window label. The canary stands in for raw
+    // provider text and must never reach the database bytes.
+    let unknown = PlanQuotaReading::Unknown {
+        route: SubscriptionRoute::AnthropicClaudeCode,
+        recorded_at: NOW + 60,
+        failure_label: "CANARY_QUOTA_PROBE_WP03_C4",
+    };
+    assert!(format!("{unknown:?}").contains("CANARY_QUOTA_PROBE_WP03_C4"));
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &unknown, &later)
+        .expect("record unknown reading");
+    assert_eq!(record.class, PlanQuotaReadingClass::Unknown);
+    assert_eq!(record.snapshots.len(), 2);
+    assert_eq!(record.snapshots[0].window, QuotaWindow::Session);
+    assert_eq!(record.snapshots[1].window, QuotaWindow::Weekly);
+    for snapshot in &record.snapshots {
+        assert_eq!(snapshot.label, QuotaLabel::Unknown);
+        assert_eq!(snapshot.limit_value, None);
+        assert_eq!(snapshot.used_value, None);
+        assert_eq!(snapshot.reset_at, None);
+        assert_eq!(snapshot.window_label, None);
+        let latest = orch
+            .latest_quota_snapshot(PROJECT, LimitScope::Account, scope_ref, snapshot.window)
+            .expect("latest read")
+            .expect("unknown snapshot");
+        assert_eq!(latest.label, QuotaLabel::Unknown);
+        assert_eq!(latest.limit_value, None);
+        assert_eq!(latest.used_value, None);
+        assert_eq!(latest.reset_at, None);
+        assert_eq!(latest.window_label, None);
+    }
+    assert_eq!(count_snapshots(&path), rows_after_reported + 2);
+    let conn = Connection::open(&path).expect("raw connection");
+    for window in ["session", "weekly"] {
+        let types: (String, String, String, String) = conn
+            .query_row(
+                "SELECT typeof(limit_value), typeof(used_value), typeof(reset_at), typeof(window_label) FROM quota_snapshots WHERE project_id = ?1 AND scope = 'account' AND scope_ref = ?2 AND window = ?3 ORDER BY seq DESC LIMIT 1",
+                rusqlite::params![PROJECT, scope_ref, window],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("raw unknown row");
+        assert_eq!(
+            types,
+            (
+                "null".to_string(),
+                "null".to_string(),
+                "null".to_string(),
+                "null".to_string()
+            ),
+            "window {window} must store SQL NULL, not zero"
+        );
+    }
+    drop(conn);
+    let db_bytes = std::fs::read(&path).expect("database bytes");
+    let canary = b"CANARY_QUOTA_PROBE_WP03_C4";
+    assert!(
+        !db_bytes
+            .windows(canary.len())
+            .any(|window| window == canary),
+        "the canary must never be stored in the database bytes"
+    );
+
+    // Unsupported and stale readings record nothing and add no snapshot row.
+    let rows_before = count_snapshots(&path);
+    let unsupported = PlanQuotaReading::Unsupported {
+        provider: "anthropic".to_string(),
+        recorded_at: NOW + 120,
+    };
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &unsupported, &later)
+        .expect("record unsupported reading");
+    assert_eq!(record.class, PlanQuotaReadingClass::Unsupported);
+    assert!(record.snapshots.is_empty());
+    assert_eq!(count_snapshots(&path), rows_before);
+
+    let stale_payload = format!(
+        r#"{{"rate_limit":{{"primary_window":{{"used_percent":10,"limit_window_seconds":18000,"reset_at":{}}},"secondary_window":null}}}}"#,
+        NOW - 1
+    );
+    let stale_observations =
+        parse_subscription_quota_usage(SubscriptionRoute::OpenAiCodex, &stale_payload)
+            .expect("stale fixture usage");
+    let stale = PlanQuotaReading::Stale {
+        route: SubscriptionRoute::OpenAiCodex,
+        recorded_at: NOW + 180,
+        observations: stale_observations,
+    };
+    let openai_route = LiveRouteKey::new("openai", "acct-1");
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &openai_route, &stale, &later)
+        .expect("record stale reading");
+    assert_eq!(record.class, PlanQuotaReadingClass::Stale);
+    assert!(record.snapshots.is_empty());
+    assert_eq!(count_snapshots(&path), rows_before);
+    let latest = orch
+        .latest_quota_snapshot(
+            PROJECT,
+            LimitScope::Account,
+            scope_ref,
+            QuotaWindow::Session,
+        )
+        .expect("latest read")
+        .expect("latest snapshot");
+    assert_eq!(
+        latest.label,
+        QuotaLabel::Unknown,
+        "a stale reading is never returned as reported"
+    );
+}
+
+#[test]
+fn plan_quota_reading_recording_reclassifies_aged_reported_reading_as_stale() {
+    fn count_snapshots(path: &Path) -> i64 {
+        let conn = Connection::open(path).expect("count connection");
+        conn.query_row("SELECT COUNT(*) FROM quota_snapshots", [], |row| row.get(0))
+            .expect("count snapshots")
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan-quota-aged.sqlite");
+    let clock = FixedClock::new(NOW);
+    let mut orch = open(&path, &clock);
+    let route = LiveRouteKey::new("anthropic", "acct-aged");
+    let scope_ref = "anthropic:acct-aged";
+    let payload = r#"{
+        "five_hour":{"utilization":42.0,"resets_at":"2026-11-16T18:00:00Z"},
+        "seven_day":{"utilization":11.0,"resets_at":"2026-11-23T10:00:00Z"}
+    }"#;
+    let observations =
+        parse_subscription_quota_usage(SubscriptionRoute::AnthropicClaudeCode, payload)
+            .expect("valid fixture usage");
+    let reported = PlanQuotaReading::Reported {
+        route: SubscriptionRoute::AnthropicClaudeCode,
+        recorded_at: NOW,
+        observations,
+    };
+
+    // T+0 positive control: a fresh reading records both observations.
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &reported, &clock)
+        .expect("record at T");
+    assert_eq!(record.class, PlanQuotaReadingClass::Reported);
+    assert_eq!(record.snapshots.len(), 2);
+    assert_eq!(count_snapshots(&path), 2);
+
+    // Boundary positive control: 899 seconds old is still reported.
+    let clock_899 = FixedClock::new(NOW + 899);
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &reported, &clock_899)
+        .expect("record at T+899");
+    assert_eq!(record.class, PlanQuotaReadingClass::Reported);
+    assert_eq!(record.snapshots.len(), 2);
+    assert_eq!(count_snapshots(&path), 4);
+
+    // T+901: the same held reading is past the 900-second bound, so recording
+    // returns class stale with zero rows and leaves the latest snapshot alone.
+    let latest_before = orch
+        .latest_quota_snapshot(
+            PROJECT,
+            LimitScope::Account,
+            scope_ref,
+            QuotaWindow::Session,
+        )
+        .expect("latest read")
+        .expect("latest snapshot");
+    let clock_901 = FixedClock::new(NOW + 901);
+    let record = orch
+        .record_plan_quota_reading(PROJECT, &route, &reported, &clock_901)
+        .expect("record at T+901");
+    assert_eq!(record.class, PlanQuotaReadingClass::Stale);
+    assert!(record.snapshots.is_empty());
+    assert_eq!(count_snapshots(&path), 4);
+    let latest_after = orch
+        .latest_quota_snapshot(
+            PROJECT,
+            LimitScope::Account,
+            scope_ref,
+            QuotaWindow::Session,
+        )
+        .expect("latest read")
+        .expect("latest snapshot");
+    assert_eq!(latest_after, latest_before);
+    assert_eq!(latest_after.label, QuotaLabel::Reported);
+    assert_eq!(latest_after.recorded_at, NOW + 899);
+    assert_eq!(latest_after.used_value, Some(4_200));
+}
+
+#[test]
+fn plan_quota_reading_recording_refuses_mismatched_route_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan-quota-route.sqlite");
+    let clock = FixedClock::new(NOW);
+    let mut orch = open(&path, &clock);
+    let payload = r#"{
+        "five_hour":{"utilization":5.0,"resets_at":"2026-11-16T18:00:00Z"},
+        "seven_day":{"utilization":6.0,"resets_at":"2026-11-23T10:00:00Z"}
+    }"#;
+    let observations =
+        parse_subscription_quota_usage(SubscriptionRoute::AnthropicClaudeCode, payload)
+            .expect("valid fixture usage");
+    let reported = PlanQuotaReading::Reported {
+        route: SubscriptionRoute::AnthropicClaudeCode,
+        recorded_at: NOW,
+        observations,
+    };
+
+    // A reading from another provider must not be written under this route's
+    // account scope.
+    let err = orch
+        .record_plan_quota_reading(
+            PROJECT,
+            &LiveRouteKey::new("openai", "acct-1"),
+            &reported,
+            &clock,
+        )
+        .expect_err("provider mismatch refused");
+    assert_eq!(err.label(), "invalid_input");
+
+    // An unsupported reading for another provider is refused as well.
+    let unsupported = PlanQuotaReading::Unsupported {
+        provider: "local".to_string(),
+        recorded_at: NOW,
+    };
+    let err = orch
+        .record_plan_quota_reading(
+            PROJECT,
+            &LiveRouteKey::new("anthropic", "acct-1"),
+            &unsupported,
+            &clock,
+        )
+        .expect_err("unsupported provider mismatch refused");
+    assert_eq!(err.label(), "invalid_input");
+
+    let conn = Connection::open(&path).expect("count connection");
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM quota_snapshots", [], |row| row.get(0))
+        .expect("count snapshots");
+    assert_eq!(count, 0);
 }

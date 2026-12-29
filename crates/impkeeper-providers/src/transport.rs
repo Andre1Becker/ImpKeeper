@@ -11,6 +11,7 @@ use crate::contract::MAX_RESPONSE_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
+    pub method: String,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -29,12 +30,28 @@ impl HttpRequest {
         body: Vec<u8>,
     ) -> Self {
         Self {
+            method: "POST".into(),
             scheme: "http".into(),
             host: host.into(),
             port,
             path: path.into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body,
+            timeout_ms: 0,
+            max_response_bytes: MAX_RESPONSE_BYTES,
+        }
+    }
+
+    /// GET request with no body (used by the opt-in plan-quota usage probe).
+    pub fn get(host: impl Into<String>, port: u16, path: impl Into<String>) -> Self {
+        Self {
+            method: "GET".into(),
+            scheme: "http".into(),
+            host: host.into(),
+            port,
+            path: path.into(),
+            headers: vec![("Accept".into(), "application/json".into())],
+            body: Vec::new(),
             timeout_ms: 0,
             max_response_bytes: MAX_RESPONSE_BYTES,
         }
@@ -392,6 +409,9 @@ fn valid_host(host: &str) -> bool {
 /// path and header names/values must be free of injection characters and
 /// bounded in size. Shared by the fixture and the live HTTPS transports.
 pub fn validate_request_target(request: &HttpRequest) -> Result<(), TransportError> {
+    if request.method != "GET" && request.method != "POST" {
+        return Err(TransportError::InvalidBaseUrl);
+    }
     if request.scheme != "http" && request.scheme != "https" {
         return Err(TransportError::InvalidBaseUrl);
     }
@@ -446,7 +466,8 @@ pub(crate) fn exchange_http_streaming<S: Read + Write>(
         format!("{}:{}", request.host, request.port)
     };
     let mut head = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        request.method,
         request.path,
         host_header,
         request.body.len()
@@ -770,6 +791,27 @@ mod tests {
     #[test]
     fn request_target_validation_enforces_bounds() {
         assert_eq!(validate_request_target(&valid_target()), Ok(()));
+
+        // Method whitelist: only exact GET/POST tokens pass before any socket.
+        let mut get_ok = valid_target();
+        get_ok.method = "GET".into();
+        assert_eq!(validate_request_target(&get_ok), Ok(()));
+        for refused in [
+            "PUT",
+            "get",
+            "POST /x HTTP/1.1\r\nX: y",
+            "GET\r\nX: y",
+            "",
+            " POST",
+        ] {
+            let mut method = valid_target();
+            method.method = refused.into();
+            assert_eq!(
+                validate_request_target(&method),
+                Err(TransportError::InvalidBaseUrl),
+                "method {refused:?} must fail closed"
+            );
+        }
 
         let mut scheme = valid_target();
         scheme.scheme = "ftp".into();

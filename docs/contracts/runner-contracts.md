@@ -210,10 +210,10 @@ The package contract owns the records, API shapes, labels and validation order; 
 | Package contract | Current package version | Runner side |
 |---|---|---|
 | [Runtime](runtime-contracts.md) | — | `run_report_continuation`, `DispatchControls::continuation_gate` |
-| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 7` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
+| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 8` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
 | [Security](security-contracts.md) | — | WP02 broker, vault, `ApprovalStore`, remote boundary |
 | [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 42` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
-| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | `Orchestrator::handle_provider_failure`, `Orchestrator::resume_quota_wait` |
+| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | `Orchestrator::handle_provider_failure`, `Orchestrator::resume_quota_wait` |
 | [Product API](product-api-contracts.md) | `PRODUCT_API_CONTRACT_VERSION = 28`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1` | `impkeeper serve` API flag group |
 | [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | `impkeeper extension` |
 

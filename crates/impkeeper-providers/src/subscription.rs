@@ -48,6 +48,20 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// values keep the former project name until a live login confirms a new one.
 pub const IMPKEEPER_ORIGINATOR: &str = "synapbench";
 pub const IMPKEEPER_USER_AGENT: &str = "SynapBench/0.1";
+/// Production base URL of the OpenAI Codex plan-quota usage endpoint (recorded
+/// TokenApp evidence, Round 29 Q334; ADR 0199).
+pub const OPENAI_CODEX_USAGE_BASE_URL: &str = "https://chatgpt.com";
+/// Recorded plan-quota usage path of the OpenAI Codex subscription route.
+pub const OPENAI_CODEX_USAGE_PATH: &str = "/backend-api/wham/usage";
+/// Production base URL of the Anthropic Claude Code plan-quota usage endpoint.
+pub const ANTHROPIC_CLAUDE_CODE_USAGE_BASE_URL: &str = "https://api.anthropic.com";
+/// Recorded plan-quota usage path of the Anthropic Claude Code route.
+pub const ANTHROPIC_CLAUDE_CODE_USAGE_PATH: &str = "/api/oauth/usage";
+/// `anthropic-beta` header value of the Anthropic OAuth usage endpoint.
+pub const ANTHROPIC_USAGE_BETA: &str = "oauth-2025-04-20";
+/// Recorded Cloud Code plan-quota usage path on the existing Cloud Code base
+/// URL (`gemini_cloudcode::GEMINI_CLOUDCODE_BASE_URL`).
+pub const GEMINI_CLOUDCODE_QUOTA_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
 /// Fixed non-empty system instruction for the Codex backend (the Codex
 /// Responses contract requires `instructions` and `store: false` with typed
 /// input parts on the ChatGPT Codex endpoint).
@@ -141,6 +155,26 @@ impl SubscriptionRoute {
             Self::OpenAiCodex => ProviderKind::OpenAi,
             Self::AnthropicClaudeCode => ProviderKind::Anthropic,
             Self::GeminiAntigravity => ProviderKind::Gemini,
+        }
+    }
+
+    /// Production plan-quota usage base URL of the route (recorded TokenApp
+    /// evidence, Round 29 Q334; ADR 0199). Gemini/Antigravity keeps the
+    /// existing Cloud Code base URL.
+    pub fn usage_base_url(self) -> &'static str {
+        match self {
+            Self::OpenAiCodex => OPENAI_CODEX_USAGE_BASE_URL,
+            Self::AnthropicClaudeCode => ANTHROPIC_CLAUDE_CODE_USAGE_BASE_URL,
+            Self::GeminiAntigravity => crate::gemini_cloudcode::GEMINI_CLOUDCODE_BASE_URL,
+        }
+    }
+
+    /// Recorded plan-quota usage path of the route.
+    pub fn usage_path(self) -> &'static str {
+        match self {
+            Self::OpenAiCodex => OPENAI_CODEX_USAGE_PATH,
+            Self::AnthropicClaudeCode => ANTHROPIC_CLAUDE_CODE_USAGE_PATH,
+            Self::GeminiAntigravity => GEMINI_CLOUDCODE_QUOTA_PATH,
         }
     }
 

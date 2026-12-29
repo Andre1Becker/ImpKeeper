@@ -2,17 +2,118 @@
 //! records and durable circuit-breaker wrappers over the storage boundary.
 
 use impkeeper_core::clock::Clock;
-use impkeeper_core::quota::{FailureClass, LimitScope, QuotaWindow};
+use impkeeper_core::live::LiveRouteKey;
+use impkeeper_core::quota::{
+    FailureClass, LimitScope, PlanQuotaReadingClass, QuotaLabel, QuotaWindow,
+};
 use impkeeper_core::redaction::PayloadRedactor;
+use impkeeper_providers::quota_probe::PlanQuotaReading;
 use impkeeper_storage::{
     BreakerState, CircuitBreakerRecord, FailoverDecision, FailoverDecisionDraft,
     QuotaReservationLine, QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft,
-    Task,
+    StorageError, Task,
 };
 
 use crate::{Orchestrator, OrchestratorError};
 
+/// Result of recording one classified plan-quota probe reading at the account
+/// scope: the fixed classification label and the snapshots appended through
+/// the unchanged `record_quota_snapshot` API (empty for `unsupported` and
+/// `stale`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanQuotaRecord {
+    pub class: PlanQuotaReadingClass,
+    pub snapshots: Vec<QuotaSnapshot>,
+}
+
 impl Orchestrator {
+    /// Record one classified plan-quota probe reading at the account scope
+    /// `provider:account_id` through the unchanged `record_quota_snapshot` API
+    /// (beta C4, ADR 0199). The reading is re-classified at `clock` before any
+    /// write: a `reported` reading whose recorded age exceeds
+    /// `PLAN_QUOTA_READING_STALE_AFTER_SECONDS` or whose provider reset has
+    /// passed records nothing and returns class `stale`. `reported`
+    /// observations keep their provider `window_label` and reset; `unknown`
+    /// records one session and one weekly `label = unknown` row with null
+    /// limit, used, reset and window label (never zero, no invented reset);
+    /// `unsupported` and `stale` record nothing. A reading that does not
+    /// belong to `route` fails closed with `invalid_input` and writes nothing.
+    pub fn record_plan_quota_reading(
+        &mut self,
+        project_id: &str,
+        route: &LiveRouteKey,
+        reading: &PlanQuotaReading,
+        clock: &dyn Clock,
+    ) -> Result<PlanQuotaRecord, OrchestratorError> {
+        if !reading.matches_route(route) {
+            return Err(StorageError::InvalidInput("plan_quota_route".to_string()).into());
+        }
+        let scope_ref = format!("{}:{}", route.provider, route.account_id);
+        let class = reading.classify_at(clock.now_unix_seconds());
+        match reading {
+            PlanQuotaReading::Reported { observations, .. } => {
+                if class == PlanQuotaReadingClass::Stale {
+                    return Ok(PlanQuotaRecord {
+                        class: PlanQuotaReadingClass::Stale,
+                        snapshots: Vec::new(),
+                    });
+                }
+                let mut snapshots = Vec::with_capacity(observations.len());
+                for observation in observations {
+                    snapshots.push(self.record_quota_snapshot(
+                        QuotaSnapshotDraft {
+                            project_id,
+                            scope: LimitScope::Account,
+                            scope_ref: &scope_ref,
+                            window: observation.window,
+                            label: observation.label,
+                            limit_value: Some(observation.limit_value),
+                            used_value: Some(observation.used_value),
+                            reset_at: observation.reset_at,
+                            window_label: Some(observation.window_label),
+                        },
+                        clock,
+                    )?);
+                }
+                Ok(PlanQuotaRecord {
+                    class: PlanQuotaReadingClass::Reported,
+                    snapshots,
+                })
+            }
+            PlanQuotaReading::Unknown { .. } => {
+                let mut snapshots = Vec::with_capacity(2);
+                for window in [QuotaWindow::Session, QuotaWindow::Weekly] {
+                    snapshots.push(self.record_quota_snapshot(
+                        QuotaSnapshotDraft {
+                            project_id,
+                            scope: LimitScope::Account,
+                            scope_ref: &scope_ref,
+                            window,
+                            label: QuotaLabel::Unknown,
+                            limit_value: None,
+                            used_value: None,
+                            reset_at: None,
+                            window_label: None,
+                        },
+                        clock,
+                    )?);
+                }
+                Ok(PlanQuotaRecord {
+                    class: PlanQuotaReadingClass::Unknown,
+                    snapshots,
+                })
+            }
+            PlanQuotaReading::Unsupported { .. } => Ok(PlanQuotaRecord {
+                class: PlanQuotaReadingClass::Unsupported,
+                snapshots: Vec::new(),
+            }),
+            PlanQuotaReading::Stale { .. } => Ok(PlanQuotaRecord {
+                class: PlanQuotaReadingClass::Stale,
+                snapshots: Vec::new(),
+            }),
+        }
+    }
+
     pub fn record_quota_snapshot(
         &mut self,
         draft: QuotaSnapshotDraft<'_>,

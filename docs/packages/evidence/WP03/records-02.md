@@ -4,7 +4,7 @@
 
 ## Slice — Opt-in plan quota probe and reading classification (beta C4)
 
-Status: proposed 2026-12-29 under the standing owner approval for beta C4; proposal only, no production code yet.
+Status: proposed 2026-12-29 under the standing owner approval for beta C4; implemented 2026-12-29 in the implementation commit (fixture evidence, pending acceptance).
 
 ### Gap analysis (master `389d9e4`; `prov` = `crates/impkeeper-providers/src`, `core` = `crates/impkeeper-core/src`)
 
@@ -32,7 +32,7 @@ Real live provider calls or credentials, network access in default CI, paid fall
 
 ### Allowed files
 
-`crates/impkeeper-providers/src/{quota_usage.rs,quota_probe.rs,subscription.rs,lib.rs,transport.rs}` and `crates/impkeeper-providers/tests/{quota_usage.rs,provider_contracts.rs}`; `crates/impkeeper-core/src/{quota.rs,live.rs,lib.rs}`; `crates/impkeeper-orchestrator/src/quota.rs` and `crates/impkeeper-orchestrator/tests/{quota_failover.rs,handover_continuity.rs}`; the two contracts above, ADR 0199 and the ADR index, the WP03/WP06 briefs and evidence, `docs/work-plan/{beta-dispatch.md,beta-release-ready.md,provider.md}`. No migration, no schema file, no UI file, no CLI file.
+`crates/impkeeper-providers/src/{quota_usage.rs,quota_probe.rs,subscription.rs,lib.rs,transport.rs}` and `crates/impkeeper-providers/tests/{quota_usage.rs,provider_contracts.rs}`; `crates/impkeeper-core/src/{quota.rs,live.rs,lib.rs}`; `crates/impkeeper-orchestrator/src/quota.rs` and `crates/impkeeper-orchestrator/tests/{quota_failover.rs,handover_continuity.rs}`; the two contracts above, ADR 0199 and the ADR index, the current-state version rows in `docs/contracts/{runner-contracts.md,orchestrator-contracts.md,telemetry-contracts.md}` and the carried-forward wording in `docs/contracts/{product-api-contracts.md,security-contracts.md}`, the WP03/WP06 briefs and evidence, `docs/work-plan/{beta-dispatch.md,beta-release-ready.md,provider.md}`. No migration, no schema file, no UI file, no CLI file.
 
 ### Acceptance checks
 
@@ -45,6 +45,12 @@ Real live provider calls or credentials, network access in default CI, paid fall
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services; one independent review.
+
+### Implemented changes and local evidence
+
+Implemented as proposed, plus the review fixes: `PlanQuotaReading::classify_at(now)` re-classifies a `reported` reading as `stale` through the shared 900-second bound or a passed reset, the probe and `Orchestrator::record_plan_quota_reading` both use it (the recording helper applies it at its clock before any write, so a held reading older than 900 s returns class `stale` with zero rows and an unchanged latest snapshot), and the helper refuses a reading whose provider does not match `route` (`invalid_input`, zero rows). The request method whitelist rejects any non-`GET`/`POST` token before a socket; `parse_plan_quota_probe_opt_in` covers the exact-`1` flag parse; the probe tests cover `live_route_invalid` and assert the access-token canary never appears in a reading label, its rendering or the recorded database bytes while it is present in the loopback request header.
+
+Local gates (implementation session, real exits): `cargo fmt --all --check` pass; `cargo test --locked -p impkeeper-providers --test quota_usage --test provider_contracts` 17 and 31 passed; `cargo test --locked -p impkeeper-providers --lib` 80 passed; `cargo test --locked -p impkeeper-core --lib plan_quota` 4 passed (62 filtered); `cargo test --locked -p impkeeper-core --test docs_links` 1 passed; `cargo test --locked -p impkeeper-orchestrator --test quota_failover --test handover_continuity` 14 and 6 passed; `cargo clippy --locked -p impkeeper-core -p impkeeper-providers -p impkeeper-orchestrator --all-targets -- -D warnings` exit 0; `git diff --check` clean. The full workspace test ran green before the review fixes (1869 passed); no code contract-version literal moved since, so only the affected targets were re-run.
 
 ### Open / carried forward
 
