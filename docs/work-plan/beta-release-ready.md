@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: B4 (rotate TLS certificates, document trust installation, test existing/revoked sessions). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: B4 (TLS certificate rotation, trust installation, paired sessions), proposed. H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|

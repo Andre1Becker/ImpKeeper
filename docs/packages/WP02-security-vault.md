@@ -13,4 +13,5 @@
 - [Result](evidence/WP02/records-02.md)
 - [Data classes and provider disclosure profiles (beta B1)](evidence/WP02/records-03.md)
 - [Emergency stop bound to the grant store in use (beta B2)](evidence/WP02/records-04.md)
+- [Certificate rotation and paired sessions (beta B4)](evidence/WP02/records-05.md)
 - [Evidence by topic](evidence/WP02-security-vault-slices.md)
