@@ -80,6 +80,15 @@ const UNKNOWN_DECISION = [
   LIVE_CONTRACT_VERSION,
 ];
 
+/** A pending record has its own card; the other states are told at the task. */
+const DECIDED = {
+  approved: 'was approved',
+  denied: 'was denied',
+  consumed: 'was used',
+  expired: 'expired',
+  invalidated: 'was invalidated',
+} as const;
+
 const TASK_TEXT_MAX_CHARS = 512;
 /** Recorded task text, cut to a length the history can hold. */
 function bounded(text: string): string {
@@ -651,6 +660,7 @@ export function LiveChat({
     const waitsForApproval =
       task.status === 'waiting_for_approval' ||
       (task.status === 'waiting' && task.wait_reason === 'approval');
+    const latest = entry.latest_approval;
     return (
       <article
         key={task.task_id}
@@ -690,7 +700,15 @@ export function LiveChat({
             You decided approval <code>{other.approvalId}</code>: <strong>{other.status}</strong>.
           </span>
         ))}
-        {waitsForApproval && entry.approvals.length === 0 ? (
+        {latest === null ||
+        latest.status === 'pending' ||
+        taken.some((other) => other.approvalId === latest.approval_id) ? null : (
+          <span className="sb-live-task-meta" data-testid={`chat-latest-approval-${task.task_id}`}>
+            Latest approval <code>{latest.approval_id}</code> of this task{' '}
+            <strong>{DECIDED[latest.status]}</strong>.
+          </span>
+        )}
+        {waitsForApproval && entry.approvals.length === 0 && latest?.status !== 'denied' ? (
           <span className="sb-live-hint" data-testid={`chat-no-approval-${task.task_id}`}>
             No pending approval is listed for this task. The service does not report why.
           </span>

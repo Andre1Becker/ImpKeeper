@@ -32,6 +32,7 @@
 //! the shared WP02 `ApprovalStore` (in-memory fixture or durable SQLite
 //! backing) into the fixed approval summary and decision boundary.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -58,12 +59,12 @@ use serde_json::{Value, json};
 
 use crate::approvals::{
     Approval, ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore,
-    OwnerPrincipal, OwnerProof, created_at_is_stale,
+    OwnerPrincipal, OwnerProof, approval_counter, created_at_is_stale,
 };
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 26;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 27;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -2558,6 +2559,28 @@ pub struct ProductApprovalPage {
     pub truncated: bool,
 }
 
+/// Contract-version-27 newest approval record of a task: the stored status,
+/// not current authority. It carries no scope, actor, reason or time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductLatestApproval {
+    pub approval_id: String,
+    pub status: String,
+}
+
+impl ProductLatestApproval {
+    pub fn to_json(&self) -> Value {
+        json!({ "approval_id": self.approval_id, "status": self.status })
+    }
+}
+
+/// The approvals behind the task entries of one project, from one snapshot:
+/// the pending page and the newest record of each task, keyed by task id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductTaskApprovals {
+    pub pending: ProductApprovalPage,
+    pub latest: BTreeMap<String, ProductLatestApproval>,
+}
+
 /// Trusted-host approval inbox and decision boundary. Reading never
 /// authorizes; only `decide` can change an approval in the WP02 store.
 pub trait ProductApprovalSource: Send + Sync {
@@ -2567,6 +2590,14 @@ pub trait ProductApprovalSource: Send + Sync {
     /// filling the remaining slots of the 256-entry page, then returned in
     /// strictly ascending `approval_id` order with the truncation flag.
     fn list_pending(&self, project_id: &str) -> Result<ProductApprovalPage, ProductApprovalError>;
+    /// Contract-version-27 read for task entries. A source without this
+    /// capability answers `Unavailable`.
+    fn task_approvals(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProductTaskApprovals, ProductApprovalError> {
+        Err(ProductApprovalError::Unavailable)
+    }
     fn decide(
         &self,
         request: &ProductApprovalDecisionRequest<'_>,
@@ -2621,8 +2652,13 @@ fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
     }
 }
 
-impl ProductApprovalSource for ApprovalStoreSource {
-    fn list_pending(&self, project_id: &str) -> Result<ProductApprovalPage, ProductApprovalError> {
+impl ApprovalStoreSource {
+    /// The inbox page of one project out of the given records.
+    fn pending_page(
+        &self,
+        project_id: &str,
+        approvals: Vec<Approval>,
+    ) -> Result<ProductApprovalPage, ProductApprovalError> {
         // Read the watermark once before selecting: the staleness key comes
         // from a single snapshot (never queried per comparison) and a missing
         // or unreadable emergency-stop schema fails closed instead of looking
@@ -2631,12 +2667,12 @@ impl ProductApprovalSource for ApprovalStoreSource {
             .store
             .emergency_stop_watermark()
             .map_err(map_approval_error)?;
-        let pending: Vec<Approval> = self
-            .store
-            .try_list_pending()
-            .map_err(map_approval_error)?
+        let pending: Vec<Approval> = approvals
             .into_iter()
-            .filter(|approval| approval.scope.project_id == project_id)
+            .filter(|approval| {
+                matches!(approval.status, ApprovalStatus::Pending)
+                    && approval.scope.project_id == project_id
+            })
             .collect();
         // ADR 0160: pending records that predate the latest emergency stop can
         // never be decided, so fresh post-stop records are selected first and
@@ -2665,6 +2701,47 @@ impl ProductApprovalSource for ApprovalStoreSource {
                 .map(ProductApproval::from_store)
                 .collect(),
             truncated: total > PRODUCT_APPROVAL_LIST_LIMIT,
+        })
+    }
+}
+
+impl ProductApprovalSource for ApprovalStoreSource {
+    fn list_pending(&self, project_id: &str) -> Result<ProductApprovalPage, ProductApprovalError> {
+        let approvals = self.store.try_list_all().map_err(map_approval_error)?;
+        self.pending_page(project_id, approvals)
+    }
+
+    fn task_approvals(
+        &self,
+        project_id: &str,
+    ) -> Result<ProductTaskApprovals, ProductApprovalError> {
+        let approvals = self.store.try_list_all().map_err(map_approval_error)?;
+        let mut newest: BTreeMap<&str, &Approval> = BTreeMap::new();
+        for approval in approvals
+            .iter()
+            .filter(|approval| approval.scope.project_id == project_id)
+        {
+            let current = newest
+                .entry(approval.scope.task_id.as_str())
+                .or_insert(approval);
+            if approval_counter(&approval.id) > approval_counter(&current.id) {
+                *current = approval;
+            }
+        }
+        let latest = newest
+            .into_iter()
+            .map(|(task_id, approval)| {
+                let summary = ProductApproval::from_store(approval.clone());
+                let latest = ProductLatestApproval {
+                    approval_id: summary.approval_id,
+                    status: summary.status,
+                };
+                (task_id.to_string(), latest)
+            })
+            .collect();
+        Ok(ProductTaskApprovals {
+            pending: self.pending_page(project_id, approvals)?,
+            latest,
         })
     }
 
@@ -3222,5 +3299,79 @@ mod tests {
             store.get(&first.approval.approval_id).unwrap().status,
             ApprovalStatus::Approved { .. }
         ));
+    }
+
+    #[test]
+    fn task_approvals_report_the_newest_record_of_each_task_of_the_project() {
+        use impkeeper_core::clock::FixedClock;
+        use std::sync::Arc;
+
+        let store = Arc::new(ApprovalStore::new(Box::new(FixedClock::new(1000))));
+        let scope = |project: &str, task: &str| {
+            let mut scope = pin_change_approval_scope(
+                project,
+                RouteScopeKind::Project,
+                "canary-target",
+                None,
+                None,
+            );
+            scope.task_id = task.into();
+            scope
+        };
+        let submit = |project: &str, task: &str, expires_at| {
+            store
+                .submit(scope(project, task), expires_at, true)
+                .expect("submit")
+        };
+        submit("alpha", "denied", None);
+        let denied = submit("alpha", "denied", None);
+        store.deny(&denied).expect("deny");
+        let pending = submit("alpha", "pending", None);
+        let approved = submit("alpha", "approved", None);
+        let consumed = submit("alpha", "consumed", None);
+        for (id, task) in [(&approved, "approved"), (&consumed, "consumed")] {
+            store
+                .approve(id, &scope("alpha", task), "owner", None)
+                .expect("approve");
+        }
+        store
+            .revalidate(&consumed, &scope("alpha", "consumed"))
+            .expect("consume");
+        let invalidated = submit("alpha", "invalidated", None);
+        store.withdraw_pending(&invalidated).expect("withdraw");
+        let expired = submit("alpha", "expired", Some(1000));
+        assert!(store.deny(&expired).is_err());
+        // A newer record of another project's same task id changes nothing.
+        let foreign = submit("beta", "pending", None);
+        store.deny(&foreign).expect("deny");
+
+        let read = ApprovalStoreSource::new(store)
+            .task_approvals("alpha")
+            .expect("read");
+        let found: Vec<Value> = read
+            .latest
+            .iter()
+            .map(|(task, latest)| json!([task, latest.to_json()]))
+            .collect();
+        let expected: Vec<Value> = [
+            ("approved", &approved),
+            ("consumed", &consumed),
+            ("denied", &denied),
+            ("expired", &expired),
+            ("invalidated", &invalidated),
+            ("pending", &pending),
+        ]
+        .into_iter()
+        .map(|(status, id)| json!([status, {"approval_id": id, "status": status}]))
+        .collect();
+        assert_eq!(found, expected);
+        // The pending page keeps its own rules: pending records of the project.
+        assert!(
+            read.pending
+                .approvals
+                .iter()
+                .all(|approval| approval.status == "pending" && approval.project_id == "alpha")
+        );
+        assert_eq!(read.pending.approvals.len(), 2);
     }
 }

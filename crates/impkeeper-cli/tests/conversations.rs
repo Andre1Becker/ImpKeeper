@@ -363,7 +363,7 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
 
     let (status, created) = service.call("POST", "", r#"{"title":"Plan"}"#);
     assert_eq!(status, 201, "{created}");
-    assert_eq!(created["contract_version"], 26);
+    assert_eq!(created["contract_version"], 27);
     let id = created["conversation"]["conversation_id"]
         .as_str()
         .unwrap()
@@ -627,6 +627,10 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     let (_, detail) = service.call("GET", &format!("/{id}"), "");
     let approval = &detail["tasks"][0]["approvals"][0];
     assert_eq!(approval, &entry["approvals"][0]);
+    assert_eq!(
+        detail["tasks"][0]["latest_approval"],
+        json!({"approval_id": approval["approval_id"], "status": "pending"})
+    );
     let decision =
         json!({"decision": "approve", "expected_scope_hash": approval["scope_hash"]}).to_string();
     let request = format!(
@@ -659,6 +663,7 @@ fn a_task_started_from_a_conversation_waits_for_approval_and_survives_restarts()
     let replayed = service.events(id, &start, task_is("completed"));
     let entry = &replayed.last().unwrap()["task"];
     assert_eq!(entry["approvals"], json!([]));
+    assert_eq!(entry["latest_approval"]["status"], "consumed", "{entry}");
     let progress = entry["progress"].as_array().unwrap();
     assert!(progress.contains(&json!("citation_verified")), "{entry}");
     // The confirmed report citation, not the model's answer text.
@@ -1169,7 +1174,13 @@ fn a_requested_read_without_an_owner_grant_has_no_effect() {
                 assert_eq!(effects(dir.path()), (1, 1));
                 continue;
             }
-            "deny" => assert_eq!(decide(&service, &approval, "deny"), 200),
+            "deny" => {
+                assert_eq!(decide(&service, &approval, "deny"), 200);
+                // The stream names the denial to a view that did not decide it.
+                service.events(&id, &start, |frame| {
+                    frame["task"]["latest_approval"]["status"] == "denied"
+                });
+            }
             "stop" => {
                 database(dir.path())
                     .activate_emergency_stop("test", &SystemClock)
@@ -1196,6 +1207,13 @@ fn a_requested_read_without_an_owner_grant_has_no_effect() {
         assert_eq!(detail["tasks"].as_array().map(Vec::len), Some(1), "{case}");
         assert_ne!(detail["tasks"][0]["task"]["status"], "completed", "{case}");
         assert_eq!(detail["tasks"][0]["result"], Value::Null, "{case}");
+        // After the restart only a denied read reads as denied.
+        let status = if case == "deny" { "denied" } else { "pending" };
+        assert_eq!(
+            detail["tasks"][0]["latest_approval"],
+            json!({"approval_id": approval["approval_id"], "status": status}),
+            "{case}"
+        );
         assert_eq!(effects(dir.path()), (0, 0), "{case}");
         assert_eq!(tasks_and_proposals(dir.path()), (1, 0), "{case}");
     }
@@ -1435,4 +1453,41 @@ fn only_the_first_tool_call_of_a_reply_is_used() {
         }
         assert_eq!(tasks_and_proposals(dir.path()), expected, "{calls:?}");
     }
+}
+
+#[test]
+fn a_task_without_an_approval_record_reads_null() {
+    let dir = report_project();
+    let id = format!("c-{}", "1".repeat(32));
+    let mut db = database(dir.path());
+    db.create_conversation(&Conversation {
+        conversation_id: id.clone(),
+        project_id: "demo".into(),
+        title: "t".into(),
+        model: None,
+        created_at: 1,
+    })
+    .expect("conversation");
+    db.create_conversation_task(
+        "demo",
+        &id,
+        "task-idle",
+        "Cite.",
+        None,
+        &SystemClock,
+        &Redactor::empty(),
+    )
+    .expect("task");
+    // The stop keeps the service loop from dispatching it.
+    db.activate_emergency_stop("test", &SystemClock)
+        .expect("stop");
+    let provider = Provider::with_turns(Vec::new(), Vec::new());
+    let service = serve(dir.path(), &provider, 1);
+    let (status, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["tasks"][0]["approvals"], json!([]));
+    assert_eq!(
+        detail["tasks"][0].get("latest_approval"),
+        Some(&Value::Null)
+    );
 }

@@ -37,13 +37,13 @@ const turn = (turn_no: number, over: Partial<LiveChatTurn> = {}): LiveChatTurn =
   ...over,
 });
 const list = {
-  contract_version: 26,
+  contract_version: 27,
   conversations: [conversation],
   models: ['model-a', 'model-b'],
   profile_model: null,
 };
 const detail = {
-  contract_version: 26,
+  contract_version: 27,
   conversation,
   tasks: [],
   turns: [turn(1, { content: 'hello' })],
@@ -88,18 +88,19 @@ const entry = (taskId: string, status: string, approvals: unknown[] = []) => ({
   progress: status === 'completed' ? ['report read'] : [],
   next_step: null,
   approvals,
+  latest_approval: null as unknown,
   result: null as unknown,
 });
 const taskFrame = (task: unknown) =>
   `event: conversation_task\ndata: ${JSON.stringify({
-    contract_version: 26,
+    contract_version: 27,
     conversation_id: ID,
     task,
   })}\n\n`;
 
 const frame = (seq: number, turn_no: number, kind: 'turn' | 'delta', data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 26,
+    contract_version: 27,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -263,13 +264,13 @@ describe('live chat client', () => {
     const api = await open(({ url, init }) => {
       if (url.endsWith('/messages')) {
         return reply(202, {
-          contract_version: 26,
+          contract_version: 27,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: { ...running, role: 'assistant' },
         });
       }
       return init.method === 'POST'
-        ? reply(200, { contract_version: 26, turn: turn(3, { status: 'cancelled' }) })
+        ? reply(200, { contract_version: 27, turn: turn(3, { status: 'cancelled' }) })
         : undefined;
     });
     fireEvent.change(screen.getByTestId('chat-model'), { target: { value: 'model-b' } });
@@ -291,7 +292,7 @@ describe('live chat client', () => {
       if (url.endsWith('/messages')) {
         down = false;
         return reply(202, {
-          contract_version: 26,
+          contract_version: 27,
           user_turn: turn(2, { role: 'user', content: 'go' }),
           turn: turn(3, { role: 'assistant', status: 'streaming' }),
         });
@@ -342,7 +343,7 @@ describe('live chat client', () => {
       }
       if (url.endsWith('/tasks')) {
         return reply(200, {
-          contract_version: 26,
+          contract_version: 27,
           project_id: 'alpha',
           tasks: [],
           truncated: false,
@@ -431,7 +432,7 @@ describe('tasks in chat', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         return reply(200, {
-          contract_version: 26,
+          contract_version: 27,
           approval: { ...approval, status: 'approved', decided_at: 1, decided_by: 'owner' },
         });
       }
@@ -507,18 +508,18 @@ describe('tasks in chat', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         return reply(200, {
-          contract_version: 26,
+          contract_version: 27,
           approval: { ...approval, status: 'denied', decided_at: 1 },
         });
       }
       const parked = entry('task-2', 'waiting_for_approval');
-      return url.endsWith(ID)
-        ? reply(200, {
-            ...detail,
-            tasks: [entry('task-1', 'waiting_for_approval', [approval]), parked],
-          })
-        : undefined;
+      const decided = {
+        ...entry('task-1', 'waiting_for_approval', [approval]),
+        latest_approval: { approval_id: APPROVAL, status: 'denied' },
+      };
+      return url.endsWith(ID) ? reply(200, { ...detail, tasks: [decided, parked] }) : undefined;
     });
+    expect(screen.getByTestId('chat-latest-approval-task-1')).toBeTruthy();
     expect(screen.getByTestId(`chat-approval-deny-${APPROVAL}`)).toBeTruthy();
     expect(screen.queryByTestId('chat-no-approval-task-1')).toBeNull();
     const unlisted = screen.getByTestId('chat-no-approval-task-2').textContent;
@@ -532,12 +533,65 @@ describe('tasks in chat', () => {
     await click('chat-approval-confirm');
     expect(screen.getByTestId(`chat-decision-${APPROVAL}`).textContent).toContain('denied');
     expect(screen.getByTestId('chat-task-task-1').textContent).toContain('denied');
+    expect(screen.queryByTestId('chat-latest-approval-task-1')).toBeNull();
     expect(screen.queryByTestId(`chat-approval-deny-${APPROVAL}`)).toBeNull();
-    expect(screen.getByTestId('chat-no-approval-task-1').textContent).toContain(
-      'does not report why',
-    );
+    expect(screen.queryByTestId('chat-no-approval-task-1')).toBeNull();
     expect(posts(api.calls)).toHaveLength(1);
     expect(JSON.parse(String(posts(api.calls)[0]!.init.body)).decision).toBe('deny');
+  });
+
+  it('shows a decided approval after a fresh load and claims a denial only for denied', async () => {
+    const decided = (task: string, status: string) => ({
+      ...entry(task, 'waiting_for_approval'),
+      latest_approval: { approval_id: `apr-${status}`, status },
+    });
+    const open1 = {
+      ...entry('task-1', 'waiting_for_approval', [approval]),
+      latest_approval: { approval_id: APPROVAL, status: 'pending' },
+    };
+    const others = ['approved', 'consumed', 'expired', 'invalidated'];
+    const tasks = [
+      open1,
+      decided('task-denied', 'denied'),
+      ...others.map((status) => decided(`task-${status}`, status)),
+    ];
+    const api = await open(({ url }) =>
+      url.endsWith(ID) ? reply(200, { ...detail, tasks }) : undefined,
+    );
+    const card = (task: string) => screen.getByTestId(`chat-task-${task}`).textContent;
+    expect(card('task-denied')).toContain('apr-denied of this task was denied');
+    expect(screen.queryByTestId('chat-no-approval-task-denied')).toBeNull();
+    expect(screen.getByTestId(`chat-approval-deny-${APPROVAL}`)).toBeTruthy();
+    expect(screen.queryByTestId('chat-latest-approval-task-1')).toBeNull();
+    expect(card('task-1')).not.toContain('denied');
+    expect(others.map((status) => card(`task-${status}`)!.includes('denied'))).toEqual(
+      others.map(() => false),
+    );
+    expect(card('task-consumed')).toContain('was used');
+    expect(card('task-expired')).toContain('expired');
+    expect(screen.getByTestId('chat-no-approval-task-expired').textContent).toContain(
+      'does not report why',
+    );
+    expect(posts(api.calls)).toHaveLength(0);
+  });
+
+  it('requires a well-formed latest_approval key', () => {
+    const ok = (value: unknown) =>
+      parseLiveChatDetail({ ...detail, tasks: [value] }, 'alpha', ID).ok;
+    const base = entry('task-1', 'queued');
+    const latest = { approval_id: APPROVAL, status: 'denied' };
+    expect(ok({ ...base, latest_approval: latest })).toBe(true);
+    const missing: Partial<typeof base> = { ...base };
+    delete missing.latest_approval;
+    expect(ok(missing)).toBe(false);
+    for (const bad of [
+      'denied',
+      { ...latest, status: 'withdrawn' },
+      { ...latest, approval_id: '<b>' },
+      { ...latest, reason: 'x' },
+    ]) {
+      expect(ok({ ...base, latest_approval: bad })).toBe(false);
+    }
   });
 
   it('shows a failed history read as unavailable and retries by reading only', async () => {
@@ -620,7 +674,7 @@ describe('task proposals', () => {
     const api = await open(({ url, init }) => {
       if (init.method === 'POST') {
         const sent = JSON.parse(String(init.body));
-        return reply(201, { contract_version: 26, task: entry(sent.task_id, 'queued') });
+        return reply(201, { contract_version: 27, task: entry(sent.task_id, 'queued') });
       }
       return url.includes('/events') ? stream([frame(1, 2, 'turn', proposing())], true) : undefined;
     });

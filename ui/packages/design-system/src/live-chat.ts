@@ -4,7 +4,9 @@
  * ever retried.
  */
 import {
+  isLiveApprovalToken,
   isLiveCursorToken,
+  LIVE_APPROVAL_STATUSES,
   LIVE_PRODUCT_API_CONTRACT_VERSION,
   liveStreamRetryDelayMs,
   parseLiveApprovalSummary,
@@ -12,7 +14,12 @@ import {
   parseLiveToolReport,
   validateLiveApiBase,
 } from './live';
-import type { LiveApprovalSummary, LiveTaskSummary, LiveToolReport } from './live';
+import type {
+  LiveApprovalStatus,
+  LiveApprovalSummary,
+  LiveTaskSummary,
+  LiveToolReport,
+} from './live';
 
 export const LIVE_CHAT_MESSAGE_MAX_CHARS = 32_000;
 /** A turn frame holds a whole reply; anything larger is not this service. */
@@ -60,6 +67,8 @@ export interface LiveChatTask {
   progress: string[];
   next_step: string | null;
   approvals: LiveApprovalSummary[];
+  /** Newest approval record of the task: its stored state, not authority. */
+  latest_approval: { approval_id: string; status: LiveApprovalStatus } | null;
   /** Confirmed result of a completed task's report read; not a model answer. */
   result: LiveToolReport | null;
 }
@@ -143,6 +152,13 @@ const TASK_ENTRY: Record<keyof LiveChatTask, Check> = {
   progress: listOf(isString),
   next_step: optional(isString),
   approvals: Array.isArray,
+  latest_approval: optional(
+    (value) =>
+      exact(value, {
+        approval_id: isLiveApprovalToken,
+        status: oneOf(LIVE_APPROVAL_STATUSES),
+      }) !== null,
+  ),
   result: optional((value) => parseLiveToolReport(value) !== null),
 };
 /** A task entry whose approvals are all of this project and this task. */

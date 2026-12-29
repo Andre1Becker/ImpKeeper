@@ -5,7 +5,7 @@ import golden from '../../../packages/design-system/tests/fixtures/live-api-rust
 import captured from '../../../packages/design-system/tests/fixtures/live-setup-captured.json';
 
 const body = (phase: string, done: string[], missing: string[]) => ({
-  contract_version: 26,
+  contract_version: 27,
   phase,
   done_steps: done,
   missing_steps: missing,

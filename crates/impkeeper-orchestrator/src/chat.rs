@@ -402,14 +402,14 @@ impl ChatService {
         if links.is_empty() {
             return Ok(Vec::new());
         }
-        let pending = match &self.approvals {
+        let (pending, latest) = match &self.approvals {
             Some(approvals) => {
-                approvals
-                    .list_pending(project_id)
-                    .map_err(|_| UNAVAILABLE)?
-                    .approvals
+                let read = approvals
+                    .task_approvals(project_id)
+                    .map_err(|_| UNAVAILABLE)?;
+                (read.pending.approvals, read.latest)
             }
-            None => Vec::new(),
+            None => Default::default(),
         };
         let db = self.shared.db();
         links
@@ -439,6 +439,7 @@ impl ChatService {
                         .filter(|approval| approval.task_id == link.task_id)
                         .map(|approval| approval.to_json())
                         .collect::<Vec<_>>(),
+                    "latest_approval": latest.get(&link.task_id).map(|approval| approval.to_json()),
                 }))
             })
             .collect()

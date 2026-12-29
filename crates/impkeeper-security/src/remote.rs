@@ -11598,7 +11598,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 26);
+            assert_eq!(value["contract_version"], 27);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11682,7 +11682,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 26);
+            assert_eq!(member["contract_version"], 27);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11904,7 +11904,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 26,
+                        "contract_version": 27,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

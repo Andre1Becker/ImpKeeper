@@ -722,6 +722,12 @@ impl ApprovalStore {
         self.try_list_pending().unwrap_or_default()
     }
 
+    /// Read-only snapshot of every record, whatever its status, for
+    /// trusted-host callers. A durable store failure fails closed.
+    pub(crate) fn try_list_all(&self) -> Result<Vec<Approval>, ApprovalError> {
+        self.inner.lock().expect("approval store lock").list()
+    }
+
     /// Fallible read-only inbox listing for trusted-host callers: a durable
     /// store failure fails closed instead of looking like an empty inbox.
     pub fn try_list_pending(&self) -> Result<Vec<Approval>, ApprovalError> {
@@ -987,7 +993,7 @@ impl ApprovalStore {
 }
 
 /// Monotonic creation sequence of a store-generated approval id.
-fn approval_counter(id: &str) -> u64 {
+pub(crate) fn approval_counter(id: &str) -> u64 {
     id.strip_prefix("approval-")
         .and_then(|suffix| suffix.parse().ok())
         .unwrap_or(0)
