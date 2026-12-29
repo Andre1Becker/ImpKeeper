@@ -169,7 +169,7 @@ Recorded before implementation under the standing owner approval.
 
 ## H1a proposal — chat tool request boundary
 
-Recorded under standing owner approval for [beta H1](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisite: accepted slice 5d. Applies Round 33 Q351–Q353; WP04 owns execution tools, not chat proposals.
+Recorded under standing owner approval for [beta H1](../work-plan/beta-chat-setup.md). Prerequisite: accepted slice 5d. Applies Round 33 Q351–Q353; WP04 owns execution tools, not chat proposals.
 
 **Objective.** Define the difference between a model tool request and an owner-started task proposal. Specify host-bound project and resource scope for a future model-requested read, and verify that the current chat path fails closed.
 
@@ -183,7 +183,7 @@ Recorded under standing owner approval for [beta H1](../work-plan/beta-release-r
 
 ## H2 proposal — one bound read through the task dispatcher
 
-Recorded under the standing owner approval for [beta H2](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisites: accepted slices 5a–5d and H1a.
+Recorded under the standing owner approval for [beta H2](../work-plan/beta-chat-setup.md). Prerequisites: accepted slices 5a–5d and H1a.
 
 **Objective.** A chat reply may request exactly one direct read, `read_test_report` with an empty object as arguments. The service turns it into an ordinary linked goal task with a service-written goal, so the existing dispatch path (route and policy gates, approval including `serve --ask-read`, emergency stop, lease, journal, confirmed effect) applies. A refused, denied, stopped or stale-approval request yields zero tool effects, and so does one whose route quota is exhausted when the task is created.
 
@@ -201,7 +201,7 @@ Recorded under the standing owner approval for [beta H2](../work-plan/beta-relea
 
 ## H3 proposal — approval, denial and result in the chat history
 
-Recorded under the standing owner approval for [beta H3](../work-plan/beta-release-ready.md#1-finish-chat-and-first-run). Prerequisites: accepted slices 4b, 5b, 5c and H2.
+Recorded under the standing owner approval for [beta H3](../work-plan/beta-chat-setup.md). Prerequisites: accepted slices 4b, 5b, 5c and H2.
 
 **Already in place.** Pending approvals with decide controls in the task card, the confirmed result from the stream and the detail response, stream reconnect, one request per write with read-back instead of resend, and a bounded, redacted, plain-text result (slices 3, 4b, 5b, 5c).
 

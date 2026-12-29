@@ -8,7 +8,7 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 
 | Topic | Document |
 |---|---|
-| Beta Release Ready — proposed scope, slice order and Go/No-Go checks | [beta-release-ready.md](work-plan/beta-release-ready.md) |
+| Beta Release Ready — status, next action, phases and Go/No-Go checks | [beta-release-ready.md](work-plan/beta-release-ready.md) |
 | Security acceptance checks | [security.md](work-plan/security.md) |
 | Provider acceptance checks | [provider.md](work-plan/provider.md) |
 | Orchestration and recovery acceptance checks | [orchestration-recovery.md](work-plan/orchestration-recovery.md) |

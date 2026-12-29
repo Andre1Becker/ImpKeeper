@@ -1,0 +1,29 @@
+# Linux beta scope and decisions
+
+[Beta status and phases](beta-release-ready.md)
+
+Planning baseline: `3b45d06`. This is a proposed cut for a testable Linux beta, not a release decision. [Round 10](../round-10-decisions.md) Q179 names channels but requires all gates only for stable. Keep the existing packages: the [roadmap](../roadmap.md) owns package status, the [work plan](../work-plan.md) owns gates, and each linked brief owns scope and evidence. [MVP acceptance](../mvp-task-list.md) is not package closure. [WP00](../packages/WP00-discovery.md) supplies the discovery baseline; reopen its findings only if provider terms, licensing or assumptions change. WP01–04 follow-ups do not reset accepted scope.
+
+**Target:** a tester can verify and install a signed Linux tarball, configure a project without hidden spend, use chat and approved tools, recover the same task from another device, inspect usage, and restore the installation. Include the web Workbench and the core routing and safety paths in the plan. No automatic publication, account use, paid fallback, notifications, schedules or updates. A smaller feature set must still meet Q185/Q186 for the candidate. Never call a partial package complete.
+
+## How to run the plan
+
+- Resume at the first unmet requirement from H1. Follow the tables in order; `Needs` lists direct inputs in addition to the phase entry condition. A planning ID is not a new brief number. Reuse accepted evidence against the same contract; implement only the gap. If a row is too large, split by observable outcome in its brief and keep the parent ID.
+- One session per slice. Before coding record allowed files, tools, contracts, time/token/cost caps and the positive and refusal test in the owning brief. Default external spend: zero. Require independent review, focused checks, CI and an evidence link before advancing. Record blockers and return conditions under the [selection rules](../work-plan.md#slice-selection-and-parallel-work); serialize shared contracts, migrations, versions and indexes.
+- **V** rows collect evidence or decisions, not feature work. Distinguish fixture, build, manual, independent and live results. Live steps are owner-run only under Q187 with explicit route, ceiling, date, model and cost; missing proof stays open. Do not retry uncertain effects. An excluded capability must be unreachable in the candidate, documented and tested as unavailable; otherwise its row blocks.
+- At each exit compare the linked briefs and topic checks to actual evidence. WP15 may review another package early; that does not start final sign-off. Gate C needs full WP05–07 plus the P0 checks, D needs WP08–11 and WP12/13 integration, E needs WP14/15 and all prerequisite packages. Record formal exits separately, never infer them from this list.
+
+## Beta decision checklist
+
+Use one matrix row per requirement: `ID / scope / owner / build or digest / evidence kind and link / result / residual risk / next action`. A missing, failed or stale required row means **No-Go**. A fix changes the candidate: rebuild and refresh affected evidence, not unrelated live tests.
+
+1. **Scope:** reconcile each non-optional row and all applicable [Round 10](../round-10-decisions.md) checks. Record exclusions before freezing, including a negative test that the excluded path cannot run. Optional Android, optimization, remote extension distribution and assisted ranking are not silently dropped from stable. If included, all their dependencies and tests block beta. No waived core security, recovery or data-integrity checks.
+2. **Evidence:** reconcile C8 and U11 findings, setup and chat runs, manual accessibility, release scenarios and live route coverage. A review of a gate can finish with the gate still open only for explicitly excluded scope. A required live check with no authorization blocks the claim, not a reason to run it. Do not equate fixture support with provider support.
+3. **Safety:** no open critical/high security finding, critical flaky test, known data loss, project leak, unbounded spend or repeated effect. Independent reviews, migrations, backup and recovery must refer to the candidate or demonstrably unchanged components. Record lesser risks, mitigations and owners.
+4. **Distribution:** R10 and R11 pass on the same artifact. Include all Q186 guides and notices, signing verification, rollback instructions and changelog. If there is no previous release, document the first-release decision and test a named predecessor build; that rehearsal is not previous-release proof. An unresolved baseline blocks Go.
+
+## Scope decisions and later work
+
+- **Q284 conflict:** [Round 22](../round-22-decisions.md) Q272/Q284 and the roadmap defer offline mode and portable bundles, while the WP15 brief and release checks list them. At R1 reconcile the documents against the binding decision; do not silently mark either check passed. If brought forward, add separate blocking WP15 tests for local-only operation with zero network and bundle round-trip without secrets or active leases, requiring fresh credentials. Fork/replay safety stays in C1 regardless.
+- **After this cut:** finish excluded tracks before applicable full closures. WP15 follows the tarball with Debian/Ubuntu, Fedora/RPM and Arch packages in Q180 order, each with install, upgrade and restore checks; WP12 verifies packaged desktop installers. WP01 role templates need the deferred Q307 catalogue decision. WP18 attachments, branching and voice are outside Q354's first stage. Keep distributed execution, speculative work and remaining P2 items in the roadmap's Later phase.
+- **Stable is separate:** close each full brief including WP16/17/18, finish the outstanding gate reviews in order, then complete WP15 and Gate E. A beta Go authorizes neither a stable claim nor publication.

@@ -209,7 +209,7 @@ Accepted 2026-12-28 under the standing owner approval: [CI run 52336034579](http
 
 Recorded under the standing owner approval for beta S1.
 
-**Gap analysis (code at `d08bda1`).** The four items of the [beta row S1](../work-plan/beta-release-ready.md) are already bound to audited writes; no new command or step is missing. `setup_command.rs` gives every unrecorded step a `policy_change` `started` and `allowed` entry around its write. `deployment_mode` is a record only. `owner_authentication` issues the token with the same functions as `enrollment issue`. `vault` runs `vault init` itself, with its `intent` entry. The unlock mode (Q299, Q41) is a value of the `vault` step: only `manual` exists, and a taken-over or resumed vault must unlock with the passphrase file and have that mode. `setup` leaves nothing unlocked and no unlock state is persisted, so there is no unlock state a separate step could commit; `serve` with a provider route unlocks in memory at each start (`broker.unlock_vault`, `VaultUnlocked` audit row); vault lock and unlock controls are beta row U3. Missing is evidence: the tests interrupt only before `projects`, assert no setup step audit entry and do not cover a missing token, a wrong passphrase file or another stored unlock mode on resume.
+**Gap analysis (code at `d08bda1`).** The four items of the [beta row S1](../work-plan/beta-chat-setup.md) are already bound to audited writes; no new command or step is missing. `setup_command.rs` gives every unrecorded step a `policy_change` `started` and `allowed` entry around its write. `deployment_mode` is a record only. `owner_authentication` issues the token with the same functions as `enrollment issue`. `vault` runs `vault init` itself, with its `intent` entry. The unlock mode (Q299, Q41) is a value of the `vault` step: only `manual` exists, and a taken-over or resumed vault must unlock with the passphrase file and have that mode. `setup` leaves nothing unlocked and no unlock state is persisted, so there is no unlock state a separate step could commit; `serve` with a provider route unlocks in memory at each start (`broker.unlock_vault`, `VaultUnlocked` audit row); vault lock and unlock controls are beta row U3. Missing is evidence: the tests interrupt only before `projects`, assert no setup step audit entry and do not cover a missing token, a wrong passphrase file or another stored unlock mode on resume.
 
 **Objective.** Prove the row's exit test with the real CLI: interrupt the record write of `deployment_mode`, `owner_authentication`, `vault`, `agent_profiles` and `projects` in turn (each after that step's own write), then the activation write, resume, and show that the token and vault are not written again, recorded values are kept, nothing activates early and each step has its audit entries. One exception: after an interrupted `deployment_mode` record write there is no setup record, so the installation is not yet restricted (the open deviation in the [setup contracts](../contracts/setup-contracts.md)); the test asserts `not_started` there and checks no refusal.
 
@@ -231,7 +231,7 @@ Accepted 2026-12-28 under the standing owner approval: [PR #22](https://github.c
 
 Status: accepted 2026-12-28 under the standing owner approval with fixture evidence, [CI run 52376834497](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52376834497). Recorded before implementation under the same approval for beta S2.
 
-**Gap analysis (code at `a780cd4`).** The [beta row S2](../work-plan/beta-release-ready.md) is partly met. Provider consent and model are the `[provider]` section of slice 10 (`setup_command/provider.rs`: consent refusal at line 92, `projects` step detail at line 149). A project has a mandatory `policy_preset` (`registry.rs:263`) and the fixed `data_class` `confidential` (`registry.rs:30`, `:272`). Paid fallback is off unless a decision authorizes it (`quota_failover.rs` `resolve_route_policy`) and stored route-scope rows can deny a route file opt-in (`failover.rs:297`). The provider capability registry (not the state database) has `project_provider_constraints` with `local_only`, which the provider client enforces (`client.rs:232`), and `spending_limit_eur`, which nothing enforces (`migrations/0003_provider_catalog.sql:54`, left to WP06); setup writes neither. Without a route `run` and `serve` refuse with `provider_route` (`run.rs:136`, `serve.rs:635`). Missing: an optional privacy and budget section in the manifest, their recorded skip defaults, and a named no-route reason in the setup result (`setup_command.rs:714` adds only `provider_route`).
+**Gap analysis (code at `a780cd4`).** The [beta row S2](../work-plan/beta-chat-setup.md) is partly met. Provider consent and model are the `[provider]` section of slice 10 (`setup_command/provider.rs`: consent refusal at line 92, `projects` step detail at line 149). A project has a mandatory `policy_preset` (`registry.rs:263`) and the fixed `data_class` `confidential` (`registry.rs:30`, `:272`). Paid fallback is off unless a decision authorizes it (`quota_failover.rs` `resolve_route_policy`) and stored route-scope rows can deny a route file opt-in (`failover.rs:297`). The provider capability registry (not the state database) has `project_provider_constraints` with `local_only`, which the provider client enforces (`client.rs:232`), and `spending_limit_eur`, which nothing enforces (`migrations/0003_provider_catalog.sql:54`, left to WP06); setup writes neither. Without a route `run` and `serve` refuse with `provider_route` (`run.rs:136`, `serve.rs:635`). Missing: an optional privacy and budget section in the manifest, their recorded skip defaults, and a named no-route reason in the setup result (`setup_command.rs:714` adds only `provider_route`).
 
 **Objective.** Optional `[privacy]` and `[budget]` manifest sections, recorded in the `projects` step with their skip defaults, bound where an existing store enforces them (project route-scope rows), and `no_route_reason` in the setup result.
 
@@ -257,7 +257,7 @@ Accepted 2026-12-28 under the standing owner approval: [PR #23](https://github.c
 
 Status: accepted 2026-12-28 under the standing owner approval with fixture evidence, [CI run 52399800342](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52399800342). Recorded before implementation under the same approval for beta S3.
 
-**Gap analysis (code at `e3a9841`).** The items of the [beta row S3](../work-plan/beta-release-ready.md):
+**Gap analysis (code at `e3a9841`).** The items of the [beta row S3](../work-plan/beta-chat-setup.md):
 
 | Item | State | Evidence |
 |---|---|---|
@@ -288,7 +288,7 @@ Accepted 2026-12-28 under the standing owner approval: [PR #24](https://github.c
 
 Status: accepted 2026-12-29 under the standing owner approval with fixture evidence, [CI run 52414363485](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52414363485) on `7b71664`, all four jobs green ([PR #25](https://github.com/Andre1Becker/ImpKeeper/pull/25)); no live provider call. The proposal was recorded under the same approval before implementation. This closes neither the Round 25 remainder nor a gate.
 
-**Gap analysis (code at `af1cb79`).** The items of the [beta row S4](../work-plan/beta-release-ready.md):
+**Gap analysis (code at `af1cb79`).** The items of the [beta row S4](../work-plan/beta-chat-setup.md):
 
 | Item | State | Evidence |
 |---|---|---|
@@ -328,7 +328,7 @@ Status: accepted 2026-12-29 under the standing owner approval with fixture evide
 
 Status: accepted 2026-12-29 under the standing owner approval for beta S5, with fixture evidence only; implementation `ff94e21`, [CI run 52429874823](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52429874823), all four jobs passed. Cross-link: [WP13](WP13-live-ui-dashboards.md).
 
-**Gap analysis (code at `878ed31`).** The items of the [beta row S5](../work-plan/beta-release-ready.md):
+**Gap analysis (code at `878ed31`).** The items of the [beta row S5](../work-plan/beta-chat-setup.md):
 
 | Item | State | Evidence |
 |---|---|---|
@@ -370,7 +370,7 @@ Status: accepted 2026-12-29 under the standing owner approval for beta S5, with 
 
 Status: accepted with fixture evidence under the standing owner approval for beta S7; implementation `9dff11f`, [CI run 52450048850](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52450048850) with all four jobs green. No live evidence is claimed.
 
-**Gap analysis (code at `f30ac96`).** The items of the [beta row S7](../work-plan/beta-release-ready.md):
+**Gap analysis (code at `f30ac96`).** The items of the [beta row S7](../work-plan/beta-chat-setup.md):
 
 | Item | State | Evidence |
 |---|---|---|
