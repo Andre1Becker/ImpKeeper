@@ -9,7 +9,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 ## After the MVP (not MVP-blocking)
 
 - **Next priority:** [WP18 — Conversations](packages/WP18-conversations.md) (Round 33), then the first-run wizard (Round 25).
-- Beta H3 follow-up, denial visible after a page reload: [accepted with fixture evidence](packages/evidence/WP18/chat-03.md#h3-follow-up-result) (implementation CI run 52491469955); the H4 live trace stays open.
+- Beta H3 follow-up, denial visible after a page reload: [accepted with fixture evidence](packages/evidence/WP18/chat-03.md#h3-follow-up-result) (implementation CI run 52491469955); the H4 live trace is recorded ([2026-12-29](packages/evidence/WP18/records-02.md#live-evidence--h4-follow-up-across-restart-model-change-and-project-switch-2026-12-29)) and WP18 is complete.
 - Beta S6 follow-up, doctor report over the product API and in the setup view: [accepted with fixture evidence](packages/evidence/WP13/records-03.md#doctor-report-view-result) (implementation CI run 52509062124).
 - Beta B2, emergency stop applied to the grant store at grant use: [accepted with fixture evidence](packages/evidence/WP02/records-04.md#slice--bind-the-emergency-stop-to-the-grant-store-in-use-beta-b2) (implementation CI run 52520581569); live evidence (B5) stays open.
 - Beta B3, task-bound tool dispatch gate: [accepted as partial with fixture evidence](packages/evidence/WP04/records-02.md#slice--steering-and-impact-gate-on-task-bound-tool-dispatch-beta-b3) (implementation CI run 52539567560); a production caller for the three task-bound calls stays open.
