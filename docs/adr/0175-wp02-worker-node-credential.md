@@ -1,6 +1,6 @@
 # ADR 0175: Worker-node credential
 
-**Status: accepted** (2026-12-27, standing owner approval). Extends [ADR 0173](0173-pairing-and-worker-node-identity.md); implementation is the [WP02 worker pairing slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only).
+**Status: accepted** (2026-12-27, standing owner approval). Extends [ADR 0173](0173-pairing-and-worker-node-identity.md); implementation is the [WP02 worker pairing slice](../packages/evidence/WP02/evidence-01.md#accepted-slice--pair-a-worker-node-by-code-identity-only).
 
 ## Context
 

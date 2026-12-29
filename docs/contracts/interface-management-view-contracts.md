@@ -1,6 +1,6 @@
 # Interface contract — read-only management views
 
-Topic file of the [interface contract](interface-contracts.md). The [field table](interface-contracts.md) states the versions; history is in the [changelog](changelog/interface-contracts.md). Test coverage and golden captures are in the [verification inventory](../packages/evidence/WP12-interface-slices.md#interface-contract-verification-inventory).
+Topic file of the [interface contract](interface-contracts.md). The [field table](interface-contracts.md) states the versions; history is in the [changelog](changelog/interface-contracts.md). Test coverage and golden captures are in the [verification inventory](../packages/evidence/WP12/evidence-34.md#interface-contract-verification-inventory).
 
 ## Knowledge management read-only view
 

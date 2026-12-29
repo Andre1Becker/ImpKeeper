@@ -1,0 +1,75 @@
+# WP01 · Records 01
+
+[Index](../../WP01-foundation.md) · [Next](records-02.md)
+
+## Slice 2026-12-28 — setup record and non-interactive `impkeeper setup` proposal
+
+Status: proposal; implementation starts under the standing owner approval. Reviewer: independent review pending.
+
+- Objective ([Q296–Q303](../../../round-25-decisions.md)): `impkeeper setup --manifest <file.toml> [--dry-run]` runs a version 1 manifest (unknown keys refused) through the mandatory Q299 steps (deployment mode, owner authentication, vault and unlock mode, at least one agent profile and project, activation), records each step in a durable setup record (SQLite schema 46) and activates only when all of them validate; `impkeeper setup status` reads the record. Contract: [setup contracts](../../../contracts/setup-contracts.md).
+- Reuse: enrollment token file, sealed vault init, the `project new`/`profile new` manifest sections and creation code, the audit log. A mechanism that does not exist (any unlock mode but `manual`) is refused.
+- Open (non-goals): interactive TTY wizard; UI and product API; refusing task execution before activation (Q300) and refusing `project new`/`profile new` before activation (Q303), so existing installations keep working; provider, budget, privacy, extension, Hermes-migration and first-task steps; the closing `doctor` run and the `setup.incomplete` check.
+- Allowed files: `migrations/0046_setup_record.sql`, `crates/impkeeper-{core,storage,cli}`, existing tests that pin the schema version, `docs/contracts/`, this brief, `docs/roadmap.md`, `docs/packages/README.md`.
+- Acceptance checks (CLI tests): complete run activates; `--dry-run` writes nothing; an interrupted run resumes; an activated installation is refused; an invalid manifest writes nothing; the passphrase appears in no output, database or audit row; full workspace tests, fmt and clippy.
+- Budget: one session; fixtures only; no live provider calls, no paid services.
+
+Result (2026-12-28, fixture-backed; implemented, awaiting independent review): commit `ed5c45a`, PR #9, CI run `52259935962` with `checks`, `commit-policy`, `ui` and `desktop` successful. Local: fmt and clippy `-D warnings` clean; `setup_cli` 3/3 and `registry_cli` 4/4; one full workspace run with 1707 passed and 32 failed on stale migration counts, then the 28 affected targets 319/0. Token and cost use are not exposed. Also open: a passphrase short enough to occur in the manifest text by chance is refused as `secret_in_manifest`, and there is no setup reset or edit.
+
+Independent review of head `b1eb720` (PR #9, 2026-12-28): changes required. Fixed, each with a regression test: (High) concurrent runs could activate a record that did not match the side effects, now an exclusive `<db>.setup-lock` across validation and writes and a comparison of every recorded step before the first side effect; stored projects, listed or not, could contain the token, vault or passphrase files, including through a link; a fresh dry run accepted `<db>.sessions` as a root; TOML escapes bypassed `secret_in_manifest`; an existing token file was accepted with any mode; `project new` and the product API accepted roots holding the recorded secret files; low: reordered manifest entries were a `setup_conflict`. Low, contract corrected instead: a dry run on an existing WAL database may create `-wal`/`-shm`. The fixes have not been re-reviewed. Local after the fixes: fmt and workspace clippy `-D warnings` clean, `setup_cli`, `registry_cli`, `impkeeper-storage` and `impkeeper-cli` unit tests passing; no full local workspace run. CI is recorded on PR #9.
+
+Accepted 2026-12-28 under the standing owner approval: `7778f04`, PR #9, CI 52267792222, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the Round 25 wizard remainder nor a gate.
+
+## Slice 2 — interactive `impkeeper setup` wizard proposal
+
+Status: proposal; implementation starts under the standing owner approval. Reviewer: independent review pending.
+
+- Objective ([Q297, Q299–Q301](../../../round-25-decisions.md)): `impkeeper setup --db <state> --audit-db <audit>` without `--manifest` on a terminal asks for the mandatory Q299 values, shows the review (the `--dry-run` diff), asks for confirmation and then runs the same validation and steps as the manifest path. Without a terminal it is refused and writes nothing.
+- Secrets: an existing passphrase file is used as is; a missing one is created (mode 0600, never overwritten) from a passphrase typed twice with echo off, and only after the review is confirmed. The passphrase never reaches output, the manifest, a database or an audit row.
+- Resume: a partial record is not asked again for recorded steps; the wizard continues at the first missing one.
+- Reuse: `Plan::validate`/`apply` and the version 1 manifest model; no second setup logic, no new step contract, no schema or API change, no new dependency unless one is unavoidable.
+- Open (non-goals): starting the wizard from `serve`, a bare `impkeeper` or the UI (Q297); skippable steps (providers, budgets, privacy, extensions, migration, first task) and the closing `doctor` run; `project new`/`profile new` wizards (Q302, Q303); activation enforcement (Q300, Q303); unlock modes other than `manual`.
+- Allowed files: `crates/impkeeper-cli`, `crates/impkeeper-security/src/secret_input.rs`, `docs/contracts/setup-contracts.md`, this brief, `docs/roadmap.md`, `docs/packages/README.md`.
+- Acceptance checks (tests on a pseudo-terminal): a complete run activates; declining the review writes nothing; end of input writes nothing; no terminal is refused; an interrupted run resumes; the passphrase is not echoed and appears in no output, database or audit row; terminal echo is restored; `setup_cli` stays green; fmt and clippy.
+- Budget: one session; fixtures only; no live provider calls, no paid services.
+
+Result (2026-12-28, fixture-backed): commits `01ad562`, `23c5d9e` and the review fix. Independent review: changes required. Fixed: an invalid new passphrase path passed the review and left the passphrase in a file (Medium, regression test added); the file is now written only after revalidation under the lock and removed after a failed write; pending input is discarded before the confirmation; the review names a new passphrase file. Recorded as open: SIGTERM, SIGHUP or SIGQUIT can leave echo off; a refused answer is reported only after all questions. The fixes have not been re-reviewed. Local: `setup_cli` 10/10, `setup_wizard` 4/4, fmt and clippy for both crates clean; no local full workspace run.
+
+Accepted 2026-12-28 under the standing owner approval: PR #10, CI run `52272074347`, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed, and the wizard was not tried by hand on a real terminal. This closes neither the Round 25 remainder nor a gate.
+
+## Slice 3 — doctor setup check proposal
+
+Recorded before implementation under the standing owner approval.
+
+- Objective ([Q299, Q300](../../../round-25-decisions.md)): `impkeeper doctor` appends `doctor.setup` as its eighth check, read from the setup record: `info` when not started, `warn` `setup.incomplete` with the missing steps when partial or not yet activated, `ok` when activated, `fail` when the record cannot be read.
+- Open (non-goals): activation enforcement, the closing `doctor` run inside `setup`, checking the recorded files, `project new`/`profile new` wizards, UI.
+- Allowed files: `crates/impkeeper-cli/src/doctor.rs`, `crates/impkeeper-cli/tests/doctor.rs`, `.github/workflows/ci.yml` (check ID list), `docs/contracts/doctor-contracts.md`, `docs/contracts/setup-contracts.md`, this brief and indexes. Contract version 1 stays (appended check ID), schema 46.
+- Acceptance checks: the four states in `doctor` tests, the data directory unchanged; the doctor tests, fmt, clippy `-D warnings` for the CLI and CI pass.
+- Budget: one session; fixtures only, no live calls.
+
+Result (2026-12-28, fixture-backed): PR #11, CI run `52279697481` with all four jobs green. Local: doctor tests 26/26, fmt and CLI clippy `-D warnings` clean. Independent review approved; its one low finding (stale contract sentence) is fixed. Open nits: a damaged schema-46 database without `setup_record` reports `not_started`; no pre-46 doctor test. Accepted under the standing owner approval.
+
+## Slice 4 — `project new` and `profile new` terminal wizards proposal
+
+Recorded before implementation under the standing owner approval.
+
+- Objective ([Q302–Q304](../../../round-25-decisions.md)): `impkeeper project new` and `profile new` without field flags and `--manifest` ask on a terminal, show the validated records, ask for confirmation and create them through the existing validation and audit. A new project selects, copies or newly creates its agent profile; `profile new` creates or copies one. Without a terminal the call is refused and writes nothing.
+- Non-goals: refusing creation before setup activation (Q303, existing installations keep working); budget and routing overrides and knowledge indexing (Q304, no stored fields yet); UI; new schema, API or manifest keys.
+- Allowed files: `crates/impkeeper-cli`, `docs/contracts/registry-contracts.md`, this brief and indexes.
+- Acceptance checks (pseudo-terminal): project with a new profile; project with a copied profile; profile copy; a declined review writes nothing; no terminal is refused; partial flags are refused; `registry_cli`, `setup_wizard`, fmt and clippy.
+- Budget: one implementation session, one independent review; fixtures only, no live calls.
+
+Result (2026-12-28, fixture-backed): `9dac42f` and `e98e15c`, PR #12, CI run `52286564804` with all four jobs green. Local: `registry_wizard`, `registry_cli`, `setup_wizard` and CLI clippy `-D warnings` clean. Independent review: changes required (the review on a database without a registry skipped checks that creation applies and left a profile behind; the contract misstated the confirmation). Both fixed with a regression test for the session-store root; the fixes were not re-reviewed, and the older-than-schema-42 case is not tested. Not tried by hand on a real terminal. Accepted under the standing owner approval; this closes neither the Round 25 remainder nor a gate.
+
+## Slice 5 — closing `doctor` run of `impkeeper setup`
+
+Recorded before delivery under the standing owner approval.
+
+- Objective ([Q299](../../../round-25-decisions.md)): after activation, `setup` (manifest and terminal wizard) runs the read-only doctor once and returns its report as `doctor`; a `fail` check is named on standard error without undoing or failing the activated setup. [Contract](../../../contracts/setup-contracts.md#closing-doctor-run).
+- Non-goals: optional first task and other skippable steps, activation enforcement (Q300/Q303), UI. No new check, schema, API or manifest key.
+- Allowed files: `crates/impkeeper-cli`, `docs/contracts/setup-contracts.md`, this brief and indexes.
+- Acceptance checks: `setup_cli`, `setup_wizard`, `doctor`, fmt, CLI clippy, CI.
+- Budget: one session; fixtures only, no live calls. Low-risk read-only addition: no independent review.
+
+Result (2026-12-28, fixture-backed): local `doctor` 26/26, `setup_cli` 10/10, `setup_wizard` 4/4, fmt and CLI clippy `-D warnings` clean. The failing-check warning path has no test. PR and CI run: see below.
+
+Accepted 2026-12-28 under the standing owner approval: PR #13, CI run `52290792738`, all four jobs green. Fixture evidence only; no independent review. This closes neither the Round 25 remainder nor a gate.

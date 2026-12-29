@@ -27,7 +27,7 @@ TOKEN_STORE=/home/andre/.hermes/profiles/impkeeper/live-smoke/subscription-token
 
 1. Build the CLI locally: `cargo build --locked -p impkeeper-cli`.
 2. Choose the ledger path **outside the tracked tree**, for example `target/live-smoke/live-smoke-ledger.json` (`/target/` is git-ignored). Never commit the ledger or edit it by hand; the command validates it fail-closed and writes it atomically.
-3. Confirm the model id and the model's current public price list from the provider. Record the price snapshot values and the date/source you took them from. The DeepSeek example below is the [snapshot confirmed on 2026-12-26](../packages/evidence/WP03-provider-adapters-slices.md#price-snapshot-confirmation--2026-12-26-owner-confirmed-deepseek-flash-only) and applies to `deepseek-flash` only:
+3. Confirm the model id and the model's current public price list from the provider. Record the price snapshot values and the date/source you took them from. The DeepSeek example below is the [snapshot confirmed on 2026-12-26](../packages/evidence/WP03/evidence-10.md#price-snapshot-confirmation--2026-12-26-owner-confirmed-deepseek-flash-only) and applies to `deepseek-flash` only:
 
    ```sh
    export IMPKEEPER_SMOKE_MODEL="deepseek-flash"

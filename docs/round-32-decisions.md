@@ -13,7 +13,7 @@ On 2026-12-26 the owner ran the management check on a real `impkeeper serve` pro
 
 - Q347 replaces the fresh re-authentication requirement of [Round 13](round-13-decisions.md) (critical R3/R4 actions, Q212), [Round 14](round-14-decisions.md) Q215, [Round 15](round-15-decisions.md) Q221 and Q223 (release of the emergency stop), [ADR 0039](adr/0039-mobile-passkey-reauth.md) and the re-authentication clauses of the later product API decisions.
 - Q347 removes the clause "fresh reauthentication for critical actions" from the recorded [Round 31](round-31-decisions.md) Q345. The question put to the owner for Q345 did not contain that clause; the rest of Q345 (owner device, separate worker-node identity without owner rights, one device list with revocation) is unchanged.
-- Q348 fixes the session lifetime that the [QR pairing slice](packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code) builds on.
+- Q348 fixes the session lifetime that the [QR pairing slice](packages/evidence/WP02/evidence-04.md#accepted-slice--pair-a-phone-by-qr-code) builds on.
 
 ## Planned acceptance checks (not results)
 

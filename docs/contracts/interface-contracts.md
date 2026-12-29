@@ -206,6 +206,6 @@ The live workspace mirrors [WP13's product API contract](product-api-contracts.m
 
 ## Verification boundary
 
-- See the [verification inventory](../packages/evidence/WP12-interface-slices.md#interface-contract-verification-inventory) for gate commands, fixture coverage and historical mirror checks.
+- See the [verification inventory](../packages/evidence/WP12/evidence-34.md#interface-contract-verification-inventory) for gate commands, fixture coverage and historical mirror checks.
 - Carried forward, not claimed here: OS-level keyboard, screen-reader, native-zoom and manual WCAG 2.2 AA checks, packaged installers/bundles and a release hardware measurement matrix, the rest of the Workbench shell live binding (scenario views, approval creation and management surfaces), live quota-usage binding and any live usage probe, extension management controls in the UI (install, review, activate, deactivate, revoke) and fixture-level provenance/trust details in the live extensions panel, live browser evidence against a real write-capable service, the second-device view, WP12 closure and Gate D, and WP14/WP15 work.
   - Automated axe, computed contrast, keyboard and 200 % viewport checks are automated fixture evidence, not manual assistive-technology conformance.

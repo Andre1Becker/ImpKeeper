@@ -1,0 +1,24 @@
+# WP18 · Records 02
+
+[Previous](records-01.md) · [Index](../../WP18-conversations.md)
+
+## Result
+
+Slice 1 accepted under the standing owner approval: `b0f52df`, CI 52168292320, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed. This closes neither the package nor a gate. Slice 2 (conversation core) accepted under the standing owner approval: `1b35ead`, CI 52177616022, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed; open points are in the slice history. Slice 3 (chat window) accepted under the standing owner approval: `7feb96e`, CI 52185801553, all four jobs green. Fixture evidence only; not tried against a running `serve`. Slice 4a (tasks from chat, backend) accepted under the standing owner approval: `b13ff9c`, CI 52194390241, all four jobs green. Fixture evidence only; the review fixes were not re-reviewed; open points are in the slice history. Next: slice 4b (UI), not proposed. Slice 4b (tasks and approvals in chat) accepted under the standing owner approval: `7d47943`, CI 52199299506, all four jobs green. Fixture evidence only, not tried against a running `serve`; the review fixes were not re-reviewed. Scope item 4: tasks in chat done, model-initiated tools still open, so WP18 stays open. Slice 5a (a reply may propose a task, backend) accepted under the standing owner approval: `cc02a85`, PR 5, CI 52235184374, all four jobs green. Fixture evidence only, no live model; the review fixes were not re-reviewed. Slice 5b (proposals in the chat window) accepted under the standing owner approval: `c84b290`, PR 6, CI 52239385461, all four jobs green. Fixture evidence only, not tried against a running `serve` or a real model; the review fixes were not re-reviewed. Slice 5c (confirmed report result of a chat task) accepted under the standing owner approval: `ede29e1`, PR 7, CI 52243571974, all four jobs green. Fixture evidence only, not tried against a real model; the review fixes were not re-reviewed. Slice 5d (confirmed results in the chat history) accepted under the standing owner approval: `1c080e5`, PR 8, CI 52252601860, all four jobs green. Fixture evidence only, not tried against a real model; the review fixes were not re-reviewed. No further slice is proposed; WP18 stays open.
+
+H1a (chat tool request boundary) accepted under the standing owner approval: PR 19, CI 52339855428, all four jobs green. Contract and fixture only, no production code and no live evidence; the review suggestions applied afterwards were not re-reviewed. The direct read was left to H2.
+
+H2 (model-requested bound read through the task dispatcher) accepted under the standing owner approval: `dd166fc`, PR 20, CI 52351934815, all four jobs green. Fixture evidence only; `serve` configures no impact budget and quota is not re-checked after task creation, so the budget limit applies at task creation only; the 32-task limit is not exercised on this path; the focused re-review of the review fixes approved.
+
+H3 (approval, denial and confirmed result in the chat history; UI contract 55) accepted under the standing owner approval: `a30a768`, PR 21, CI 52360616517, all four jobs green. Fixture evidence only, not tried against a running `serve`; a denial is still not named after a reload (needs a product API change) and stays open; the review fixes were re-reviewed (focused re-review approved). S1 (setup core steps, WP01) is next; WP18 stays open.
+
+## Live evidence — chat proposal and follow-up (2026-12-28)
+
+Owner-run on the owner's release of live calls; the agent session made none. The script `~/.local/share/impkeeper/live-chat-run.sh` (SHA-256 prefix `30a831cbd739`, outside the repository, rehearsed beforehand against a loopback fixture) ran `serve` with a primary-only copy of the seeded route: `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`) at `api.deepseek.com`, no failover. Run directory `live-run/wp18-chat-20261228T082532Z`, `result.txt` SHA-256 prefix `f51e0410e698`: 12 `ok`, 0 `FAIL`.
+
+- Asked to find the failing test and propose a task, the model answered with a `propose_task` call and no text (59 output tokens). Proposed goal: "Read the bound test report, identify the failing test and its file and line, and answer with a verified citation."
+- The script started that goal as a task, which completed with the fixture report as confirmed result.
+- To the follow-up the model answered "The failing test is `rejects_empty_name`, in `src/validation.rs` at line 27." (74 output tokens).
+- 4 allowed primary credential uses, no vault credential in the run directory, source route and stores unchanged.
+
+Limits: one run, one model, one fixture project and a first message that asks for a proposal outright. It does not show how often the model proposes unprompted, behaviour with long histories or untrusted result strings, the chat window, or cost and input tokens. It closes neither the package nor a gate.

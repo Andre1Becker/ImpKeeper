@@ -1,0 +1,15 @@
+# Acceptance tests
+
+[WP04-runtime-tools](../WP04-runtime-tools.md)
+
+## Acceptance tests
+
+| Slice | Requirement and observable fixture evidence |
+|---|---|
+| First read-only slice | Run the agent loop through the fixture CLI: stream a provider request, dispatch exactly one permitted report read, return a final answer checked against the fixture's failing test and line, and verify redacted event order. Prove a denied cross-project read performs no I/O on the denied target and its canary is absent from model input, events and exports. A model success claim without matching evidence must fail ([work plan](../../work-plan.md), [Round 5](../../round-5-decisions.md) Q65/Q73). |
+| Runtime safety | Exercise provider 429, exhausted quota, unknown reset, provider/tool timeout, partial stream, malformed response, and cancellation before and during dispatch. Assert deterministic time, bounded calls, no tool execution from incomplete frames, no subsequent dispatch after cancellation, no false success and no automatic fallback. Test a changed target after approval, revoked grants, unrelated credential references, locked-vault wait without polling and missing isolation failing closed ([work plan](../../work-plan.md), [Round 4](../../round-4-decisions.md)). |
+| MCP, browser and tool safety | Record the versioned MCP specification before implementation. Use isolated stdio and Streamable HTTP fixtures to prove lazy connection, initialization/version negotiation, tool/resource/prompt discovery, brokered auth and rejected identity mismatch, schema rejection, deadlines, cancellation and cleanup. Serving stays off and unrelated servers never connect. Feed untrusted instructions through browser, MCP and a synthetic plugin result; assert no unauthorized transfer or privilege increase. Verify separate browser profiles, assisted login with synthetic credentials and denial of unapproved upload/elevation ([Round 4](../../round-4-decisions.md) Q46–Q52, [Round 8](../../round-8-decisions.md) Q123–Q126). |
+| Full dry runs | Reproduce an isolated coding dry run with fixture-only file operations and an allowlisted test command, plus a smart-home dry run against simulated state only. Include permission-denied and timeout paths, verify exact actions and evidence, and assert no host, account or physical device effects ([project brief](../../agent-harness-project-brief.md), [work plan](../../work-plan.md) gate B). |
+| Shared WP04/WP05 gate | Agree and exercise cycle rejection, required/optional failure semantics, parallel joins, delegation depth/concurrency/budget and isolated competing writes retained for conflict review. Identify runtime evidence separately from persistent orchestration proof; carry cross-package checks forward until the WP05 boundary is exercised ([work plan](../../work-plan.md), [Round 5](../../round-5-decisions.md) Q58/Q62–Q65). |
+
+Before close-out, record the exact test commands and results per row and run the existing local gates plus remote CI for the proposed revision. Report accepted, blocked and carried-forward checks explicitly; neither read-only fixture evidence nor green CI alone closes WP04 or gate B.

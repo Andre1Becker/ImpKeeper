@@ -1,0 +1,17 @@
+# Acceptance tests
+
+[WP06-quota-failover](../WP06-quota-failover.md)
+
+## Acceptance tests
+
+Every row is exercised on recorded fixtures with an injected clock unless labelled build or live; fixture, build and live evidence stay separate, and nothing here is a result yet.
+
+| Criterion | Observable check |
+|---|---|
+| Concurrent reservations and budget safety ([work plan](../../work-plan/provider.md#provider-acceptance-checks), Q33) | Concurrent requests race one budget/limit scope; exactly the allowed reservations succeed, refused or rolled-back calls debit nothing, actual usage reconciles without overspend, and separately billed fallback stays off unless explicitly authorized. |
+| Quota windows, resets and waits (Q29, Q30, Q32) | Known/reported/calculated/estimated/unknown values stay labelled and resets are never invented; 65/80/90 % thresholds prepare checkpoints and move new work without interrupting healthy work on a threshold alone; exhaustion persists `waitingForQuota` with reason and known reset, releases resources and revalidates on resume; unknown resets use bounded backoff with jitter and a wait limit; cancel, reprioritization, deadline, manual resume, route change and explicit spending approval are possible. |
+| Failure classification and route selection (Q31, Q36, Q37) | Normalized failure classes drive checkpoint, pending-call reconciliation and alternative evaluation across capability, quality, context, tools, privacy, account, permissions, availability and budget; selection records provider/model/effort/category/requirements, alternatives, exclusion reasons, budget/quota/performance evidence and overrides with observable criteria only; transient circuit breakers and passive health work, active checks require explicit configuration. |
+| Policy, pinning and consent (Q25, Q26, Q27, Q34, Q35) | Local-only/approved/standard/restricted/custom policies apply to decision models too and failover pauses rather than weaken policy; route modes narrow correctly and never override hard limits; pinned changes require approval; unapproved newly discovered models are excluded from inference, evaluation, routing and failover while enabling a model changes only consent. |
+| Provider-neutral failover handover ([work plan](../../work-plan/orchestration-recovery.md#orchestration-and-recovery-acceptance-checks), WP03/WP06/WP07 Round 12 row) | Failover records a session-handover `failover` record with references only from the provider-neutral canonical context; a revoked grant, pending approval, locked credential or emergency stop blocks it; confirmed effects stay single-effect and uncertain effects reconcile by read-back; provider session IDs, caches and reasoning handles are absent from requests, storage, events, listings and output; a missing provider cache still permits continuation. |
+| Recovery, wait reasons and authority ([work plan](../../work-plan/orchestration-recovery.md#orchestration-and-recovery-acceptance-checks)) | Restart with waiting-for-quota/budget tasks preserves the wait reason and state; only revalidated eligible work resumes; a stale lease, expired approval or revoked grant never inherits authority; a canary never appears in storage, events, listings or fixture output. |
+| Contracts and evidence | `docs/contracts/quota-failover-contracts.md`, ADR(s), brief result, migration upgrade tests and docs-link checks are updated; every claimed check names the executed command or manual review; default CI makes no live provider call. |

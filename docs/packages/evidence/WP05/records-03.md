@@ -1,0 +1,43 @@
+# WP05 · Records 03
+
+[Previous](records-02.md) · [Index](../../WP05-orchestrator.md)
+
+## Result
+
+- [Agent arbitration result (fixture-backed, independently reviewed, owner accepted)](evidence-03.md#accepted-slice--agent-arbitration-fixture-backed)
+- [Recorded execution replay view result (fixture-backed, owner accepted)](evidence-03.md#accepted-slice--recorded-execution-replay-view-fixture-backed)
+- [Checkpoint fork result (fixture-backed, independently reviewed, owner accepted)](evidence-03.md#accepted-slice--checkpoint-fork-fixture-backed)
+- [Automatic impact-budget admission result (fixture-backed, independently reviewed, owner accepted)](evidence-03.md#accepted-slice--automatic-impact-budget-admission-fixture-backed)
+- [Per-task impact budget result (fixture-backed, independently reviewed, owner accepted)](evidence-04.md#per-task-impact-budget-result-fixture-backed-independently-reviewed-owner-accepted)
+- [Certificate-generation command and durable service enrollment-token store result (fixture-backed, owner accepted)](evidence-10.md#certificate-generation-command-and-durable-enrollment-token-store-result-fixture-backed-owner-accepted)
+- [Enrollment-token command result (fixture-backed, independently reviewed, owner accepted)](evidence-10.md#synapbench-owned-enrollment-token-issuance-retrieval-and-reissue-result-fixture-backed-independently-reviewed-owner-accepted)
+Per-slice results are in the [slice evidence](evidence-29.md#result):
+
+- [Reverse-proxy and Unix-socket service modes in `impkeeper serve` result (fixture-backed, independently reviewed, owner accepted)](evidence-11.md#reverse-proxy-and-unix-socket-service-modes-in-synapbench-serve-result-fixture-backed-independently-reviewed-owner-accepted)
+- [Operator failover route in the headless CLI result (fixture-backed, independently reviewed, owner accepted)](evidence-12.md#operator-failover-route-in-the-headless-cli-result-fixture-backed-independently-reviewed-owner-accepted)
+- [Operator provider route file with vault/broker credentials in the headless CLI result (fixture-backed, independently reviewed, owner accepted)](evidence-13.md#operator-provider-route-file-with-vaultbroker-credentials-in-the-headless-cli-result-fixture-backed-independently-reviewed-owner-accepted)
+- [Quota waiting-task due-time wake-up in the service result (fixture-backed, owner accepted)](evidence-29.md#quota-waiting-task-due-time-wake-up-in-the-service-result-fixture-backed-owner-accepted)
+- [Product API read exposure in the service result (fixture-backed, owner accepted)](evidence-29.md#product-api-read-exposure-in-the-service-result-fixture-backed-owner-accepted)
+- [Service loop worker over the durable queue result (fixture-backed, owner accepted)](evidence-30.md#service-loop-worker-over-the-durable-queue-result-fixture-backed-owner-accepted)
+- [Restart recovery in the headless runner result (fixture-backed, owner accepted)](evidence-30.md#restart-recovery-in-the-headless-runner-result-fixture-backed-owner-accepted)
+- [Headless task runner result (fixture-backed, owner accepted)](evidence-30.md#headless-task-runner-result-fixture-backed-owner-accepted)
+- [Checkpoint drift and stagnation result (fixture-backed, owner accepted)](evidence-30.md#checkpoint-drift-and-stagnation-result-fixture-backed-owner-accepted)
+- [Durable lifecycle, queue/leases and restart recovery slice — local fixture and CI evidence](evidence-31.md#durable-lifecycle-queueleases-and-restart-recovery-slice--local-fixture-and-ci-evidence)
+- [Steering, authority revalidation and waiting recovery slice — local fixture, review and CI evidence](evidence-31.md#steering-authority-revalidation-and-waiting-recovery-slice--local-fixture-review-and-ci-evidence)
+- [Delegation admission — local fixture evidence](evidence-31.md#delegation-admission--local-fixture-evidence)
+- [Durable root delegation slots — local fixture evidence](evidence-31.md#durable-root-delegation-slots--local-fixture-evidence)
+- [Interrupted delegation slot listing and reconciliation — local fixture evidence](evidence-31.md#interrupted-delegation-slot-listing-and-reconciliation--local-fixture-evidence)
+- [Delegation join blocking and required/optional propagation — local fixture evidence](evidence-32.md#delegation-join-blocking-and-requiredoptional-propagation--local-fixture-evidence)
+- [Delegation dispatch authority — local fixture evidence](evidence-32.md#delegation-dispatch-authority--local-fixture-evidence)
+- [Worker budget/deadline meter — local fixture evidence](evidence-32.md#worker-budgetdeadline-meter--local-fixture-evidence)
+- [Host dispatch denial blocking — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-32.md#host-dispatch-denial-blocking--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Durable nested delegation slots — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-32.md#durable-nested-delegation-slots--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Durable verified receipts and checkpoint links — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-33.md#durable-verified-receipts-and-checkpoint-links--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Competing-write conflict records and explicit promotion — 2026-12-17, local fixture and review evidence, pending CI and owner review](evidence-33.md#competing-write-conflict-records-and-explicit-promotion--2026-12-17-local-fixture-and-review-evidence-pending-ci-and-owner-review)
+- [Loop detection with bounded stops — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-33.md#loop-detection-with-bounded-stops--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Explicit triggers and scheduling — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-34.md#explicit-triggers-and-scheduling--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Persistent emergency stop with selective owner release — 2026-12-17, local fixture, review and CI evidence, owner accepted](evidence-34.md#persistent-emergency-stop-with-selective-owner-release--2026-12-17-local-fixture-review-and-ci-evidence-owner-accepted)
+- [Session rotation and provider-change handover — 2026-12-17, local fixture, gate and CI evidence, owner accepted](evidence-34.md#session-rotation-and-provider-change-handover--2026-12-17-local-fixture-gate-and-ci-evidence-owner-accepted)
+- [Owner decision — ETA slice approved, 2026-12-17](evidence-34.md#owner-decision--eta-slice-approved-2026-12-17)
+- [Source-labelled ETA values — 2026-12-17, local fixture, review, gate and CI evidence, owner accepted](evidence-35.md#source-labelled-eta-values--2026-12-17-local-fixture-review-gate-and-ci-evidence-owner-accepted)
+- [Handover integration result — 2026-12-19 (local fixture and gate evidence and remote CI run 50514813100; accepted)](evidence-35.md#handover-integration-result--2026-12-19-local-fixture-and-gate-evidence-and-remote-ci-run-50514813100-accepted)

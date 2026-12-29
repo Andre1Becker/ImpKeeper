@@ -1,6 +1,6 @@
 # ADR 0153 — Adopt the owner-supplied neon ImpKeeper brand kit
 
-- Status: accepted 2026-12-25 under the standing owner approval as the WP12 brand kit adoption slice ([evidence](../packages/evidence/WP12-interface-slices.md#accepted-slice--brand-kit-adoption-neon-kit)).
+- Status: accepted 2026-12-25 under the standing owner approval as the WP12 brand kit adoption slice ([evidence](../packages/evidence/WP12/evidence-02.md#accepted-slice--brand-kit-adoption-neon-kit)).
 - Context: the active mark was a quiet signal ring with a `>_` prompt in `#E4507A`. On 2026-12-25 the owner supplied a replacement kit — a horned imp head with a nose ring in a pink-to-violet neon gradient and an uppercase outlined `IMPKEEPER` wordmark — stored verbatim under `Assets/impkeeper-brand-assets/` pending adoption. Its README left open the asset licence and a stray `MIT` badge, banner copy that named `Python / Go`, `v1.0.0` and `impk start --all`, the tagline, light surfaces, a reproducer, the derived sizes the product needs and whether product palette tokens change. The owner settled all of them on 2026-12-25 ("everything you recommend").
 - Decision:
   - Adopt the neon kit as the only active brand. Palette: Neon Pink `#FF007F`, Cyber Magenta `#E0218A`, Void Violet `#9D00FF`, Dark Slate `#0B0D12`, Pure White `#FFFFFF`; code and terminal text in JetBrains Mono, UI text in Inter. The supplied SVGs become the masters in `Assets/brand/source/masters/`; `build.py` and `render.mjs` derive every asset under `Assets/brand/`, so no bitmap ships without a checked-in source.

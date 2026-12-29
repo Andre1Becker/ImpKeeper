@@ -1,6 +1,6 @@
 # ADR 0173: Device pairing and worker-node identity
 
-**Status: accepted** (2026-12-26, [Round 31](../round-31-decisions.md) Q339-Q346). QR phone pairing is implemented ([WP02 slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-phone-by-qr-code)); Worker-node pairing by code and its identity are implemented ([slice](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--pair-a-worker-node-by-code-identity-only)); device management, phone pairing and worker confirmation in the web UI are implemented ([WP13 slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation)); the code fallback for phones is not.
+**Status: accepted** (2026-12-26, [Round 31](../round-31-decisions.md) Q339-Q346). QR phone pairing is implemented ([WP02 slice](../packages/evidence/WP02/evidence-04.md#accepted-slice--pair-a-phone-by-qr-code)); Worker-node pairing by code and its identity are implemented ([slice](../packages/evidence/WP02/evidence-01.md#accepted-slice--pair-a-worker-node-by-code-identity-only)); device management, phone pairing and worker confirmation in the web UI are implemented ([WP13 slice](../packages/evidence/WP13/evidence-17.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation)); the code fallback for phones is not.
 
 ## Context
 

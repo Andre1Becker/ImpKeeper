@@ -1,0 +1,15 @@
+# Acceptance tests
+
+[WP09-extension-manager](../WP09-extension-manager.md)
+
+## Acceptance tests
+
+Every row is exercised on recorded fixtures unless labelled build or live; fixture, build and manual evidence stay separate, and nothing here is a result yet.
+
+| Criterion | Observable check |
+|---|---|
+| Install without execution or grant ([work plan](../../work-plan/extensions-migration.md#extension-and-migration-acceptance-checks), Q117, Q119, Q121, Q122) | Install a local skill package snapshot: it is recorded `installed_disabled` with identity, version, integrity digest, file inventory and requested permissions; no script, reference or asset is executed or read for execution (a package script that would write a sentinel never does, and a source gate proves no process spawn in the new modules); no permission, grant or credential access is created; a tampered snapshot, unknown manifest key, unknown permission kind, oversized field or malformed frontmatter fails closed with a fixed label and no partial write. |
+| Review, activation and scoping (Q122, Q126) | A permission request is inspectable before activation; activation without a review whose permission-set digest equals the manifest's fails with a fixed label; activate for project A, then confirm project B sees no activation, no loadable instructions and no exposure; narrower scopes (agent, workflow, task, session, request) can restrict but never re-enable what a broader scope denies; a global install is never active in a project until that project activates it; executable types are refused activation with `extension_executable_unsupported`. |
+| Lazy loading and revocation (Q125, project brief) | The catalog returns metadata and estimated context overhead only, never bodies; the instruction body loads only when an active, in-scope extension is requested; the exposure projection lists only active, relevant extensions and keeps unused ones out; after deactivation or revocation catalog exposure, load and projection show no residual availability, and the audit records each decision without bodies. |
+| Core without extensions and isolation ([work plan](../../work-plan/security.md#security-acceptance-checks)) | With empty extension tables the exposure projection is empty and existing orchestrator, knowledge and quota flows behave unchanged; project A's skill canary never appears in project B's catalog, loads, exposure, audit, events, listings, exports or database/WAL bytes; project deletion removes only that project's extension rows and leaves global installs and other projects untouched. |
+| Contracts, schema and evidence ([work plan](../../work-plan/development-release.md#development-and-release-acceptance-checks)) | `docs/contracts/extension-contracts.md`, ADR(s), brief result, migration `0026_extensions.sql` upgrade tests (schema 25 to 26) and docs-link checks are updated; every table-backed API fails closed with its fixed schema label on older, missing or drifted schemas; a CLI fixture scenario is registered in CI; every claimed check names the executed command or manual review; default CI makes no live provider, registry or network call. |

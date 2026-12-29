@@ -1,6 +1,6 @@
 # ADR 0176: Device management in the web UI
 
-**Status: accepted** (2026-12-27, standing owner approval). Extends [ADR 0173](0173-pairing-and-worker-node-identity.md); implementation is the [WP13 device pairing slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation).
+**Status: accepted** (2026-12-27, standing owner approval). Extends [ADR 0173](0173-pairing-and-worker-node-identity.md); implementation is the [WP13 device pairing slice](../packages/evidence/WP13/evidence-17.md#accepted-slice--pair-a-phone-from-the-web-ui-device-list-and-revocation).
 
 ## Context
 

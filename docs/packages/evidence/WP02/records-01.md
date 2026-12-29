@@ -1,0 +1,53 @@
+# WP02 · Records 01
+
+[Index](../../WP02-security-vault.md) · [Next](records-02.md)
+
+## Accepted slice — scoped provider-key redaction
+
+- **Acceptance:** Accepted under the standing owner approval after independent review and re-review. [Implementation CI 51909280715](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51909280715) on `bd4aa7c` passed checks, UI, commit policy and desktop. Synthetic fixture evidence only.
+
+- **Objective:** reproduce WP15 live-path finding 5 using synthetic broker/runner fixtures; redact echoes of the credential decrypted for the authorized call and refuse post-decryption credential audit rows containing it. Verify the existing diagnostic and audit sinks without requiring startup registration of vault values.
+- **Scope and budget:** 20 minutes, €0 external spend; local Git, offline Rust tooling and synthetic tests (including loopback fixtures). Allowed changes: broker, redactor and its dependency metadata, credential-use audit checks, focused CLI/runner/broker tests and this brief only. Standing owner approval applies; local DCO commit only, no push.
+- **Design:** scope matching material to the existing decrypted credential lifetime, rather than registering keys at startup or in a process-wide deny-list. Keep configured redaction, checked audit admission and fixed failure labels; do not make a best-effort audit failure expose a secret or return an unchecked response.
+- **Acceptance:** demonstrate RED on the base; check exact canary absence and positive controls in broker output, runner outcome/events and persisted audit/export. Keep ordinary output and audit metadata intact, cover worker failure and refusal, and keep authorization/one-time behavior unchanged.
+- **Non-goals:** no live traffic, real credentials or credential files, historical data rewriting, schema/contract changes, whole-vault enumeration, new retention, provider routing changes or WP15 edits. Pre-decryption and unrelated sinks are outside the call-local registration boundary.
+
+### Local result — 2026-12-26
+
+- **Reproduction:** `cargo test --locked --offline -p impkeeper-security decrypted_key_` on `5b1ec4d` plus tests exited 101 (2 failures): exact canary in verified broker audit export, and a raw echo refused rather than sanitized. `cargo test --locked --offline -p impkeeper-orchestrator --test runner_broker broker_route_completes_and_never_exposes_the_vault_secret` on that base plus tests exited 101 (1 failure): the authorized fixture task failed. The JSON-escaped echo test (`broker_response_with_json_escaped_key_fails_closed`, same Cargo target) exited 101 (1 failure) with raw/standard redaction alone: the escaped echo passed the broker instead of triggering credential refusal.
+- **Change:** combine call-local, zeroizing credential patterns with the configured redactor, retaining longest-first matching. The broker refuses output if the key still matches, including in bounded JSON-escape probes; decoded probe text is never forwarded. Every post-decryption credential-use or redaction-failure audit append rejects caller metadata containing the scoped key or recognized encodings before SQLite insertion. A rejected required audit row returns no worker output; a worker error retains its fixed label and its diagnostic text is discarded.
+- **Evidence:** synthetic raw and percent-encoded echoes become markers while unrelated output is preserved; raw and hex canaries in caller audit target metadata leave the verified export unchanged. Runner fixtures check task outcome/events/checkpoints and SQLite, including refusal of a JSON-escaped echo. The real CLI process against a loopback TLS fixture retains its citation, exact stdout/stderr canary absence and two verified credential-use rows; fixture databases and sidecars are checked.
+- **Local gates:** `cargo test --locked --offline -p impkeeper-core -p impkeeper-security -p impkeeper-providers -p impkeeper-orchestrator --no-fail-fast` exited 0 (922 passed); final `cargo test --locked --offline -p impkeeper-orchestrator --test runner_broker` exited 0 (22 passed) and `cargo test --locked --offline -p impkeeper-cli --test provider_route` exited 0 (10 passed). `cargo fmt --all --check`, `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`, `git diff --check` and `graphify update .` exited 0.
+- **Limits:** scoped matching covers only the credential used for this call, registered encodings and up to three layers of JSON escapes in worker output. It does not detect arbitrary transforms or echoes reconstructed across separate fields/chunks, protect pre-decryption or unrelated audit writers, rewrite old rows or prevent worker execution before its post-call audit check. Fixed audit labels and the authorized provider wire are not redaction targets. No live evidence or remote CI; independent review remains open. Verification took approximately 15 minutes; €0 external spend; token usage was not measured.
+
+### Independent review correction — local evidence
+
+- **Scope:** follow-up to `16dfb0d`; 12-minute budget, €0 external spend, local tools and synthetic fixtures only. Changes limited to broker, provider client, runner fixture and this brief. No WP15 edits or provider routing changes.
+- **Correction:** the existing broker-backed provider client selects a typed HTTP response path. Status and truncation pass through unchanged; response headers (names and values) and body text (including provider JSON keys) still receive configured and call-scoped redaction plus the bounded escape/refusal checks. Generic worker replies remain on the existing whole-output sanitization path; response content cannot select exemptions. Authorization and audit admission are shared.
+- **Regression evidence:** on `16dfb0d` plus the new test, `cargo test --locked -p impkeeper-orchestrator --test runner_broker broker_route_preserves_clean_http_metadata_collisions` exited 101 because the synthetic `body_text` collision failed the task. After correction, clean `body_text` and `200` collision cases complete; the runner reopens the audit store and verifies a secret-free `credential_denied` / `redaction_failed` row for the JSON-escaped echo. The broker unit fixture verifies redaction of header names, header values and body keys while retaining status/truncation and the clean `retry-after` header.
+- **Changed-package gates:** `cargo test --locked --all-targets --no-fail-fast -p impkeeper-security -p impkeeper-providers -p impkeeper-orchestrator` passed (849 tests in 60 targets, none failed or ignored). The core `docs_links` test passed.
+- **Targeted gates:** `cargo test --locked -p impkeeper-orchestrator --test runner_broker -p impkeeper-cli --test provider_route` passed (23 runner and 10 CLI tests). Formatting for all three changed Rust packages and strict all-target/all-feature Clippy for those packages plus `impkeeper-cli` passed. The CLI security fixture passed all 11 checks with zero canary findings; `audit-verify` confirmed nine entries, and the live-call guard refused live calls. `git diff --check` and the local AST graph update passed.
+- **Limits:** local fixture evidence only; no new transform or cross-field matching, live provider calls, real credentials, push or remote CI. This does not close the independent security review gate.
+
+## Accepted slice — exact-key scan of retained run files
+
+- **Acceptance:** accepted under the standing owner approval. [Implementation CI 52072192239](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52072192239) on `5a99001` passed commit policy, checks, UI and desktop. Synthetic evidence only.
+
+- **Objective:** close the evidence gap for [WP15 finding 5](../WP15/evidence-02.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25): let the owner prove that no vault credential appears in retained run files, without a key leaving the process.
+- **Design:** `impkeeper vault scan --vault-file <PATH> --passphrase-file <PATH> --dir <DIR>...` decrypts every stored credential in memory and searches file contents for the raw value and the redactor's registered encodings. It prints counts and finding paths, never a value. It refuses an empty vault, a missing or non-directory `--dir` and a scan of zero files.
+- **Allowed changes:** vault command, secret scanner, redaction encoding helper, their tests, runner contract (version 36), the live-smoke or demo runbook and current-state docs.
+- **Budget:** 45 minutes, zero provider spend, local tools and synthetic credentials only.
+- **Acceptance:** a synthetic key planted raw and encoded is reported by path with exit 1; a clean directory passes with exit 0; no output holds the key or passphrase; every refusal above is covered; the vault file is unchanged.
+- **Non-goals:** no live call, no agent access to real credentials, no transforms beyond the registered encodings, no compressed or archived content.
+- **Result (local, synthetic data):** `impkeeper vault scan`, runner contract 36 and [ADR 0177](../../../adr/0177-wp02-vault-credential-scan.md); the single-task owner script runs it as a check. `cargo test --workspace --all-targets --locked` passed 1661, failed 0; format and clippy (`-D warnings`) exited 0.
+- **Independent review:** one read-only review. Blocking: an entry that could not be inspected was skipped and the scan reported clean; fixed with a test. Also fixed: needles are zeroized, JSON and URL escapes are searched, each `--dir` must hold a file, the script refuses a binary without the command. Documented limits: an aborted script run and files on a `CLIENT_SSH` device are not scanned. The fixes were not re-reviewed.
+- **Open:** the owner run against the real vault. WP15 finding 5 gets no live evidence from this slice alone.
+
+## Slice history
+
+Accepted slice proposals and their results are recorded verbatim in the [WP02 slice evidence](../WP02-security-vault-slices.md). New accepted slices add one line here and their detail there.
+
+- [Accepted slice — pair a worker node by code (identity only)](evidence-01.md#accepted-slice--pair-a-worker-node-by-code-identity-only) — two-machine check open
+- [Accepted slice — pair a phone by QR code](evidence-04.md#accepted-slice--pair-a-phone-by-qr-code) — [phone check](../WP13/evidence-01.md#owner-check--phone-pairing-by-qr-code-2026-12-27) passed 2026-12-27
+- [Accepted slice — emergency-stop release repeats the grant revocation](evidence-01.md#accepted-slice--emergency-stop-release-repeats-the-grant-revocation)
+- [Accepted slice — operator vault and provider-consent seeding commands (fixture-backed)](evidence-02.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed)

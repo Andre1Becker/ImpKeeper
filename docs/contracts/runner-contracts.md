@@ -6,7 +6,7 @@
 | SQLite schema | 38 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
 | Latest change | Version 38, 2026-12-27, [ADR 0179](../adr/0179-wp05-checkpoint-fork.md): a forked task continues from the family's confirmed report read without dispatching it again |
-| History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md#runner-contract-verification-and-version-record) |
+| History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05/evidence-36.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
 This document and its topic files state the current runner contract only. Per-version history lives in the changelog, the ADRs and the slice evidence; a new slice updates the affected section and adds one changelog row instead of appending a new section. The `contract_version` in the runner outcome, service tick, summary and product API ready line is `RUNNER_CONTRACT_VERSION`.

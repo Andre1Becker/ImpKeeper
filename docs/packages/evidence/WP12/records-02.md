@@ -1,0 +1,47 @@
+# WP12 · Records 02
+
+[Previous](records-01.md) · [Index](../../WP12-interface.md)
+
+## Result
+
+- [Interface contract documentation restructure result](evidence-36.md#interface-contract-documentation-restructure-result)
+
+Per-slice results are in the [slice evidence](evidence-29.md#result):
+
+- [Brand kit adoption result (neon kit, accepted under the standing owner approval)](evidence-02.md#brand-kit-adoption-result-neon-kit-accepted-under-the-standing-owner-approval)
+- [Optimization management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-04.md#optimization-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Scheduler management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-05.md#scheduler-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Analytics management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-07.md#analytics-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Security dashboard management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-08.md#security-dashboard-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Extension registry and provenance management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-09.md#extension-registry-and-provenance-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Vault and credential metadata management view result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-10.md#vault-and-credential-metadata-management-view-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live cursor retention across reload result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-11.md#live-cursor-retention-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live steering invalidation selection UI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-13.md#live-steering-invalidation-selection-ui-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live emergency-stop UI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-12.md#live-emergency-stop-ui-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live route-scope (model/effort scope) UI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-14.md#live-route-scope-modeleffort-scope-ui-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live approval inbox and decision UI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-16.md#live-approval-inbox-and-decision-ui-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live steering UI result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-18.md#live-steering-ui-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Live task controls UI (stop, cancel and resume) result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-20.md#live-task-controls-ui-stop-cancel-and-resume-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Required task goal and composer free-text goal submission result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-22.md#required-task-goal-and-composer-free-text-goal-submission-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Subscription plan quota usage display result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence-24.md#subscription-plan-quota-usage-display-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+- [Local concept comparison, 2026-12-17](evidence-29.md#local-concept-comparison-2026-12-17)
+- [Owner decision, 2026-12-17](evidence-29.md#owner-decision-2026-12-17)
+- [Design interview, Round 11 (2026-12-17)](evidence-29.md#design-interview-round-11-2026-12-17)
+- [High-fidelity prototype, 2026-12-17](evidence-29.md#high-fidelity-prototype-2026-12-17)
+- [Prototype completion and shell note (2026-12-17)](evidence-29.md#prototype-completion-and-shell-note-2026-12-17)
+- [Shell scope proposal, 2026-12-17](evidence-29.md#shell-scope-proposal-2026-12-17)
+- [Owner decision — shell slice approved, 2026-12-17](evidence-29.md#owner-decision--shell-slice-approved-2026-12-17)
+- [Shell sub-slice 1 — stack and editor validation, 2026-12-17, owner accepted](evidence-30.md#shell-sub-slice-1--stack-and-editor-validation-2026-12-17-owner-accepted)
+- [Shell sub-slice 2 — shared design system and shell structure, 2026-12-18, owner accepted](evidence-30.md#shell-sub-slice-2--shared-design-system-and-shell-structure-2026-12-18-owner-accepted)
+- [Shell sub-slice 3 — WP01-backed read-only fixture binding, 2026-12-18, owner accepted](evidence-30.md#shell-sub-slice-3--wp01-backed-read-only-fixture-binding-2026-12-18-owner-accepted)
+- [Shell sub-slice 4 — desktop and web parity, 2026-12-19, owner accepted](evidence-31.md#shell-sub-slice-4--desktop-and-web-parity-2026-12-19-owner-accepted)
+- [Shell sub-slice 5 — accessibility and CI hardening, 2026-12-19, owner accepted](evidence-31.md#shell-sub-slice-5--accessibility-and-ci-hardening-2026-12-19-owner-accepted)
+- [Owner decision — ETA slice approved, 2026-12-17](evidence-31.md#owner-decision--eta-slice-approved-2026-12-17)
+- [ETA presentation slice status, 2026-12-17](evidence-31.md#eta-presentation-slice-status-2026-12-17)
+- [Shared task views slice — 2026-12-19, local fixture/build and remote CI evidence, owner accepted](evidence-32.md#shared-task-views-slice--2026-12-19-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
+- [ETA presentation slice — 2026-12-19, local fixture/build and remote CI evidence, owner accepted](evidence-32.md#eta-presentation-slice--2026-12-19-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
+- [Brand assets refresh — 2026-12-19, accepted under standing owner approval](evidence-32.md#brand-assets-refresh--2026-12-19-accepted-under-standing-owner-approval)
+- [Knowledge management read-only view slice — 2026-12-19, local fixture/build and remote CI evidence, owner accepted](evidence-32.md#knowledge-management-read-only-view-slice--2026-12-19-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
+- [Graph, Agents and Goals views slice — 2026-12-19, local fixture/build and remote CI evidence, owner accepted](evidence-33.md#graph-agents-and-goals-views-slice--2026-12-19-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
+- [Shared-element morphing between views slice — 2026-12-20, local fixture/build and remote CI evidence, owner accepted](evidence-33.md#shared-element-morphing-between-views-slice--2026-12-20-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
+- [Full scenario end states slice — 2026-12-20, local fixture/build and remote CI evidence, owner accepted](evidence-33.md#full-scenario-end-states-slice--2026-12-20-local-fixturebuild-and-remote-ci-evidence-owner-accepted)
