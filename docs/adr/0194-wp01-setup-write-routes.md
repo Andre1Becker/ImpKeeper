@@ -23,6 +23,7 @@ The setup steps, their validation and their audit entries live in the `impkeeper
 - An owner session can name server files: the service reads the passphrase and credential files and creates the token, vault and route files, under the CLI's ownership and no-replace rules.
 - Apart from the service's own files, a remote owner can name any owner-only single-line file of the service user as `credential_file` together with a `base_url` of their choice: its content is stored as the provider credential and is sent to that host once an operator runs the generated route.
 - Refusals are file oracles, as in the CLI but now reachable remotely: `vault_file` and `enrollment_token_file` answer differently for an absent and an existing invalid path, and `ca_certificate_file` reads any readable regular file without a size bound and reveals whether it is PEM.
+- A service started with a file the setup draft names, such as the setup-issued `owner.token` or the passphrase file of its `--provider-route`, refuses that draft (`invalid_path: <field>`). It fails closed; resume with a separately paired service or the CLI.
 - Vault creation runs on the request thread.
 
 ## Alternatives rejected

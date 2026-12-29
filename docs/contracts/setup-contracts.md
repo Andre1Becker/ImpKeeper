@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Manifest version | 1 |
-| Product API setup writes | contract version 26, proposed ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)) |
+| Product API setup writes | contract version 26, accepted ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)) |
 | Setup record version | 1 |
 | SQLite schema | 46 (`migrations/0046_setup_record.sql`) |
 | Owner | [WP01](../packages/WP01-foundation.md) |
@@ -179,7 +179,7 @@ Every step not yet recorded, and the activation, has a `policy_change` entry `st
 
 ## Product API setup writes
 
-Proposed for beta S5 ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)); product API contract version 26. Only the write-capable `serve` (`--api-write`) serves them: owner session with CSRF token and allowed origin. Without the role the answer is `403 owner_required`, on a read-only service `403 route_not_allowed`. A query (`400 invalid_query`) or an unknown body key (`400 invalid_body`) is refused.
+Accepted for beta S5 with fixture evidence ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)); product API contract version 26. Only the write-capable `serve` (`--api-write`) serves them: owner session with CSRF token and allowed origin. Without the role the answer is `403 owner_required`, on a read-only service `403 route_not_allowed`. A query (`400 invalid_query`) or an unknown body key (`400 invalid_body`) is refused.
 
 | Route | Body keys | `200` response keys |
 |---|---|---|
@@ -189,7 +189,7 @@ Proposed for beta S5 ([ADR 0194](../adr/0194-wp01-setup-write-routes.md)); produ
 
 `manifest` is the [manifest](#manifest) as a JSON object, with the same keys and rules, `activate = true` included. Relative paths are relative to the state database's directory. The request body limit of the service (64 KiB) applies. `review` is the `--dry-run` result and writes nothing.
 
-`revision` is the number of recorded steps (0 to 5), so it is also the length of `done_steps` of `GET /api/v1/setup`. A write checks, under the setup lock and in this order: not activated (`already_activated`), `expected_revision` equal to `revision` (`version_conflict`), the manifest as the CLI validates it, then `{step}` equal to the first missing step (`step_out_of_order`). Activation with a missing step is `missing_step: <step>`; a draft without agent profiles or projects is `missing_step: <step>` on review and on every step write too. `credential_file`, `passphrase_file` and `enrollment_token_file` may not name one of the service's own files, compared with links resolved (`invalid_path: <field>`). A step write never activates. CLI and API resume each other's record. A draft that the service redactor would change (for example one holding the service's enrollment token) is `invalid_body`.
+`revision` is the number of recorded steps (0 to 5), so it is also the length of `done_steps` of `GET /api/v1/setup`. A write checks, under the setup lock and in this order: not activated (`already_activated`), `expected_revision` equal to `revision` (`version_conflict`), the manifest as the CLI validates it, then `{step}` equal to the first missing step (`step_out_of_order`). Activation with a missing step is `missing_step: <step>`; a draft without agent profiles or projects is `missing_step: <step>` on review and on every step write too. `credential_file`, `passphrase_file` and `enrollment_token_file` may not name one of the service's own files, compared with links resolved (`invalid_path: <field>`). So a service started with the setup-issued `owner.token` as its enrollment token file, or with a `--provider-route` whose passphrase file the draft names, refuses to resume that setup over the API; pair the service with a separate token file or use the CLI. A step write never activates. CLI and API resume each other's record. A draft that the service redactor would change (for example one holding the service's enrollment token) is `invalid_body`.
 
 Refusals are `{"error": <label>}` with the CLI's [labels](#errors), without the manifest line number. `409`: `already_activated`, `version_conflict`, `step_out_of_order`, `setup_in_progress`, `setup_conflict: ...`, `setup_invalid: ...`, `missing_step: ...`, `already_exists`, `unknown_agent_profile`, `project_has_state`. `400`: `invalid_body` and the other validation labels. `503 source_unavailable`: everything else, including a response the redactor would change.
 

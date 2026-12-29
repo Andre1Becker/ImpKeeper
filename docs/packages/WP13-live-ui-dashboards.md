@@ -78,7 +78,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 
 ## Cross-package slices
 
-- Beta S5, guarded setup writes over the product API (contract 26): owned by [WP01 slice 15](WP01-foundation.md#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5), proposed 2026-12-29.
+- Beta S5, guarded setup writes over the product API (contract 26): owned by [WP01 slice 15](WP01-foundation.md#slice-15--guarded-setup-writes-review-and-activation-over-the-product-api-beta-s5), accepted 2026-12-29 with fixture evidence, [CI run 52429874823](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52429874823); the setup views are S6.
 
 ## Result
 
