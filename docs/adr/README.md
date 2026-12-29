@@ -197,3 +197,4 @@
 | [0193](0193-wp01-effective-autonomy.md) | The effective autonomy level is project override, profile override, profile level, then default, and file changes resolve it themselves | accepted |
 | [0194](0194-wp01-setup-write-routes.md) | Setup writes over the product API run the CLI setup plan; the record revision is the number of recorded steps | accepted |
 | [0195](0195-wp02-data-class-disclosure-gate.md) | The provider clients check data class against the route's disclosure profile before every call, and a refusal blocks instead of weakening | accepted |
+| [0196](0196-wp01-doctor-report-route.md) | The product API doctor report runs the CLI doctor in a child process of the service and publishes no check details | accepted |

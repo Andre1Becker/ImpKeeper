@@ -1,6 +1,6 @@
 # WP13 · Records 02
 
-[Previous](records-01.md) · [Index](../../WP13-live-ui-dashboards.md)
+[Previous](records-01.md) · [Next](records-03.md) · [Index](../../WP13-live-ui-dashboards.md)
 
 ## Result
 

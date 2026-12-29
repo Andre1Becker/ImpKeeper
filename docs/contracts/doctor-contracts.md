@@ -14,6 +14,8 @@ Read-only, offline installation doctor `impkeeper doctor` (Round 23 Q285–Q289,
 - No `--fix`, no `--live`, no service or port probe, no provider call, no network access, no write, no migration and no directory or permission change. Unknown flags fail argument parsing.
 - Built-in checks compiled into the CLI only; extension-contributed check code is never executed (Q289).
 
+The [product API route](product-api-contracts.md#get-apiv1doctor-contract-version-28) runs this command with `--json` and publishes the report without `detail`; that does not change contract version 1.
+
 ## Read-only guarantee
 
 - The database is never opened in write mode. A `--db` symlink is resolved before any side file is probed or opened.

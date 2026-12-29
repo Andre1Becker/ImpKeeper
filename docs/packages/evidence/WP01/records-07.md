@@ -1,6 +1,6 @@
 # WP01 · Records 07
 
-[Previous](records-06.md) · [Index](../../WP01-foundation.md)
+[Previous](records-06.md) · [Next](records-08.md) · [Index](../../WP01-foundation.md)
 
 ## Slice 16 — remaining read-only doctor coverage (beta S7)
 

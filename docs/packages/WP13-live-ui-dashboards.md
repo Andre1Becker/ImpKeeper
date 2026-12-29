@@ -10,4 +10,5 @@
 - [Acceptance tests](details/WP13-checks.md)
 - [Slice proposal — first-run setup views in the live view (beta S6); Slice history; Cross-package slices](evidence/WP13/records-01.md)
 - [Result](evidence/WP13/records-02.md)
+- [Slice proposal — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
 - [Evidence by topic](evidence/WP13-live-ui-dashboards-slices.md)
