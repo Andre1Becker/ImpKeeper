@@ -4,7 +4,7 @@
 
 ## Slice — ETA history, wait separation and restart suppression (beta C2)
 
-Status: proposed. Recorded under the standing owner approval for beta C2.
+Status: Accepted as **partial** on 2026-12-29 under the standing owner approval for beta C2: implementation `c40118c`, CI run `52587352992` (all four jobs green). Fixture evidence only; Goal ETA history (Q253) stays open.
 
 ### Gap analysis (master `b34de65`; storage `crates/impkeeper-storage/src`)
 
@@ -40,13 +40,24 @@ Goal ETA aggregation (needs Goal and dependency persistence), UI/display changes
 - Existing ETA/storage/orchestrator tests stay green; focused ETA targets, `cargo fmt --all --check`, `git diff --check`, `docs_links`; no contract/schema literal moved so no workspace sweep is required.
 - At acceptance: implementation committed, focused gates and remote CI recorded.
 
-### Local gates
+### Result and limits
 
-- `cargo fmt --all --check` clean; `git diff --check` clean.
-- `cargo test --locked -p impkeeper-orchestrator --test eta_historical --test eta_values --test eta_ui_golden`: `eta_historical` 11 passed, `eta_ui_golden` 1 passed, `eta_values` 21 passed; 0 failed.
-- `cargo clippy --locked -p impkeeper-orchestrator --all-targets -- -D warnings` clean.
-- `cargo test --locked -p impkeeper-core --test docs_links` 1 passed.
-- No contract/schema constant moved, so no workspace sweep; `scripts/check-commits.sh origin/master..HEAD` and remote CI are recorded at acceptance.
+Accepted as partial: implementation `c40118c`, CI run [52587352992](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52587352992) (commit-policy, checks, ui and desktop passed). ETA contract stays version 2, SQLite schema unchanged, no migration, no production behaviour change: the three code behaviours are already implemented in storage and only fixture evidence and contract wording changed.
+
+| Item | Result | Still open |
+|---|---|---|
+| Attempt and slot ETA history | Evidenced by fixtures: `tests/eta_values.rs` `attempt_and_slot_eta_history_rows_are_ordered_labelled_and_persist` reads back attempt 1 and `slot-a` rows in order with source labels across reopen; `attempt_history_reads_back_in_order_across_a_retry_attempt` reads back attempt 1 and attempt 2 rows in order with source labels after a failed attempt and retry, across reopen. Recording and reading were already implemented. | None for this row. |
+| Separate active work from waits | Evidenced by fixtures: `tests/eta_historical.rs` `quota_wait_time_is_excluded_from_historical_duration` (every sample waits 10 000 s in `waiting_for_quota` and the current task waits 20 000 s, so counting the wait changes the result; the 300-second median leaves 200 seconds) and `tests/eta_values.rs` `quota_wait_excludes_wait_time_from_active_work_budget` (`active_seconds = 500`, the wait adds none); the no-wait active-work baselines are the existing `time_budget_counts_active_work_only_and_waits_show_unknown` and `waits_and_queued_gaps_are_excluded_from_durations_and_elapsed_time` tests. | None for this row. |
+| Suppress unsupported estimates across restart | Evidenced by the fixture `tests/eta_historical.rs` `unsupported_estimates_stay_unchanged_unknown_across_restart_with_positive_control`: a queued task with four samples (status not suppressed) stays `unknown` across reopen, a pruned timeline on a running task stores and keeps `unknown` across reopen, and the paired positive control preserves a `historical` value across reopen. | Accepted ADR 0184 limit unchanged: a past numeric estimate stays stored until the next approved trigger. |
+| Goal ETA history (Q253) | Not built: an unknown-only Goal scope would be an invented surface. | Goal and task-dependency persistence do not exist (`docs/contracts/eta-contracts.md:67`); no later row owns Goal ETA yet (kept under WP05 and Gate C); the C8 evidence review records it open. |
+
+Open: Goal and task-dependency persistence do not exist (`docs/contracts/eta-contracts.md:67`); no later row owns Goal ETA yet (kept under WP05 and Gate C); the C8 evidence review records it open.
+
+### Review and gates
+
+- Independent review: `approve` with findings F1–F7, all applied in `c40118c`: F1 the Goal ETA carry-forward records that no later row owns it (kept under WP05 and Gate C); F2 the WP05 hub drops attempt and slot history from the open remainder; F3 the quota-wait fixture gives the current task a different wait duration (20 000 s against the samples' 10 000 s) so symmetric wait counting changes the result; F4 the below-minimum reopen leg reads a queued task (not suppressed by status) instead of a cancelled one, and only non-vacuous legs are cited; F5 a retry fixture records attempt 1 and attempt 2 and proves ordered read-back across `scope_ref` values with source labels across reopen; F6 the acceptance checks cite the pre-existing no-wait active-work baselines instead of claiming the new fixtures prove them; F7 `eta-contracts.md` drops the redundant "and queued time".
+- Local gates: `cargo fmt --all --check` clean; `git diff --check` clean; `cargo test --locked -p impkeeper-orchestrator --test eta_historical --test eta_values --test eta_ui_golden`: `eta_historical` 11 passed, `eta_ui_golden` 1 passed, `eta_values` 21 passed, 0 failed; `cargo clippy --locked -p impkeeper-orchestrator --all-targets -- -D warnings` clean; `cargo test --locked -p impkeeper-core --test docs_links` 1 passed (rerun after this acceptance edit); `scripts/check-commits.sh origin/master..HEAD` 2 commits checked before the implementation push and 3 before the acceptance push. No contract/schema constant moved, so no workspace sweep.
+- Remote CI: [run 52587352992](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52587352992) on `c40118c` passed commit-policy, checks, ui and desktop. Accepted as partial under the standing owner approval; fixture evidence only, WP05 and Gate C remain open.
 
 ### Budget
 
