@@ -17,7 +17,7 @@ Recorded under the standing owner approval for beta S6. View half of the slice; 
 
 ### Objective
 
-While setup is activated, read `GET /api/v1/doctor` once and show the summary, each check's state, message and remedy. A failed read says so, names the terminal command and offers `Retry`, which only reads.
+While setup is activated, read `GET /api/v1/doctor` once and show the summary, each check's state, message and remedy. A failed read says so, names the terminal command and offers `Retry doctor report`, which only reads.
 
 ### Non-goals
 

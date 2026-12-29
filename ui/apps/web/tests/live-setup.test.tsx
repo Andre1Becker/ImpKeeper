@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { LiveSetupNotice, liveSetupRefusalText, parseLiveSetup } from '@impkeeper/design-system';
+import {
+  LiveSetupNotice,
+  liveSetupRefusalText,
+  parseLiveDoctor,
+  parseLiveSetup,
+} from '@impkeeper/design-system';
 import golden from '../../../packages/design-system/tests/fixtures/live-api-rust-golden.json';
 import captured from '../../../packages/design-system/tests/fixtures/live-setup-captured.json';
 
 const body = (phase: string, done: string[], missing: string[]) => ({
-  contract_version: 27,
+  contract_version: 28,
   phase,
   done_steps: done,
   missing_steps: missing,
@@ -90,6 +95,8 @@ function service(start: keyof typeof captured, script: Record<string, Answer[]> 
     if (answer === undefined) {
       if (key === 'GET setup') {
         answer = progress;
+      } else if (key === 'GET doctor') {
+        answer = captured.doctor;
       } else if (key === 'GET projects') {
         answer = captured.projects;
       } else if (key === 'GET agent-profiles') {
@@ -161,12 +168,19 @@ describe('live setup wizard', () => {
       await act(async () => {
         render(<LiveSetupNotice apiBase="" fetchImpl={mock.fetchImpl} csrfToken="csrf" />);
       });
-      expect(screen.queryAllByRole('listitem').map((item) => item.textContent)).toEqual(
-        cli.missing_steps.map((step) => names[step]),
-      );
+      const report = screen.queryByTestId('live-doctor-report');
+      expect(
+        screen
+          .queryAllByRole('listitem')
+          .filter((item) => !report?.contains(item))
+          .map((item) => item.textContent),
+      ).toEqual(cli.missing_steps.map((step) => names[step]));
+      // The report is read for an activated install only.
+      expect(report !== null).toBe(name === 'activated');
+      expect(mock.calls.some((call) => call.path === 'doctor')).toBe(name === 'activated');
       if (name === 'activated') {
         expect(screen.getByTestId('live-setup-status').textContent).toBe('Setup is activated.');
-        expect(screen.queryByRole('button')).toBeNull();
+        expect(screen.getAllByRole('button')).toHaveLength(1);
         expect(screen.queryByTestId('live-setup-wizard')).toBeNull();
       }
       cleanup();
@@ -237,7 +251,8 @@ describe('live setup wizard', () => {
       ],
     });
     expect(document.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.getByTestId('live-setup-done').textContent).toContain('impkeeper doctor');
+    expect(screen.getByTestId('live-doctor-report').textContent).toContain('doctor.vault');
+    expect(mock.calls.filter((call) => call.path === 'doctor')).toHaveLength(1);
     await click('Submit a first task (optional)');
     expect(firstTask).toBe(1);
   });
@@ -394,13 +409,111 @@ describe('live setup wizard', () => {
       render(<LiveSetupNotice apiBase="" fetchImpl={mock.fetchImpl} csrfToken="csrf" />);
     });
     expect(screen.getByTestId('live-setup-status').textContent).toBe('Setup is activated.');
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(mock.calls).toHaveLength(1);
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Read doctor report again',
+    ]);
+    expect(mock.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET setup',
+      'GET doctor',
+    ]);
   });
 
   it('explains a refused token file', () => {
     expect(liveSetupRefusalText('invalid_path: enrollment_token_file')).toContain(
       'separate token file',
     );
+  });
+});
+
+describe('live doctor report', () => {
+  const report = captured.doctor.body;
+
+  it('shows each check with its state and remedy', async () => {
+    const mock = service('activated');
+    await act(async () => {
+      render(<LiveSetupNotice apiBase="" fetchImpl={mock.fetchImpl} />);
+    });
+    const section = screen.getByTestId('live-doctor-report');
+    expect(section.querySelector('[role="status"]')?.textContent).toBe(
+      `Checks failed: ${report.summary.ok} ok, ${report.summary.info} info, ${report.summary.warn} warning, ${report.summary.fail} failed.`,
+    );
+    expect(section.querySelector('details')?.open).toBe(true);
+    const items = [...section.querySelectorAll('li')];
+    expect(items.map((item) => item.querySelector('code')?.textContent)).toEqual(
+      report.checks.map((check) => check.id),
+    );
+    const vault = items.find((item) => item.textContent?.includes('doctor.vault'))!;
+    const check = report.checks.find((entry) => entry.id === 'doctor.vault')!;
+    expect(vault.textContent).toContain('Failed');
+    expect(vault.textContent).toContain(`Remedy: ${check.remediation}`);
+  });
+
+  it('reports a failed or invalid read as unavailable and retries by reading only', async () => {
+    const mock = service('activated', {
+      'GET doctor': [
+        { status: 503, body: { error: 'source_unavailable' } },
+        { status: 200, body: { ...report, passed: true } },
+      ],
+    });
+    await act(async () => {
+      render(<LiveSetupNotice apiBase="" fetchImpl={mock.fetchImpl} csrfToken="csrf" />);
+    });
+    for (let read = 0; read < 2; read++) {
+      const section = screen.getByTestId('live-doctor-report');
+      expect(section.textContent).toContain('Doctor report unavailable.');
+      expect(section.textContent).toContain('impkeeper doctor --db <state database>');
+      expect(section.querySelector('li')).toBeNull();
+      await click('Retry doctor report');
+    }
+    expect(screen.getByTestId('live-doctor-report').textContent).toContain('doctor.vault');
+    expect(mock.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET setup',
+      'GET doctor',
+      'GET doctor',
+      'GET doctor',
+    ]);
+  });
+
+  it('reads a shown report again and warns before a database restore', async () => {
+    const broken = {
+      ...report,
+      checks: report.checks.map((check) =>
+        check.id === 'doctor.sqlite_integrity' ? { ...check, severity: 'fail' } : check,
+      ),
+      passed: false,
+      summary: { ...report.summary, ok: report.summary.ok - 1, fail: report.summary.fail + 1 },
+    };
+    const mock = service('activated', { 'GET doctor': [{ status: 200, body: broken }] });
+    await act(async () => {
+      render(<LiveSetupNotice apiBase="" fetchImpl={mock.fetchImpl} csrfToken="csrf" />);
+    });
+    const section = () => screen.getByTestId('live-doctor-report').textContent;
+    expect(section()).toContain('Read the report again before restoring from backup.');
+    await click('Read doctor report again');
+    expect(section()).not.toContain('before restoring from backup');
+    expect(mock.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET setup',
+      'GET doctor',
+      'GET doctor',
+    ]);
+  });
+
+  it('accepts only the documented bounded shape', () => {
+    expect(parseLiveDoctor(report).ok).toBe(true);
+    const [first, ...rest] = report.checks;
+    for (const invalid of [
+      { ...report, detail: {} },
+      { ...report, contract_version: 27 },
+      { ...report, doctor_contract_version: 2 },
+      { ...report, strict: true },
+      { ...report, summary: { ...report.summary, fail: 0 } },
+      { ...report, checks: [] },
+      { ...report, checks: [{ ...first, detail: {} }, ...rest] },
+      { ...report, checks: [{ ...first, severity: 'broken' }, ...rest] },
+      { ...report, checks: [{ ...first, message: 'x'.repeat(2049) }, ...rest] },
+      { ...report, checks: [{ ...first, remediation: 1 }, ...rest] },
+    ]) {
+      expect(parseLiveDoctor(invalid)).toEqual({ ok: false, label: 'payload_invalid' });
+    }
   });
 });

@@ -32,6 +32,7 @@ use impkeeper_security::web_ui::WebUiBundle;
 use impkeeper_storage::Database;
 use serde::Serialize;
 
+use crate::doctor_api::ApiDoctor;
 use crate::provider_route::{
     ArcClock, ProviderRouteConfig, failover_candidates_from_gate, failover_requirements,
     failover_runner_routes, injected_quota_note, load_provider_route, prepare_provider_auth,
@@ -974,6 +975,10 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 && !server.attach_web_ui(Arc::clone(bundle))
             {
                 return Err("product API startup failed: web UI".into());
+            }
+            // The doctor report is the CLI's own `doctor` (ADR 0196).
+            if !server.attach_doctor(Arc::new(ApiDoctor::new(args.db.clone()))) {
+                return Err("product API startup failed: doctor".into());
             }
             // Setup writes run the CLI's own setup code (ADR 0194).
             if options.write_enabled {

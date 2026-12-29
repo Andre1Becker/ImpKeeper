@@ -8,7 +8,7 @@
 //! no `--fix` exist here.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -284,6 +284,9 @@ fn open_read_only_database(path: &Path, data_dir: &Path) -> DatabaseAccess {
         };
         let snapshot = match tempfile::Builder::new()
             .prefix("impkeeper-doctor-")
+            // The copies keep the source file modes, so the directory is what
+            // keeps other local users out.
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&base)
         {
             Ok(dir) => dir,
@@ -396,7 +399,6 @@ fn check_data_directory(data_dir: &Path) -> DoctorCheck {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return with_remediation(
@@ -1516,5 +1518,37 @@ pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_database_snapshot_directory_is_owner_only() {
+        let data = tempfile::tempdir().expect("data directory");
+        let db = data.path().join("state.sqlite");
+        let writer = Connection::open(&db).expect("database");
+        writer
+            .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (x);")
+            .expect("pending WAL");
+        // SAFETY: umask only swaps the process file mode mask.
+        let previous = unsafe { libc::umask(0o022) };
+        let access = open_read_only_database(&db, data.path());
+        // SAFETY: as above, restoring the previous mask.
+        unsafe { libc::umask(previous) };
+        let DatabaseAccess::Open(ReadOnlyConnection {
+            _snapshot: Some(snapshot),
+            ..
+        }) = access
+        else {
+            panic!("expected a snapshot of the pending WAL");
+        };
+        let mode = fs::metadata(snapshot.path())
+            .expect("snapshot directory")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

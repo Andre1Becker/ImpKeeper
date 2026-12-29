@@ -2,7 +2,7 @@
   "activate": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": [
         "deployment_mode",
         "owner_authentication",
@@ -25,7 +25,7 @@
   "activated": {
     "api": {
       "body": {
-        "contract_version": 27,
+        "contract_version": 28,
         "done_steps": [
           "deployment_mode",
           "owner_authentication",
@@ -55,7 +55,7 @@
           "slug": "helper"
         }
       ],
-      "contract_version": 27,
+      "contract_version": 28,
       "truncated": false
     },
     "status": 200
@@ -69,7 +69,7 @@
   "awaiting_activation": {
     "api": {
       "body": {
-        "contract_version": 27,
+        "contract_version": 28,
         "done_steps": [
           "deployment_mode",
           "owner_authentication",
@@ -90,7 +90,7 @@
   "not_started": {
     "api": {
       "body": {
-        "contract_version": 27,
+        "contract_version": 28,
         "done_steps": [],
         "missing_steps": [
           "deployment_mode",
@@ -117,7 +117,7 @@
   "partial": {
     "api": {
       "body": {
-        "contract_version": 27,
+        "contract_version": 28,
         "done_steps": ["deployment_mode", "owner_authentication"],
         "missing_steps": ["vault", "agent_profiles", "projects"],
         "phase": "partial"
@@ -131,7 +131,7 @@
   },
   "projects": {
     "body": {
-      "contract_version": 27,
+      "contract_version": 28,
       "projects": [
         {
           "agent_profile": "helper",
@@ -150,7 +150,7 @@
   },
   "review": {
     "body": {
-      "contract_version": 27,
+      "contract_version": 28,
       "review": {
         "activate": true,
         "create": {
@@ -245,7 +245,7 @@
   "step_agent_profiles": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": ["deployment_mode", "owner_authentication", "vault", "agent_profiles"],
       "missing_steps": ["projects"],
       "phase": "partial",
@@ -256,7 +256,7 @@
   "step_deployment_mode": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": ["deployment_mode"],
       "missing_steps": ["owner_authentication", "vault", "agent_profiles", "projects"],
       "phase": "partial",
@@ -273,7 +273,7 @@
   "step_owner_authentication": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": ["deployment_mode", "owner_authentication"],
       "missing_steps": ["vault", "agent_profiles", "projects"],
       "phase": "partial",
@@ -284,7 +284,7 @@
   "step_projects": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": [
         "deployment_mode",
         "owner_authentication",
@@ -301,12 +301,107 @@
   "step_vault": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 27,
+      "contract_version": 28,
       "done_steps": ["deployment_mode", "owner_authentication", "vault"],
       "missing_steps": ["agent_profiles", "projects"],
       "phase": "partial",
       "revision": 3
     },
     "status": 200
+  },
+  "doctor": {
+    "status": 200,
+    "body": {
+      "checks": [
+        {
+          "id": "doctor.binary_version",
+          "message": "impkeeper 0.1.0 (doctor contract v1)",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.data_directory",
+          "message": "data directory exists with owner-only permissions",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.schema_migrations",
+          "message": "schema is current at version 49",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.sqlite_integrity",
+          "message": "SQLite integrity quick_check returned ok",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.audit_chain",
+          "message": "audit hash chain verified (0 entries)",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.live_call_guard",
+          "message": "live provider calls are disabled: live_not_allowed",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.canary_scan",
+          "message": "no canary values configured; scan skipped",
+          "remediation": null,
+          "severity": "info"
+        },
+        {
+          "id": "doctor.setup",
+          "message": "first-run setup is activated",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.vault",
+          "message": "vault file: missing",
+          "remediation": "restore the vault file from backup, make it and the passphrase file owner-only (`chmod 600 '/srv/impkeeper/vault.bin'`, `chmod 600 '/srv/impkeeper/vault.pass'`) and remove group/other write access from its directory",
+          "severity": "fail"
+        },
+        {
+          "id": "doctor.owner_auth",
+          "message": "enrollment token file passed the offline check",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.provider_routes",
+          "message": "provider route: vault_file",
+          "remediation": "restore the provider route file and the files it names (the issues list the fields), keep it owner-only (`chmod 600 '/srv/impkeeper/state.db.provider-route.json'`); `impkeeper setup` never replaces a route file",
+          "severity": "fail"
+        },
+        {
+          "id": "doctor.provider_consent",
+          "message": "operator consent is recorded for every route model",
+          "remediation": null,
+          "severity": "ok"
+        },
+        {
+          "id": "doctor.emergency_stop",
+          "message": "the emergency stop is not active",
+          "remediation": null,
+          "severity": "ok"
+        }
+      ],
+      "contract_version": 28,
+      "doctor_contract_version": 1,
+      "passed": false,
+      "strict": false,
+      "summary": {
+        "fail": 2,
+        "info": 1,
+        "ok": 10,
+        "warn": 0
+      }
+    }
   }
 }

@@ -36,7 +36,7 @@ New or changed checks or exit codes, `--strict`, `--canary` or `--data-dir` over
 
 ### Acceptance checks
 
-Fixture tests: exact key set; owner-only with fixed refusals; served on a read-only service; missing or failing source, drifted report and redaction answer `source_unavailable`; a real failing check over a real `serve` is reported as the CLI reports it; no file of the installation changes.
+Fixture tests: exact key set; owner-only with fixed refusals; served on a read-only service; missing or failing source, drifted report and redaction answer `source_unavailable`; a real failing check over a real `serve` is reported as the CLI reports it; the secret and project files stay unchanged.
 
 ### Budget
 

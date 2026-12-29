@@ -16,6 +16,7 @@ mod broker_grant;
 mod browser_fixture;
 mod certificate;
 mod doctor;
+mod doctor_api;
 mod dry_run;
 mod enrollment;
 mod extension_command;

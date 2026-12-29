@@ -3295,6 +3295,39 @@ pre {
 .sb-live-setup ul {
   margin: 4px 0;
 }
+.sb-live-doctor {
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel, 10px);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sb-live-doctor h2 {
+  margin: 0;
+  font-size: 13px;
+}
+.sb-live-doctor p {
+  margin: 4px 0;
+}
+.sb-live-doctor .sb-live-button,
+.sb-live-doctor summary {
+  min-height: 24px;
+}
+.sb-live-doctor summary {
+  margin-top: 4px;
+}
+.sb-live-doctor-checks {
+  max-height: 40vh;
+  overflow: auto;
+}
+.sb-live-doctor li[data-severity='warn'] strong {
+  color: var(--warning);
+}
+.sb-live-doctor li[data-severity='fail'] strong {
+  color: var(--danger);
+}
 .sb-live-connbar {
   display: flex;
   flex-wrap: wrap;

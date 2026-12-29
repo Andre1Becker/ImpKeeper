@@ -56,11 +56,11 @@ use crate::product_api::{
     ProductApprovalDecision, ProductApprovalDecisionRequest, ProductApprovalError,
     ProductApprovalPage, ProductApprovalSource, ProductChatSource, ProductControlAction,
     ProductControlError, ProductControlSource, ProductDataError, ProductDataSource,
-    ProductEmergencyReport, ProductEvent, ProductExtensionsList, ProductPauseCheckpoint,
-    ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay, ProductRouteScopeList,
-    ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource, ProductSteerUpdate,
-    ProductTask, RegistryCollection, has_exact_keys, passes_redaction, pin_change_approval_scope,
-    valid_product_goal,
+    ProductDoctorSource, ProductEmergencyReport, ProductEvent, ProductExtensionsList,
+    ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay,
+    ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource,
+    ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys, passes_redaction,
+    pin_change_approval_scope, product_doctor_body, valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -455,6 +455,7 @@ struct Shared {
     web_ui: OnceLock<Arc<WebUiBundle>>,
     chat: OnceLock<Arc<dyn ProductChatSource>>,
     setup: OnceLock<Arc<dyn ProductSetupSource>>,
+    doctor: OnceLock<Arc<dyn ProductDoctorSource>>,
     /// Per-read and per-write timeout of accepted TCP sockets. Always
     /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
     socket_timeout_ms: AtomicU64,
@@ -584,6 +585,12 @@ impl RunningServer {
     /// `source_unavailable`. `false` when a source is already attached.
     pub fn attach_setup(&self, setup: Arc<dyn ProductSetupSource>) -> bool {
         self.shared.setup.set(setup).is_ok()
+    }
+
+    /// Serves the doctor report route; without it that answers
+    /// `source_unavailable`. `false` when a source is already attached.
+    pub fn attach_doctor(&self, doctor: Arc<dyn ProductDoctorSource>) -> bool {
+        self.shared.doctor.set(doctor).is_ok()
     }
 
     pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
@@ -752,6 +759,7 @@ fn start_server_with_product(
         web_ui: OnceLock::new(),
         chat: OnceLock::new(),
         setup: OnceLock::new(),
+        doctor: OnceLock::new(),
         socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
@@ -1304,6 +1312,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects"]
             | ["api", "v1", "agent-profiles"]
             | ["api", "v1", "setup"]
+            | ["api", "v1", "doctor"]
             | ["api", "v1", "auth", "session"]
     )
 }
@@ -2068,6 +2077,12 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && segments.as_slice() == ["api", "v1", "setup"]
     {
         return handle_product_setup(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.as_slice() == ["api", "v1", "doctor"]
+    {
+        return handle_product_doctor(shared, request, auth, path);
     }
     if durable_product_mode(shared)
         && request.method == "POST"
@@ -4984,6 +4999,39 @@ fn handle_product_setup(
     HttpResponse::json(200, body)
 }
 
+/// Contract-version-28 doctor report of the instance: owner only, read-only,
+/// without check details.
+fn handle_product_doctor(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let Some(body) = shared
+        .doctor
+        .get()
+        .and_then(|doctor| doctor.report().ok())
+        .and_then(product_doctor_body)
+    else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    if !shared
+        .redactor
+        .redact_json(&body)
+        .is_ok_and(|redacted| redacted == body)
+    {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    HttpResponse::json(200, body)
+}
+
 enum SetupAction<'a> {
     Review,
     Step(&'a str),
@@ -7021,6 +7069,7 @@ mod tests {
             web_ui: OnceLock::new(),
             chat: OnceLock::new(),
             setup: OnceLock::new(),
+            doctor: OnceLock::new(),
             socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
         });
         (shared, audit)
@@ -7572,25 +7621,26 @@ mod tests {
         use crate::product_api::{
             ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
             PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
-            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS,
-            PRODUCT_EMERGENCY_HALTED_TASK_KEYS, PRODUCT_EMERGENCY_REPORT_KEYS,
-            PRODUCT_EMERGENCY_REPORT_LIMIT, PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS,
-            PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS,
-            PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
-            PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
-            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_PIN_APPROVAL_PENDING_LIMIT,
-            PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
-            PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_RESULT_MAX_BYTES,
-            PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
-            PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
-            PRODUCT_ROUTE_SCOPE_SETTING_KEYS, PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
-            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
-            ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
-            ProductApprovalPage, ProductApprovalSource, ProductEmergencyHaltedTask,
-            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
-            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
-            ProductQuotaUsageList, ProductRouteScopeList, ProductRouteScopeSetting, ProductTask,
-            StorageProductControl, StorageProductData, pin_change_approval_scope,
+            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_DOCTOR_CHECK_KEYS, PRODUCT_DOCTOR_KEYS,
+            PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
+            PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
+            PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
+            PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
+            PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS, PRODUCT_PAUSE_MAX_LIST_ITEMS,
+            PRODUCT_PAUSE_MAX_TEXT_CHARS, PRODUCT_PAUSE_MAX_TOKEN_CHARS,
+            PRODUCT_PIN_APPROVAL_PENDING_LIMIT, PRODUCT_QUOTA_USAGE_LIMIT,
+            PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
+            PRODUCT_RESULT_MAX_BYTES, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+            PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+            PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
+            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecisionRequest,
+            ProductApprovalError, ProductApprovalPage, ProductApprovalSource,
+            ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
+            ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
+            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRouteScopeList,
+            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
+            pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -11598,7 +11648,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 27);
+            assert_eq!(value["contract_version"], 28);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11682,7 +11732,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 27);
+            assert_eq!(member["contract_version"], 28);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11904,7 +11954,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 27,
+                        "contract_version": 28,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -13518,6 +13568,132 @@ mod tests {
                 .unwrap();
             assert_eq!(read(), (503, json!({"error": "source_unavailable"})));
             server.shutdown();
+        }
+
+        struct ScriptedDoctor(std::sync::Mutex<Result<Value, ProductDataError>>);
+
+        impl ProductDoctorSource for ScriptedDoctor {
+            fn report(&self) -> Result<Value, ProductDataError> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+
+        #[test]
+        fn product_api_doctor_report_is_owner_only_bounded_and_redacted() {
+            const PLANTED: &str = "planted-doctor-canary-0123456789";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let _writer = open_writer(&clock, &db_path, 61);
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
+                clock.clone(),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 62))),
+                &[PLANTED],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let get = |client: &mut _, path: &str| {
+                let (status, _, body) = TlsClient::send_raw(client, "GET", path, &[], b"");
+                (status, serde_json::from_slice::<Value>(&body).unwrap())
+            };
+            let unavailable = (503, json!({"error": "source_unavailable"}));
+            assert_eq!(get(&mut owner, "/api/v1/doctor"), unavailable, "no source");
+
+            let report = |message: &str| {
+                json!({
+                    "contract_version": 1, "strict": false, "passed": false,
+                    "summary": {"ok": 1, "info": 0, "warn": 0, "fail": 1},
+                    "checks": [
+                        {"id": "doctor.binary_version", "severity": "ok", "message": "v",
+                         "detail": {"private": "PRIVATE_DETAIL"}},
+                        {"id": "doctor.vault", "severity": "fail", "message": message,
+                         "detail": {}, "remediation": "restore it"},
+                    ],
+                })
+            };
+            let source = Arc::new(ScriptedDoctor(std::sync::Mutex::new(Ok(report("gone")))));
+            assert!(server.attach_doctor(source.clone()));
+
+            assert_eq!(get(&mut anonymous, "/api/v1/doctor").0, 401);
+            assert_eq!(
+                get(&mut owner, "/api/v1/doctor?x=1"),
+                (400, json!({"error": "invalid_query"}))
+            );
+            let (status, _, _) = owner.send_raw("POST", "/api/v1/doctor", &[], b"{}");
+            assert_eq!(status, 403, "read-only service serves no write");
+            // The successful read, served by a read-only service.
+            let (status, body) = get(&mut owner, "/api/v1/doctor");
+            assert_eq!(status, 200, "{body}");
+            assert_keys(&body, &PRODUCT_DOCTOR_KEYS);
+            for check in body["checks"].as_array().unwrap() {
+                assert_keys(check, &PRODUCT_DOCTOR_CHECK_KEYS);
+            }
+            assert_eq!(
+                body,
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "doctor_contract_version": 1,
+                    "strict": false,
+                    "passed": false,
+                    "summary": {"ok": 1, "info": 0, "warn": 0, "fail": 1},
+                    "checks": [
+                        {"id": "doctor.binary_version", "severity": "ok", "message": "v",
+                         "remediation": null},
+                        {"id": "doctor.vault", "severity": "fail", "message": "gone",
+                         "remediation": "restore it"},
+                    ],
+                })
+            );
+
+            let mut drifted = vec![report(PLANTED), report(&"x".repeat(2049))];
+            for (pointer, value) in [
+                ("/contract_version", json!(2)),
+                ("/strict", json!(true)),
+                ("/passed", json!(true)),
+                ("/summary/fail", json!(0)),
+                ("/checks/1/severity", json!("broken")),
+                ("/checks", json!([])),
+            ] {
+                let mut bad = report("gone");
+                *bad.pointer_mut(pointer).unwrap() = value;
+                drifted.push(bad);
+            }
+            let mut extra = report("gone");
+            extra["checks"][0]["secret"] = json!("x");
+            drifted.push(extra);
+            for bad in drifted {
+                *source.0.lock().unwrap() = Ok(bad.clone());
+                assert_eq!(get(&mut owner, "/api/v1/doctor"), unavailable, "{bad}");
+            }
+            *source.0.lock().unwrap() = Err(ProductDataError::Unavailable);
+            assert_eq!(get(&mut owner, "/api/v1/doctor"), unavailable);
+
+            server.shared.sessions.execute_for_test(&format!(
+                "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                owner.session_id
+            ));
+            assert_eq!(
+                get(&mut owner, "/api/v1/doctor"),
+                (403, json!({"error": "owner_required"}))
+            );
+            server.shared.sessions.revoke(&owner.session_id).unwrap();
+            assert_eq!(get(&mut owner, "/api/v1/doctor").0, 401, "revoked");
+            server.shutdown();
+
+            // Refusals are audited; the successful read added no row.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let other: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE target LIKE '/api/v1/doctor%'
+                     AND action NOT IN ('blocked_action', 'auth_failure')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(other, 0);
         }
 
         /// A second writer stores a profile the API itself would refuse.

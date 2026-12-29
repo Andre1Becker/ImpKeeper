@@ -1,7 +1,7 @@
 /**
  * First-run setup state of the live view. It reads once per connection and on
- * request, offers the wizard while setup is missing or unfinished and writes
- * nothing by itself.
+ * request, offers the wizard while setup is missing or unfinished, shows the
+ * doctor report once it is activated and writes nothing by itself.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -11,6 +11,7 @@ import {
   type LiveSetupProgress,
   type LiveSetupResult,
 } from '../live-setup';
+import { LiveDoctorReport } from './LiveDoctorReport';
 import { LiveSetupWizard } from './LiveSetupWizard';
 
 export interface LiveSetupNoticeProps {
@@ -92,129 +93,131 @@ export function LiveSetupNotice({
   }, [activated, finished]);
 
   // The live region exists before its content, so the notice is announced.
+  // The report stays outside the live region: only its summary is announced.
   return (
-    <div aria-live="polite">
-      {activated !== null ? (
-        <section
-          className="sb-live-setup"
-          aria-labelledby="live-setup-heading"
-          data-testid="live-setup-done"
-        >
-          <span className="ph ph-check-circle" aria-hidden="true" />
-          <div>
-            <h2 id="live-setup-heading" ref={doneHeadingRef} tabIndex={-1}>
-              Setup is activated
-            </h2>
-            <p>
-              This view has no doctor report. Run{' '}
-              <code>impkeeper doctor --db &lt;state database&gt;</code> on the service host.
-            </p>
-            {auditMissed ? <p>The audit log missed the activation.</p> : null}
-            {project !== undefined && activated.includes(project) && onFirstTask ? (
-              <button type="button" className="sb-live-button" onClick={onFirstTask}>
-                Submit a first task (optional)
-              </button>
-            ) : (
-              <p>
-                A first task is optional. Connect to one of these projects to submit it:{' '}
-                {activated.join(', ')}.
-              </p>
-            )}{' '}
-            <button type="button" className="sb-live-button" onClick={() => setActivated(null)}>
-              Dismiss
-            </button>
-          </div>
-        </section>
-      ) : unfinished || offered || unreadable ? (
-        <section
-          className="sb-live-setup"
-          aria-labelledby="live-setup-heading"
-          data-testid="live-setup-notice"
-        >
-          <span className="ph ph-warning-circle" aria-hidden="true" />
-          <div>
-            <h2 id="live-setup-heading">
-              {unreadable
-                ? 'Setup state unavailable'
-                : offered
-                  ? 'First-run setup has not run'
-                  : 'Setup is not finished'}
-            </h2>
-            {unreadable ? (
-              <p>
-                The setup record could not be read. Run{' '}
-                <code>impkeeper doctor --db &lt;state database&gt;</code> on the service host.
-              </p>
-            ) : (
-              <>
+    <div>
+      <div aria-live="polite">
+        {activated !== null ? (
+          <section
+            className="sb-live-setup"
+            aria-labelledby="live-setup-heading"
+            data-testid="live-setup-done"
+          >
+            <span className="ph ph-check-circle" aria-hidden="true" />
+            <div>
+              <h2 id="live-setup-heading" ref={doneHeadingRef} tabIndex={-1}>
+                Setup is activated
+              </h2>
+              {auditMissed ? <p>The audit log missed the activation.</p> : null}
+              {project !== undefined && activated.includes(project) && onFirstTask ? (
+                <button type="button" className="sb-live-button" onClick={onFirstTask}>
+                  Submit a first task (optional)
+                </button>
+              ) : (
                 <p>
-                  {offered
-                    ? 'Once the first step is written, tasks and new projects wait until setup is activated.'
-                    : 'Tasks do not run until setup is finished.'}
+                  A first task is optional. Connect to one of these projects to submit it:{' '}
+                  {activated.join(', ')}.
                 </p>
-                {progress!.missingSteps.length > 0 ? (
-                  <>
-                    <p>Missing steps:</p>
-                    <ul>
-                      {progress!.missingSteps.map((step) => (
-                        <li key={step}>{LIVE_SETUP_STEP_NAMES[step]}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p>All steps are recorded. Only the final review and activation are missing.</p>
-                )}
-                <p>
-                  {csrfToken === undefined ? 'Finish it' : 'You can also run it'} in a terminal on
-                  the service host with{' '}
-                  <code>
-                    impkeeper setup --db &lt;state database&gt; --audit-db &lt;audit database&gt;
-                  </code>
-                  , naming the same files this service uses. If they are <code>service.sqlite</code>{' '}
-                  and <code>audit.db</code> in the default data directory, running{' '}
-                  <code>impkeeper</code> alone does the same.
-                </p>
-              </>
-            )}
-            {checkFailed ? <p>The last check failed. This is the previous answer.</p> : null}
-            <button type="button" className="sb-live-button" onClick={() => void load()}>
-              Check again
-            </button>{' '}
-            {csrfToken !== undefined && progress !== null && !open ? (
-              <button
-                type="button"
-                className="sb-live-primary"
-                ref={openButtonRef}
-                onClick={() => setOpen(true)}
-              >
-                {offered ? 'Set up this installation' : 'Resume setup'}
+              )}{' '}
+              <button type="button" className="sb-live-button" onClick={() => setActivated(null)}>
+                Dismiss
               </button>
-            ) : null}
-            {csrfToken !== undefined && progress !== null && open ? (
-              <LiveSetupWizard
-                apiBase={apiBase}
-                csrfToken={csrfToken}
-                progress={progress}
-                stale={checkFailed}
-                onClose={() => {
-                  closedRef.current = true;
-                  setOpen(false);
-                }}
-                reload={load}
-                onProgress={onProgress}
-                onActivated={(projects, missed) => {
-                  setAuditMissed(missed);
-                  setActivated(projects);
-                }}
-                fetchImpl={fetchImpl}
-              />
-            ) : null}
-          </div>
-        </section>
-      ) : progress?.phase === 'activated' ? (
-        <p className="sb-live-hint" data-testid="live-setup-status" ref={statusRef} tabIndex={-1}>
-          Setup is activated.
-        </p>
+            </div>
+          </section>
+        ) : unfinished || offered || unreadable ? (
+          <section
+            className="sb-live-setup"
+            aria-labelledby="live-setup-heading"
+            data-testid="live-setup-notice"
+          >
+            <span className="ph ph-warning-circle" aria-hidden="true" />
+            <div>
+              <h2 id="live-setup-heading">
+                {unreadable
+                  ? 'Setup state unavailable'
+                  : offered
+                    ? 'First-run setup has not run'
+                    : 'Setup is not finished'}
+              </h2>
+              {unreadable ? (
+                <p>
+                  The setup record could not be read. Run{' '}
+                  <code>impkeeper doctor --db &lt;state database&gt;</code> on the service host.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    {offered
+                      ? 'Once the first step is written, tasks and new projects wait until setup is activated.'
+                      : 'Tasks do not run until setup is finished.'}
+                  </p>
+                  {progress!.missingSteps.length > 0 ? (
+                    <>
+                      <p>Missing steps:</p>
+                      <ul>
+                        {progress!.missingSteps.map((step) => (
+                          <li key={step}>{LIVE_SETUP_STEP_NAMES[step]}</li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p>All steps are recorded. Only the final review and activation are missing.</p>
+                  )}
+                  <p>
+                    {csrfToken === undefined ? 'Finish it' : 'You can also run it'} in a terminal on
+                    the service host with{' '}
+                    <code>
+                      impkeeper setup --db &lt;state database&gt; --audit-db &lt;audit database&gt;
+                    </code>
+                    , naming the same files this service uses. If they are{' '}
+                    <code>service.sqlite</code> and <code>audit.db</code> in the default data
+                    directory, running <code>impkeeper</code> alone does the same.
+                  </p>
+                </>
+              )}
+              {checkFailed ? <p>The last check failed. This is the previous answer.</p> : null}
+              <button type="button" className="sb-live-button" onClick={() => void load()}>
+                Check again
+              </button>{' '}
+              {csrfToken !== undefined && progress !== null && !open ? (
+                <button
+                  type="button"
+                  className="sb-live-primary"
+                  ref={openButtonRef}
+                  onClick={() => setOpen(true)}
+                >
+                  {offered ? 'Set up this installation' : 'Resume setup'}
+                </button>
+              ) : null}
+              {csrfToken !== undefined && progress !== null && open ? (
+                <LiveSetupWizard
+                  apiBase={apiBase}
+                  csrfToken={csrfToken}
+                  progress={progress}
+                  stale={checkFailed}
+                  onClose={() => {
+                    closedRef.current = true;
+                    setOpen(false);
+                  }}
+                  reload={load}
+                  onProgress={onProgress}
+                  onActivated={(projects, missed) => {
+                    setAuditMissed(missed);
+                    setActivated(projects);
+                  }}
+                  fetchImpl={fetchImpl}
+                />
+              ) : null}
+            </div>
+          </section>
+        ) : progress?.phase === 'activated' ? (
+          <p className="sb-live-hint" data-testid="live-setup-status" ref={statusRef} tabIndex={-1}>
+            Setup is activated.
+          </p>
+        ) : null}
+      </div>
+      {activated !== null || finished ? (
+        <LiveDoctorReport apiBase={apiBase} fetchImpl={fetchImpl} />
       ) : null}
     </div>
   );

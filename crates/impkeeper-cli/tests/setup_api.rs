@@ -289,7 +289,7 @@ fn review_steps_and_activation_follow_the_shared_contract() {
     let (status, review) = service.post("review", &json!({"manifest": manifest}));
     assert_eq!(status, 200, "{review}");
     assert_eq!(keys(&review), ["contract_version", "review", "revision"]);
-    assert_eq!(review["contract_version"], 27);
+    assert_eq!(review["contract_version"], 28);
     assert_eq!(review["revision"], 0);
     // The same draft through the CLI's dry run.
     let cli = cli_setup(dir, &manifest, &["--dry-run"]);
@@ -657,4 +657,75 @@ fn a_response_the_redactor_would_change_is_withheld() {
         service.post("review", &json!({"manifest": manifest()})),
         error(503, "source_unavailable")
     );
+}
+
+/// The CLI's JSON report as the doctor route projects it.
+fn projected_doctor(dir: &Path, contract: &Value) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .current_dir(dir)
+        .args(["doctor", "--json", "--db"])
+        .arg(dir.join("state.db"))
+        .output()
+        .expect("doctor");
+    let mut report: Value = serde_json::from_slice(&output.stdout).expect("report");
+    report["doctor_contract_version"] = report["contract_version"].take();
+    report["contract_version"] = contract.clone();
+    for check in report["checks"].as_array_mut().unwrap() {
+        let check = check.as_object_mut().unwrap();
+        check.remove("detail");
+        check.entry("remediation").or_insert(Value::Null);
+    }
+    report
+}
+
+/// The installation's durable files; SQLite's own side files move with the
+/// running service.
+fn installation_files(dir: &Path) -> Vec<(&'static str, Option<Vec<u8>>)> {
+    [
+        "owner.token",
+        "vault.pass",
+        "vault.bin",
+        "provider.key",
+        "served/app/report.json",
+    ]
+    .into_iter()
+    .map(|name| (name, fs::read(dir.join(name)).ok()))
+    .collect()
+}
+
+#[test]
+fn the_doctor_route_reports_what_the_cli_doctor_reports() {
+    let dir = fixture();
+    let output = cli_setup(dir.path(), &manifest(), &[]);
+    assert!(output.status.success(), "{output:?}");
+    // A real failure: the recorded vault file is gone.
+    fs::remove_file(dir.path().join("vault.bin")).unwrap();
+    for (run, write) in [(1, true), (2, false)] {
+        let service = serve(dir.path(), run, write);
+        let contract = service.progress()["contract_version"].clone();
+        let before = installation_files(dir.path());
+        // A scheduler write can spoil one snapshot; the report is a re-read.
+        let mut answers = None;
+        for _ in 0..5 {
+            let cli = projected_doctor(dir.path(), &contract);
+            let (status, body) = service.request("GET", "/api/v1/doctor", &service.auth(), "");
+            assert_eq!(status, 200, "{body}");
+            let same = body == cli;
+            answers = Some((body, cli));
+            if same {
+                break;
+            }
+        }
+        let (body, cli) = answers.unwrap();
+        assert_eq!(body, cli, "write={write}");
+        assert_eq!(installation_files(dir.path()), before, "write={write}");
+        assert_eq!(body["passed"], false);
+        let vault = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["id"] == "doctor.vault")
+            .expect("vault check");
+        assert_eq!(vault["severity"], "fail");
+    }
 }

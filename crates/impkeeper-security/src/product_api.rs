@@ -64,7 +64,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 27;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 28;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -866,6 +866,109 @@ pub const PRODUCT_SETUP_WRITE_KEYS: [&str; 6] = [
     "missing_steps",
     "audit_incomplete",
 ];
+
+/// Contract-version-28 doctor report response.
+pub const PRODUCT_DOCTOR_KEYS: [&str; 6] = [
+    "contract_version",
+    "doctor_contract_version",
+    "strict",
+    "passed",
+    "summary",
+    "checks",
+];
+/// One check of the doctor report response.
+pub const PRODUCT_DOCTOR_CHECK_KEYS: [&str; 4] = ["id", "severity", "message", "remediation"];
+pub const PRODUCT_DOCTOR_MAX_CHECKS: usize = 32;
+/// Characters of a check ID, message or remedy.
+pub const PRODUCT_DOCTOR_MAX_TEXT_CHARS: usize = 2048;
+
+/// The doctor report of the served installation. The trusted host returns the
+/// JSON report of its own `doctor` command (ADR 0196).
+pub trait ProductDoctorSource: Send + Sync {
+    fn report(&self) -> Result<Value, ProductDataError>;
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorSummary {
+    ok: usize,
+    info: usize,
+    warn: usize,
+    fail: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorCheck {
+    id: String,
+    severity: String,
+    message: String,
+    /// Read and dropped: the response publishes no detail.
+    #[serde(rename = "detail")]
+    _detail: serde::de::IgnoredAny,
+    remediation: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorReport {
+    contract_version: u32,
+    strict: bool,
+    passed: bool,
+    summary: DoctorSummary,
+    checks: Vec<DoctorCheck>,
+}
+
+/// The response body for a default-run doctor report, or `None` when the
+/// report does not have the expected shape.
+pub fn product_doctor_body(report: Value) -> Option<Value> {
+    let report: DoctorReport = serde_json::from_value(report).ok()?;
+    let bounded = |text: &str| text.chars().count() <= PRODUCT_DOCTOR_MAX_TEXT_CHARS;
+    let count = |severity: &str| {
+        report
+            .checks
+            .iter()
+            .filter(|check| check.severity == severity)
+            .count()
+    };
+    let summary = &report.summary;
+    if report.contract_version != impkeeper_core::DOCTOR_CONTRACT_VERSION
+        || report.strict
+        || report.checks.is_empty()
+        || report.checks.len() > PRODUCT_DOCTOR_MAX_CHECKS
+        || [summary.ok, summary.info, summary.warn, summary.fail]
+            != ["ok", "info", "warn", "fail"].map(count)
+        || count("ok") + count("info") + count("warn") + count("fail") != report.checks.len()
+        || report.passed != (summary.fail == 0)
+        || !report.checks.iter().all(|check| {
+            bounded(&check.id)
+                && bounded(&check.message)
+                && check.remediation.as_deref().is_none_or(bounded)
+        })
+    {
+        return None;
+    }
+    let checks: Vec<Value> = report
+        .checks
+        .iter()
+        .map(|check| {
+            json!({
+                "id": check.id,
+                "severity": check.severity,
+                "message": check.message,
+                "remediation": check.remediation,
+            })
+        })
+        .collect();
+    Some(json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "doctor_contract_version": report.contract_version,
+        "strict": report.strict,
+        "passed": report.passed,
+        "summary": report.summary,
+        "checks": checks,
+    }))
+}
 
 /// A refused setup request: HTTP status and a documented label (setup
 /// contracts). The label never carries an error text or a secret.

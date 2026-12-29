@@ -10,6 +10,7 @@ export * from './live-devices';
 export * from './components/LiveDevices';
 export * from './live-registry';
 export * from './live-setup';
+export * from './live-doctor';
 export * from './components/LiveSetupWizard';
 export { LiveSetupNotice, type LiveSetupNoticeProps } from './components/LiveSetupNotice';
 export * from './components/LiveRegistry';

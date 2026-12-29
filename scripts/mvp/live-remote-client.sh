@@ -58,7 +58,7 @@ import urllib.parse
 DEFAULT_GOAL = (
     "Read the saved test report and state which test failed and at which file and line."
 )
-CONTRACT_VERSION = 27
+CONTRACT_VERSION = 28
 TIMEOUT = float(sys.argv[1])
 
 
