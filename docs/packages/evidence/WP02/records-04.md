@@ -4,7 +4,7 @@
 
 ## Slice — bind the emergency stop to the grant store in use (beta B2)
 
-Status: proposed.
+Status: accepted on 2026-12-29 under the standing owner approval (implementation `316d8df`, CI run [52520581569](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52520581569): commit-policy, checks, ui and desktop passed). Fixture evidence only; live evidence stays B5.
 
 Recorded under the standing owner approval for beta B2. Design: [ADR 0197](../../../adr/0197-wp02-stop-gate-at-grant-use.md). Orchestrator side: [WP05](../../WP05-orchestrator.md) (no orchestrator code change).
 
@@ -60,5 +60,18 @@ One implementation session (cap 4 agent-hours); fixtures only, no live provider 
 
 - The broker applies the release rule to its own store before each grant selection; `run` and `serve` with `--provider-route` give it the activation time of the state database. No orchestrator code change.
 - Fixtures: stop during a held call, halt across restart, release and resume (`serve`); brokerless stop and release followed by `run`; failed state read and failed revocation at use (broker unit test).
-- No test shows a running `serve` picking up another process's stop, and the `serve` test would pass without the new rule. `serve` is covered only through the shared `prepare_provider_auth` wiring.
-- Accepted limits: a request past its grant check when the stop commits can still reach the provider (the runner drops the response); a temporary grant added after a stop needs a `created_at` later than the activation and not in the future; rows of a store that no broker has used since the stop still read as not revoked; the watermark is per state database.
+- Accepted limits:
+  - A request past its grant check when the stop commits can still reach the provider (the runner drops the response).
+  - A temporary grant added after a stop needs a `created_at` later than the activation and not in the future.
+  - Rows of a store that no broker has used since the stop still read as not revoked.
+  - The watermark is per state database: `run --db <other>` on the same grant store does not see the stop.
+  - `serve` is covered only through the shared `prepare_provider_auth` wiring: no test shows a running `serve` picking up another process's stop, and the `serve` test would pass without the new rule.
+  - `now` is read before the stop state and the grant list: a grant created in that window in a later second is permanently revoked as future-dated (only once a stop has been activated; fails closed).
+  - The expiry check can use a `now` up to about 5 s old when the state read waits on a busy database.
+  - Live evidence stays B5.
+
+### Review and gates
+
+- Independent review: `VERDICT: approve` with five minor findings, all fixed in `316d8df`: fresh clock for the stop watermark (`broker.rs`), per-state-database limit (ADR 0197), the audit reason also covering a failed state read (security contracts), the `--provider-route` qualifier (orchestrator contracts) and the `serve` coverage limit (this record).
+- Focused re-review of `2349832..316d8df`: approved; its two non-blocking observations are the last two `now` limits above.
+- Local gates: `impkeeper-security --lib broker::` 18 passed; `provider_route` 13; `provider_route_failover` 25; `provider_tool_loop` 9; `conversations` 13; `live_evidence_remote` 5; `live_evidence_controls` 5; `setup_activation` 1; `--bins provider_route` 1; `docs_links` 1. Clippy (security and CLI, all targets, `-D warnings`), format, diff and commit checks clean; `scripts/pre-push.sh --base origin/master` passed (614 s).

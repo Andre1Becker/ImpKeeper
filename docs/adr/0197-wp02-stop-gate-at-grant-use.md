@@ -1,6 +1,6 @@
 # ADR 0197 — The broker applies the latest emergency stop before it uses a grant
 
-- Status: proposed (standing owner approval)
+- Status: accepted 2026-12-29 under the standing owner approval with local fixture evidence and passing implementation CI run [52520581569](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52520581569) on `316d8df` ([result](../packages/evidence/WP02/records-04.md#slice--bind-the-emergency-stop-to-the-grant-store-in-use-beta-b2))
 - Decision scope: WP02/WP05 beta B2; the broker of `impkeeper run` and `impkeeper serve`. No migration, route, label, event type, contract version or dependency.
 
 ## Context

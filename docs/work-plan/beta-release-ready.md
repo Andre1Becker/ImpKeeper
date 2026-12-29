@@ -1,11 +1,11 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: B2 (bind the emergency stop to the actual grant store; revoke during dispatch and restart). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Next implementation: B3 (apply steering invalidation and impact budgets beyond the report loop). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
 | [1 Chat and setup](beta-chat-setup.md) | H1–4, S1–7 | Fixtures accepted: H1a, H2–3, S1–7. Gaps above. |
-| [2 Dispatch and recovery](beta-dispatch.md) | B1–5, C1–8 | Fixtures accepted: B1. Rest open. |
+| [2 Dispatch and recovery](beta-dispatch.md) | B1–5, C1–8 | Fixtures accepted: B1, B2. Rest open. |
 | [3 Knowledge and routing](beta-routing.md) | D1–11 | Open |
 | [4 Linux Workbench](beta-workbench.md) | U1–11 | Open |
 | [5 Clients and optimization](beta-clients.md) | A1–5, O1–3, X1–2 | A1 required; rest conditional |
