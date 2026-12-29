@@ -450,8 +450,8 @@ export function LiveWorkspace({
   const sessionFetch = useCallback<typeof fetch>(
     async (input, init) => {
       const epoch = sessionEpochRef.current;
-      // Every write is a POST.
-      const write = init?.method === 'POST';
+      // Every write is a POST; the setup review is a POST that writes no setup state.
+      const write = init?.method === 'POST' && !String(input).endsWith('/api/v1/setup/review');
       if (write) {
         openWritesRef.current += 1;
       }
@@ -2402,6 +2402,14 @@ export function LiveWorkspace({
   }, [pendingEmergencyActivate, pendingEmergencyRelease]);
 
   const [taskPick, setTaskPick] = useState(0);
+  // After setup: show the task views, then focus the existing submission form.
+  const [firstTask, setFirstTask] = useState(0);
+  const taskIdRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (firstTask > 0) {
+      taskIdRef.current?.focus();
+    }
+  }, [firstTask]);
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -2598,7 +2606,17 @@ export function LiveWorkspace({
           emergencyActive={emergencyState?.active === true}
           banner={
             <>
-              <LiveSetupNotice key={`setup:${sessionId}`} apiBase={base} fetchImpl={sessionFetch} />
+              <LiveSetupNotice
+                key={`setup:${sessionId}`}
+                apiBase={base}
+                fetchImpl={sessionFetch}
+                csrfToken={csrfToken}
+                project={connectedProject ?? undefined}
+                onFirstTask={() => {
+                  setTaskPick((value) => value + 1);
+                  setFirstTask((value) => value + 1);
+                }}
+              />
               {error !== null ? (
                 <div className="sb-live-banner" role="alert" data-testid="live-error">
                   <span className="ph ph-warning-circle" aria-hidden="true" />
@@ -2874,6 +2892,7 @@ export function LiveWorkspace({
                     <input
                       type="text"
                       name="task-id"
+                      ref={taskIdRef}
                       data-testid="live-task-id-input"
                       value={taskIdInput}
                       autoComplete="off"

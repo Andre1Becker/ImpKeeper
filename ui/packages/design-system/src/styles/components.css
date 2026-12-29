@@ -3267,6 +3267,21 @@ pre {
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  /* The wizard scrolls here instead of pushing the workbench off screen. */
+  max-height: 60vh;
+  overflow-y: auto;
+  flex: none;
+}
+.sb-live-setup > div {
+  flex: 1;
+  min-width: 0;
+}
+.sb-live-setup h3 {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.sb-live-setup fieldset label {
+  display: block;
 }
 .sb-live-setup > .ph {
   color: var(--warning);

@@ -276,6 +276,53 @@ describe('live product API workspace', () => {
     expect(indicator()).toBe('Emergency stop: active (last read)');
   });
 
+  it('does not report a failed setup review as an unknown write', async () => {
+    let ended = false;
+    const base = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/setup/review')) {
+        return jsonResponse(503, { error: 'source_unavailable' });
+      }
+      if (url.endsWith('/api/v1/setup')) {
+        return ended
+          ? jsonResponse(401, { error: 'session expired or revoked' })
+          : jsonResponse(200, {
+              contract_version: 26,
+              phase: 'not_started',
+              done_steps: [],
+              missing_steps: [
+                'deployment_mode',
+                'owner_authentication',
+                'vault',
+                'agent_profiles',
+                'projects',
+              ],
+            });
+      }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up this installation' }));
+    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'App' } });
+    fireEvent.change(screen.getByLabelText('Project root directory'), {
+      target: { value: 'app' },
+    });
+    ended = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Review setup' }));
+    await settle();
+    expect(document.body.textContent).toContain('Session expired or revoked');
+    expect(document.body.textContent).not.toContain('outcome of a write');
+  });
+
   it('announces an inspector outcome that arrives while the inspector is collapsed', async () => {
     let resolveLoad: (value: unknown) => void = () => {};
     const base = apiHarness(() => streamResponse([], true));

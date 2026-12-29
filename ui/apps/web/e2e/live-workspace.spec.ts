@@ -23,6 +23,12 @@ const golden = JSON.parse(
   event_stream: { body: string };
   write: Record<string, { status: number; body: unknown }>;
 };
+const captured = JSON.parse(
+  readFileSync(
+    path.resolve(here, '../../../packages/design-system/tests/fixtures/live-setup-captured.json'),
+    'utf8',
+  ),
+);
 
 let externalRequests: string[] = [];
 let pageErrors: string[] = [];
@@ -3828,4 +3834,126 @@ test('live view names the unfinished setup steps on a phone width', async ({ pag
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(axe.violations).toEqual([]);
+});
+
+test('live view resumes a partial setup, shows a refusal and activates', async ({ page }) => {
+  const steps = ['deployment_mode', 'owner_authentication', 'vault', 'agent_profiles', 'projects'];
+  let done = 2;
+  const writes: string[] = [];
+  const progress = () => ({
+    contract_version: 26,
+    phase: done === 6 ? 'activated' : done === 5 ? 'awaiting_activation' : 'partial',
+    done_steps: steps.slice(0, done),
+    missing_steps: steps.slice(done),
+  });
+  let refusedActivation = false;
+  await installLiveRoutes(page);
+  // The recorded project is the connected one, so its first task can be offered.
+  const [recorded] = captured.projects.body.projects;
+  await page.route(/\/api\/v1\/(agent-profiles|projects)$/, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(
+        route.request().url().endsWith('agent-profiles')
+          ? captured.agent_profiles.body
+          : { ...captured.projects.body, projects: [{ ...recorded, slug: golden.project_id }] },
+      ),
+    }),
+  );
+  await page.route(/\/api\/v1\/setup($|\/)/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path === '/api/v1/setup') {
+      return json(200, progress());
+    }
+    if (path === '/api/v1/setup/review') {
+      return json(200, {
+        contract_version: 26,
+        revision: done,
+        review: {
+          dry_run: true,
+          steps: steps.map((step) => ({ step, detail: {} })),
+          issue_enrollment_token: false,
+          init_vault: true,
+          create: { agent_profiles: [{ name: 'Default' }], projects: [{ name: 'App' }] },
+          activate: true,
+        },
+      });
+    }
+    writes.push(path);
+    if (path === '/api/v1/setup/activate' && !refusedActivation) {
+      refusedActivation = true;
+      return json(409, { error: 'setup_in_progress' });
+    }
+    if (writes.length === 1) {
+      return json(409, { error: 'step_out_of_order' });
+    }
+    done += 1;
+    return json(200, { ...progress(), revision: Math.min(done, 5), audit_incomplete: false });
+  });
+  const conflict = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
+  expectedConsoleErrors = [conflict, conflict];
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+
+  await page.getByRole('button', { name: 'Resume setup' }).click();
+  const wizard = page.getByTestId('live-setup-wizard');
+  await expect(wizard).toContainText('Next: Vault');
+  await wizard.getByLabel('Project name').fill('App');
+  await wizard.getByLabel('Project root directory').fill('app');
+  await wizard.getByRole('button', { name: 'Review setup' }).click();
+  expect(writes).toEqual([]);
+  await wizard.getByRole('button', { name: 'Write step: Vault' }).click();
+  await wizard.getByRole('button', { name: 'Confirm' }).click();
+  await expect(wizard.getByRole('alert')).toContainText('not the next missing step');
+  await wizard.getByRole('button', { name: 'Review setup' }).click();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .include('[data-testid="live-setup-notice"]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  // Keyboard path: the focus lands on the next step's button.
+  await wizard.getByRole('button', { name: 'Write step: Vault' }).focus();
+  for (const next of ['Agent profiles', 'Projects']) {
+    await page.keyboard.press('Enter');
+    await expect(wizard.getByRole('button', { name: 'Confirm' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(wizard.getByRole('button', { name: `Write step: ${next}` })).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await wizard.getByRole('button', { name: 'Activate setup' }).click();
+  await wizard.getByRole('button', { name: 'Cancel' }).click();
+  await expect(wizard.getByRole('button', { name: 'Activate setup' })).toBeFocused();
+  await wizard.getByRole('button', { name: 'Activate setup' }).click();
+  await wizard.getByRole('button', { name: 'Confirm' }).click();
+  await expect(wizard.getByRole('alert')).toContainText('Another setup run is writing');
+  await wizard.getByRole('button', { name: 'Review setup' }).click();
+  await wizard.getByRole('button', { name: 'Activate setup' }).click();
+  await wizard.getByRole('button', { name: 'Confirm' }).click();
+  await expect(page.getByTestId('live-setup-done')).toContainText('impkeeper doctor');
+  expect(writes).toHaveLength(6);
+  await page.getByRole('button', { name: 'Submit a first task (optional)' }).click();
+  await expect(page.getByTestId('live-task-id-input')).toBeFocused();
+});
+
+test('live view shows a completed setup as status without a wizard', async ({ page }) => {
+  await installLiveRoutes(page);
+  await page.route(/\/api\/v1\/setup$/, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(captured.activated.api.body),
+    }),
+  );
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-setup-status')).toHaveText('Setup is activated.');
+  await expect(page.getByTestId('live-setup-notice')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /set up|resume setup/i })).toHaveCount(0);
 });

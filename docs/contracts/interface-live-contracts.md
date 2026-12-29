@@ -11,10 +11,11 @@ Proposed with interface contract 58 (beta S6). The view reads [setup progress](p
 | Phase | Shown |
 |---|---|
 | `not_started` | an offer to run setup, with the note that the first written step blocks tasks and new projects until activation |
-| `partial`, `awaiting_activation` | the missing steps in setup order and `Resume setup` |
+| `partial`, `awaiting_activation` | the missing steps in setup order and `Resume setup`; CLI `setup status` calls both `partial` (`awaiting_activation` is the API and UI name for all steps recorded, not activated) |
 | `activated` | one line `Setup is activated.`, no wizard |
 
-- The form asks for the deployment mode, the three file paths on the service host, one agent profile name and one project (name, root, policy preset). It never asks for a passphrase, token or key. Recorded agent profiles and projects are read from the registry routes and are not editable.
+- The form asks for the deployment mode, the three file paths on the service host, one agent profile name and one project (name, root, policy preset). It never asks for a passphrase, token or key. Once their step is recorded, agent profiles and projects are read from the registry routes; their values are not editable and an entry can only be left out of the draft. The recorded deployment mode and file paths cannot be read back and must be typed again as before. A setup with recorded provider, privacy or budget values must be finished in a terminal.
+- A failed read keeps the last progress and the open wizard, with writes disabled until a read succeeds. A failed registry read offers `Retry`. `Close` hides the wizard.
 - `Review setup` sends [`POST /api/v1/setup/review`](setup-contracts.md#product-api-setup-writes). Write controls exist only while a review of the unchanged form is shown. Each step write and the activation send one request after an explicit confirmation, bound to the reviewed revision.
 - A success response must have exactly the documented keys. Refusals show readable text with the label. After a refused write, and after an unknown outcome (no answer, `503` or an invalid body), the view discards the review and reads the progress again; it never resends.
 - The terminal command stays shown. A service whose enrollment token file is the setup-issued one refuses the resume (`invalid_path: enrollment_token_file`): pair the service with a separate token file or use the terminal.

@@ -2,6 +2,8 @@
   "version": 1,
   "critical": [
     "live view names the unfinished setup steps on a phone width",
+    "live view resumes a partial setup, shows a refusal and activates",
+    "live view shows a completed setup as status without a wizard",
     "the owner pairs a phone and manages devices by keyboard with two-step confirmation",
     "live Workbench shows an ended session on a phone width and reconnects with a new token",
     "keyboard-only walkthrough reaches every shell action with visible focus",

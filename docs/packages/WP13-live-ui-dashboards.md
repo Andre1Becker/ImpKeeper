@@ -90,6 +90,12 @@ Unit and Chromium tests with mocked routes: partial install resumes at the first
 
 One implementation session; fixtures only, no live provider calls, no paid services.
 
+### Result
+
+Built as proposed, with one independent review whose findings (1 blocking, 5 important, minors) are applied. A failed read-back keeps the open wizard, its warning and inputs, with writes disabled until a read succeeds. CLI and API/UI differ in one phase name: all steps recorded without activation is `partial` in CLI `setup status` and `awaiting_activation` in the API and UI; the missing steps match on the captured installs. The doctor report stays open with the blocker above.
+
+Local gates (fixtures and mocked routes, no live calls): Prettier check, lint, typecheck and build passed; 572 unit tests in 34 files; 120 Chromium end-to-end tests with system Chromium; flake policy ok (120 critical, 0 quarantined); `docs_links` passed. CI run and commit are recorded at acceptance.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP13 slice evidence](evidence/WP13-live-ui-dashboards-slices.md). New accepted slices add one line here and their detail there.

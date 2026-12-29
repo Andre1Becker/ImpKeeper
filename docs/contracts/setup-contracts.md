@@ -197,7 +197,7 @@ Each review and write has a `policy_change` entry `started` before it and `allow
 
 ## Open
 
-Starting the wizard from `serve` or the UI (Q297); UI (the [product API writes](#product-api-setup-writes) have no view yet) and the closing `doctor` report over the API; restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); the closing `doctor` report over the API (the [live view](interface-live-contracts.md#first-run-setup) renders the [product API writes](#product-api-setup-writes) without it); restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 

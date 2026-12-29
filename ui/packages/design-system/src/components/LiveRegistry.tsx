@@ -27,6 +27,7 @@ const ERRORS: Record<string, string> = {
   invalid_root: 'Use a directory path apart from home, service files and other projects.',
   route_not_allowed: 'This service is read-only.',
   owner_required: 'Only the owner can manage projects.',
+  'setup.incomplete': 'Finish first-run setup before adding projects or profiles.',
 };
 
 const EMPTY_PROFILE = {
