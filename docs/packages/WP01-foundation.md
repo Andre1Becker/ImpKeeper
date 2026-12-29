@@ -345,13 +345,15 @@ Status: proposed 2026-12-29. Recorded under the standing owner approval for beta
 
 **Non-goals.** UI rendering (S6); the closing `doctor` report over the API (S6); a first task; a record reset or edit; new manifest fields, record version or SQLite schema; provider requests; restricting installations without a record.
 
-**Contracts.** [Setup](../contracts/setup-contracts.md#product-api-setup-writes), [product API](../contracts/product-api-contracts.md) version 26.
+**Contracts.** [Setup](../contracts/setup-contracts.md#product-api-setup-writes), [product API](../contracts/product-api-contracts.md) version 26, [interface](../contracts/interface-contracts.md) 57 (mirror literal only).
 
-**Allowed files.** `impkeeper-security` `product_api.rs`, `remote.rs` and tests; `impkeeper-cli` `setup_command.rs`, `setup_command/`, `serve.rs` and tests; contract version literals in tests, UI, fixtures and `scripts/mvp/`; the two contracts, ADR 0194 and its index, this brief, the WP13 brief, the roadmap and package index.
+**Allowed files.** `impkeeper-security` `product_api.rs`, `remote.rs` and tests; `impkeeper-cli` `setup_command.rs`, `setup_command/`, `serve.rs` and tests; contract version literals in tests, UI, fixtures and `scripts/mvp/`; the contracts above and the interface changelog, ADR 0194 and its index, this brief, the WP13 brief, the roadmap and package index.
 
 **Acceptance checks.** Real `serve` over loopback with a paired owner: exact response key sets; `401` anonymous, `403 owner_required`, read-only refusal, unknown keys refused; review equals the CLI `--dry-run` and writes nothing; each step commits and resumes a partial record; stale revision `version_conflict`, wrong order `step_out_of_order`, after activation `already_activated`; `policy_change` `started` and `allowed`; canary token, passphrase and provider key absent from responses and audit rows; activation refused while a step is missing, then `GET /api/v1/setup` reports `activated`; CLI setup tests stay green.
 
 **Budget.** One implementation session; fixtures only, no live provider calls, no paid services.
+
+**Result (local, 2026-12-29, fixtures).** Built as above. A review is audited like a write, and the three secret inputs may not name one of the service's own files. `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo test --locked --workspace --no-fail-fast` 1805 passed, 0 failed (`setup_api` 6, `setup_cli` 20, `setup_wizard` 6, `setup_interactive` 10, `setup_activation` 1, `service_product_api` 46, `docs_links` 1); `gitleaks dir` over the changed files found no leaks. In `ui/`, run before the review: `format:check`, `lint`, `typecheck`, `policy:check` and `build` clean, 562 unit and 36 e2e tests passed; the review fixes change no UI file, so e2e was not rerun. `scripts/pre-push.sh --base origin/master` passed with 1496 Rust tests of the affected packages, 0 failed, and repeated the UI checks without e2e. Independent review approved with no blocking finding; its findings are applied (no separate re-review).
 
 ## Slice history
 

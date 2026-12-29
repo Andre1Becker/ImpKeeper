@@ -37,12 +37,15 @@ use crate::registry_command::{
 };
 use crate::vault_command::{self, VaultArgs, VaultCommand, VaultInitArgs, separate_store_paths};
 
+mod api;
 mod defaults;
 mod provider;
 mod wizard;
 
 use defaults::{BudgetSection, Defaults, PrivacySection, same_detail};
 use provider::{Installation, Provider, ProviderSection};
+
+pub use api::ApiSetup;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -290,17 +293,20 @@ impl Plan {
     fn from_file(manifest: &Path, db: &Path, audit_db: &Path) -> Result<Self, Failure> {
         let base = std::path::absolute(manifest)?;
         let base = base.parent().unwrap_or(Path::new("/"));
-        Self::validate(|| read_manifest(manifest), base, db, audit_db, None)
+        Self::validate(|| read_manifest(manifest), base, db, audit_db, None, &[])
     }
 
     /// `typed` is the passphrase of a passphrase file that is still to be
-    /// written; without it the file is read.
+    /// written; without it the file is read. `reserved` are further files no
+    /// project root may reach and no secret input may name (those of a running
+    /// service).
     fn validate(
         text: impl FnOnce() -> Result<String, Failure>,
         base: &Path,
         db: &Path,
         audit_db: &Path,
         typed: Option<&str>,
+        reserved: &[PathBuf],
     ) -> Result<Self, Failure> {
         let record = stored_record(db)?;
         if record.as_ref().is_some_and(|r| r.activated_at.is_some()) {
@@ -332,10 +338,22 @@ impl Plan {
             manifest.provider.is_some(),
         )?;
 
+        let own: Vec<PathBuf> = reserved.iter().flat_map(|path| locations(path)).collect();
         let file = |value: &str, field: &str| {
-            absolute(base, value)
+            let refused = || Failure::from(format!("invalid_path: {field}"));
+            let path = absolute(base, value)
                 .map(PathBuf::from)
-                .map_err(|_| Failure::from(format!("invalid_path: {field}")))
+                .map_err(|_| refused())?;
+            // A service's own file is never read or written as a setup secret:
+            // the credential goes to the draft's `base_url`.
+            if matches!(
+                field,
+                "credential_file" | "passphrase_file" | "enrollment_token_file"
+            ) && locations(&path).iter().any(|found| own.contains(found))
+            {
+                return Err(refused());
+            }
+            Ok(path)
         };
         let token_file = file(
             &manifest.owner_authentication.enrollment_token_file,
@@ -435,6 +453,7 @@ impl Plan {
         .into_iter()
         .map(PathBuf::as_path)
         .chain(provider_files)
+        .chain(reserved.iter().map(PathBuf::as_path))
         .flat_map(locations)
         .collect();
         let stored = if db.exists() {
@@ -675,10 +694,81 @@ impl Plan {
         }
     }
 
-    fn apply(&self) -> Result<Value, Failure> {
+    /// The state and audit databases a write goes to.
+    fn open_stores(&self) -> Result<(Database, AuditLog), Failure> {
         let audit = AuditLog::open(&self.audit_db, Arc::new(SystemClock))
             .map_err(|_| "audit database unavailable; nothing changed")?;
-        let mut db = Database::open_migrated(&self.db, &SystemClock, &mut SystemRandom)?;
+        let db = Database::open_migrated(&self.db, &SystemClock, &mut SystemRandom)?;
+        Ok((db, audit))
+    }
+
+    /// Runs one step and records it. A recorded step only takes over what is
+    /// missing of it.
+    fn apply_step(
+        &self,
+        db: &mut Database,
+        audit: &AuditLog,
+        step: &'static str,
+        incomplete: &mut Vec<String>,
+    ) -> Result<(), Failure> {
+        let detail = self
+            .details()
+            .into_iter()
+            .find(|(name, _)| *name == step)
+            .map(|(_, detail)| detail)
+            .ok_or("unknown setup step")?;
+        let done = db.setup_record()?.is_some_and(|r| r.step(step).is_some());
+        let target = format!("setup {step}");
+        if !done {
+            record(audit, &target, None, "started", &detail)?;
+        }
+        match step {
+            "owner_authentication" if !self.token_exists => {
+                let token = generate_enrollment_token()?;
+                write_new_enrollment_token_file(&self.token_file, &token)?;
+            }
+            "vault" if !self.vault_exists => self.init_vault()?,
+            "agent_profiles" => {
+                for (draft, plan, _) in self.profiles.iter().filter(|p| !p.2) {
+                    create_profile(db, audit, draft, plan, incomplete)?;
+                }
+            }
+            "projects" => {
+                for (draft, plan, _) in self.projects.iter().filter(|p| !p.2) {
+                    create_project(db, audit, draft, plan, &self.protected, incomplete)?;
+                }
+                for (_, plan, _) in &self.projects {
+                    let slug = &plan.record.slug;
+                    if !self.scoped.contains(slug) {
+                        self.defaults.write(db, audit, slug, incomplete)?;
+                    }
+                }
+                if let Some(provider) = &self.provider {
+                    provider.apply(&Installation {
+                        vault_file: &self.vault_file,
+                        passphrase_file: &self.passphrase_file,
+                        audit_db: &self.audit_db,
+                    })?;
+                }
+            }
+            _ => {}
+        }
+        if !done {
+            db.complete_setup_step(step, &detail, SystemClock.now_unix_seconds())?;
+            if record(audit, &target, None, "allowed", &detail).is_err() {
+                incomplete.push(target);
+            }
+        }
+        Ok(())
+    }
+
+    /// Every step in order, then the activation.
+    fn apply_all(
+        &self,
+        db: &mut Database,
+        audit: &AuditLog,
+        incomplete: &mut Vec<String>,
+    ) -> Result<(), Failure> {
         // Every recorded step is compared before the first side effect.
         if let Some(recorded) = db.setup_record()? {
             for (step, detail) in self.details() {
@@ -690,65 +780,31 @@ impl Plan {
                 }
             }
         }
-        let mut incomplete = Vec::new();
-        for (step, detail) in self.details() {
-            let done = db.setup_record()?.is_some_and(|r| r.step(step).is_some());
-            let target = format!("setup {step}");
-            if !done {
-                record(&audit, &target, None, "started", &detail)?;
-            }
-            match step {
-                "owner_authentication" if !self.token_exists => {
-                    let token = generate_enrollment_token()?;
-                    write_new_enrollment_token_file(&self.token_file, &token)?;
-                }
-                "vault" if !self.vault_exists => self.init_vault()?,
-                "agent_profiles" => {
-                    for (draft, plan, _) in self.profiles.iter().filter(|p| !p.2) {
-                        create_profile(&mut db, &audit, draft, plan, &mut incomplete)?;
-                    }
-                }
-                "projects" => {
-                    for (draft, plan, _) in self.projects.iter().filter(|p| !p.2) {
-                        create_project(
-                            &mut db,
-                            &audit,
-                            draft,
-                            plan,
-                            &self.protected,
-                            &mut incomplete,
-                        )?;
-                    }
-                    for (_, plan, _) in &self.projects {
-                        let slug = &plan.record.slug;
-                        if !self.scoped.contains(slug) {
-                            self.defaults
-                                .write(&mut db, &audit, slug, &mut incomplete)?;
-                        }
-                    }
-                    if let Some(provider) = &self.provider {
-                        provider.apply(&Installation {
-                            vault_file: &self.vault_file,
-                            passphrase_file: &self.passphrase_file,
-                            audit_db: &self.audit_db,
-                        })?;
-                    }
-                }
-                _ => {}
-            }
-            if !done {
-                db.complete_setup_step(step, &detail, SystemClock.now_unix_seconds())?;
-                if record(&audit, &target, None, "allowed", &detail).is_err() {
-                    incomplete.push(target);
-                }
-            }
+        for step in impkeeper_storage::setup::SETUP_STEPS {
+            self.apply_step(db, audit, step, incomplete)?;
         }
+        self.activate(db, audit, incomplete)
+    }
+
+    fn activate(
+        &self,
+        db: &mut Database,
+        audit: &AuditLog,
+        incomplete: &mut Vec<String>,
+    ) -> Result<(), Failure> {
         let detail = json!({"record_version": impkeeper_storage::setup::SETUP_RECORD_VERSION});
-        record(&audit, "setup activation", None, "started", &detail)?;
+        record(audit, "setup activation", None, "started", &detail)?;
         db.activate_setup(SystemClock.now_unix_seconds())?;
-        if record(&audit, "setup activation", None, "allowed", &detail).is_err() {
+        if record(audit, "setup activation", None, "allowed", &detail).is_err() {
             incomplete.push("setup activation".into());
         }
+        Ok(())
+    }
+
+    fn apply(&self) -> Result<Value, Failure> {
+        let (mut db, audit) = self.open_stores()?;
+        let mut incomplete = Vec::new();
+        self.apply_all(&mut db, &audit, &mut incomplete)?;
         let recorded = db.setup_record()?;
         // Closed first, so that the doctor sees the installation at rest.
         drop((db, audit));

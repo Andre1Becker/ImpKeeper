@@ -33,7 +33,7 @@ const history = Array.from({ length: 12 }, (_, i) =>
 );
 const frame = (seq: number, turn_no: number, kind: string, data: unknown) =>
   `id: ${seq}\nevent: conversation_event\ndata: ${JSON.stringify({
-    contract_version: 25,
+    contract_version: 26,
     cursor: `cursor-${seq}`,
     event: { seq, conversation_id: ID, turn_no, kind, data },
   })}\n\n`;
@@ -53,7 +53,7 @@ async function install(page: Page): Promise<string[]> {
       });
     }
     if (url.pathname.endsWith('/tasks')) {
-      return json(200, { contract_version: 25, project_id: 'alpha', tasks: [], truncated: false });
+      return json(200, { contract_version: 26, project_id: 'alpha', tasks: [], truncated: false });
     }
     if (url.pathname.endsWith('/events')) {
       const running = sent.length > 0 && url.searchParams.get('cursor') === 'cursor-0';
@@ -68,20 +68,20 @@ async function install(page: Page): Promise<string[]> {
     if (url.pathname.endsWith('/messages')) {
       sent.push(route.request().postData() ?? '');
       return json(202, {
-        contract_version: 25,
+        contract_version: 26,
         user_turn: turn(13, 'Add it'),
         turn: turn(14, '', 'streaming'),
       });
     }
     if (url.pathname.endsWith('/cancel')) {
       return json(200, {
-        contract_version: 25,
+        contract_version: 26,
         turn: turn(14, 'Drafting the step', 'cancelled'),
       });
     }
     if (url.pathname.endsWith('/conversations') && !post) {
       return json(200, {
-        contract_version: 25,
+        contract_version: 26,
         conversations: [conversation],
         models: ['model-a', 'model-b'],
         profile_model: null,
@@ -89,7 +89,7 @@ async function install(page: Page): Promise<string[]> {
     }
     if (url.pathname.endsWith(ID)) {
       return json(200, {
-        contract_version: 25,
+        contract_version: 26,
         conversation,
         tasks: [],
         turns: history,
@@ -204,7 +204,7 @@ test('a task started in chat is approved by keyboard and fits a phone', async ({
       body: JSON.stringify(
         decision
           ? {
-              contract_version: 25,
+              contract_version: 26,
               approval: {
                 ...approval,
                 task_id: JSON.parse(writes[0]!).task_id,
@@ -214,7 +214,7 @@ test('a task started in chat is approved by keyboard and fits a phone', async ({
               },
             }
           : {
-              contract_version: 25,
+              contract_version: 26,
               task: {
                 ...task,
                 task: { ...task.task, task_id: taskId },
@@ -281,9 +281,9 @@ test('a suggested task is started by keyboard on a phone and stays started after
       contentType: 'application/json',
       body: JSON.stringify(
         post
-          ? { contract_version: 25, task: entry() }
+          ? { contract_version: 26, task: entry() }
           : {
-              contract_version: 25,
+              contract_version: 26,
               conversation,
               tasks: taskId === null ? [] : [entry()],
               turns: [
@@ -345,7 +345,7 @@ test('the confirmed report result of a chat task is shown and survives a reload'
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        contract_version: 25,
+        contract_version: 26,
         conversation,
         tasks: [done],
         turns: history,
@@ -386,7 +386,7 @@ test('a denial stays at its task and a failed history read is retried by keyboar
     }
     const decided = { ...approval, status: 'denied', decided_at: 1_767_225_600 };
     const stored = {
-      contract_version: 25,
+      contract_version: 26,
       conversation,
       tasks: [parked()],
       turns: history,
@@ -397,7 +397,7 @@ test('a denial stays at its task and a failed history read is retried by keyboar
       contentType: 'application/json',
       body: JSON.stringify(
         post
-          ? { contract_version: 25, approval: decided }
+          ? { contract_version: 26, approval: decided }
           : down
             ? { error: 'source_unavailable' }
             : stored,

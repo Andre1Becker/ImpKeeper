@@ -4,7 +4,7 @@ import { LiveSetupNotice, parseLiveSetup } from '@impkeeper/design-system';
 import golden from '../../../packages/design-system/tests/fixtures/live-api-rust-golden.json';
 
 const body = (phase: string, done: string[], missing: string[]) => ({
-  contract_version: 25,
+  contract_version: 26,
   phase,
   done_steps: done,
   missing_steps: missing,

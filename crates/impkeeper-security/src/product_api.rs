@@ -63,7 +63,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 25;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 26;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -853,6 +853,51 @@ pub const PRODUCT_REGISTRY_LIST_LIMIT: usize = 200;
 /// Contract-version-24 setup progress response: the phase and step names only.
 pub const PRODUCT_SETUP_KEYS: [&str; 4] =
     ["contract_version", "phase", "done_steps", "missing_steps"];
+
+/// Contract-version-26 setup review response.
+pub const PRODUCT_SETUP_REVIEW_KEYS: [&str; 3] = ["contract_version", "revision", "review"];
+/// Contract-version-26 setup step write and activation response.
+pub const PRODUCT_SETUP_WRITE_KEYS: [&str; 6] = [
+    "contract_version",
+    "revision",
+    "phase",
+    "done_steps",
+    "missing_steps",
+    "audit_incomplete",
+];
+
+/// A refused setup request: HTTP status and a documented label (setup
+/// contracts). The label never carries an error text or a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductSetupError {
+    pub status: u16,
+    pub label: String,
+}
+
+impl ProductSetupError {
+    pub fn unavailable() -> Self {
+        Self {
+            status: 503,
+            label: PRODUCT_ERROR_SOURCE_UNAVAILABLE.into(),
+        }
+    }
+}
+
+/// Contract-version-26 first-run setup writes (ADR 0194). The trusted host
+/// implements them over its own setup code. `manifest` is the setup manifest
+/// as a JSON object; bodies are the response objects without
+/// `contract_version`.
+pub trait ProductSetupSource: Send + Sync {
+    /// Validates the manifest and plans it without writing.
+    fn review(&self, manifest: &Value) -> Result<Value, ProductSetupError>;
+    /// Writes one step, or activates when `step` is `None`.
+    fn write(
+        &self,
+        step: Option<&str>,
+        expected_revision: u64,
+        manifest: &Value,
+    ) -> Result<Value, ProductSetupError>;
+}
 
 const REGISTRY_UNAVAILABLE: ProductRegistryError = ProductRegistryError {
     status: 503,

@@ -39,6 +39,7 @@ use crate::provider_route::{
     validate_inject_quota_request, validate_provider_route_paths,
 };
 use crate::run::{report_job, report_worker_binary};
+use crate::setup_command::ApiSetup;
 
 const MAX_API_ORIGIN_BYTES: usize = 128;
 const MAX_API_HOST_BYTES: usize = 128;
@@ -973,6 +974,17 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 && !server.attach_web_ui(Arc::clone(bundle))
             {
                 return Err("product API startup failed: web UI".into());
+            }
+            // Setup writes run the CLI's own setup code (ADR 0194).
+            if options.write_enabled {
+                let setup = Arc::new(ApiSetup::new(
+                    args.db.clone(),
+                    options.audit_db.clone(),
+                    protected_paths(args, provider_config.as_ref()),
+                ));
+                if !server.attach_setup(setup) {
+                    return Err("product API startup failed: setup".into());
+                }
             }
             // Conversations are writes: only the write-capable service has them.
             if options.write_enabled {

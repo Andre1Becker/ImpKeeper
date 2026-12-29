@@ -51,15 +51,16 @@ use crate::product_api::{
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
     PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
     PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_SETUP_KEYS,
-    PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-    PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
-    ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalPage,
-    ProductApprovalSource, ProductChatSource, ProductControlAction, ProductControlError,
-    ProductControlSource, ProductDataError, ProductDataSource, ProductEmergencyReport,
-    ProductEvent, ProductExtensionsList, ProductPauseCheckpoint, ProductPinChangeApprovalDraft,
-    ProductQuotaUsageList, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
-    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys,
-    passes_redaction, pin_change_approval_scope, valid_product_goal,
+    PRODUCT_SETUP_REVIEW_KEYS, PRODUCT_SETUP_WRITE_KEYS, PRODUCT_TASK_ID_MAX_BYTES,
+    PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval,
+    ProductApprovalDecision, ProductApprovalDecisionRequest, ProductApprovalError,
+    ProductApprovalPage, ProductApprovalSource, ProductChatSource, ProductControlAction,
+    ProductControlError, ProductControlSource, ProductDataError, ProductDataSource,
+    ProductEmergencyReport, ProductEvent, ProductExtensionsList, ProductPauseCheckpoint,
+    ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay, ProductRouteScopeList,
+    ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource, ProductSteerUpdate,
+    ProductTask, RegistryCollection, has_exact_keys, passes_redaction, pin_change_approval_scope,
+    valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -453,6 +454,7 @@ struct Shared {
     /// Optional web UI bundle (ADR 0156), attached once after start.
     web_ui: OnceLock<Arc<WebUiBundle>>,
     chat: OnceLock<Arc<dyn ProductChatSource>>,
+    setup: OnceLock<Arc<dyn ProductSetupSource>>,
     /// Per-read and per-write timeout of accepted TCP sockets. Always
     /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
     socket_timeout_ms: AtomicU64,
@@ -576,6 +578,12 @@ impl RunningServer {
     /// `source_unavailable`. `false` when a source is already attached.
     pub fn attach_chat(&self, chat: Arc<dyn ProductChatSource>) -> bool {
         self.shared.chat.set(chat).is_ok()
+    }
+
+    /// Serves the setup write routes; without it they answer
+    /// `source_unavailable`. `false` when a source is already attached.
+    pub fn attach_setup(&self, setup: Arc<dyn ProductSetupSource>) -> bool {
+        self.shared.setup.set(setup).is_ok()
     }
 
     pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
@@ -743,6 +751,7 @@ fn start_server_with_product(
         product_approvals,
         web_ui: OnceLock::new(),
         chat: OnceLock::new(),
+        setup: OnceLock::new(),
         socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
@@ -2059,6 +2068,22 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && segments.as_slice() == ["api", "v1", "setup"]
     {
         return handle_product_setup(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && let ["api", "v1", "setup", rest @ ..] = segments.as_slice()
+    {
+        let action = match rest {
+            ["review"] => Some(SetupAction::Review),
+            ["activate"] => Some(SetupAction::Activate),
+            ["steps", step] if impkeeper_storage::setup::SETUP_STEPS.contains(step) => {
+                Some(SetupAction::Step(step))
+            }
+            _ => None,
+        };
+        if let Some(action) = action {
+            return handle_product_setup_write(shared, request, auth, action, path);
+        }
     }
     if durable_product_mode(shared)
         && let ["api", "v1", collection @ ("projects" | "agent-profiles")] = segments.as_slice()
@@ -4959,6 +4984,121 @@ fn handle_product_setup(
     HttpResponse::json(200, body)
 }
 
+enum SetupAction<'a> {
+    Review,
+    Step(&'a str),
+    Activate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupReviewBody {
+    manifest: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupWriteBody {
+    expected_revision: u64,
+    manifest: serde_json::Map<String, Value>,
+}
+
+/// Contract-version-26 setup review, step writes and activation: owner only.
+/// The audit holds the step and revision, never the manifest. A review writes
+/// no setup state but reads the named secret files, so it is audited too.
+fn handle_product_setup_write(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    action: SetupAction<'_>,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let (expected_revision, manifest) = match action {
+        SetupAction::Review => match serde_json::from_slice::<SetupReviewBody>(&request.body) {
+            Ok(body) => (None, Value::Object(body.manifest)),
+            Err(_) => return deny(400, PRODUCT_ERROR_INVALID_BODY),
+        },
+        _ => match serde_json::from_slice::<SetupWriteBody>(&request.body) {
+            Ok(body) => (Some(body.expected_revision), Value::Object(body.manifest)),
+            Err(_) => return deny(400, PRODUCT_ERROR_INVALID_BODY),
+        },
+    };
+    // A draft the redactor would change is refused, never stored.
+    if !shared
+        .redactor
+        .redact_json(&manifest)
+        .is_ok_and(|redacted| redacted == manifest)
+    {
+        return deny(400, PRODUCT_ERROR_INVALID_BODY);
+    }
+    let Some(setup) = shared.setup.get() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let step = match action {
+        SetupAction::Step(step) => Some(step),
+        _ => None,
+    };
+    let audited_step = match action {
+        SetupAction::Review => "review",
+        SetupAction::Step(step) => step,
+        SetupAction::Activate => "activation",
+    };
+    let record = |outcome: &str| {
+        shared.audit.append(AuditInput {
+            project_id: None,
+            actor: auth.session.device_id.clone(),
+            action: AuditAction::PolicyChange,
+            target: path.to_string(),
+            outcome: outcome.to_string(),
+            detail: json!({
+                "step": audited_step,
+                "expected_revision": expected_revision,
+            }),
+        })
+    };
+    // Audit before effect: without an audit row nothing is read or written.
+    if record("started").is_err() {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    let result = match expected_revision {
+        None => setup.review(&manifest),
+        Some(revision) => setup.write(step, revision, &manifest),
+    };
+    let mut body = match result {
+        Ok(body) => body,
+        Err(error) => return deny(error.status, &error.label),
+    };
+    if record("allowed").is_err() {
+        // A review changed nothing, so it can be refused and repeated.
+        if expected_revision.is_none() {
+            return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+        }
+        body["audit_incomplete"] = json!(true);
+    }
+    body["contract_version"] = json!(PRODUCT_API_CONTRACT_VERSION);
+    let keys: &[&str] = if expected_revision.is_some() {
+        &PRODUCT_SETUP_WRITE_KEYS
+    } else {
+        &PRODUCT_SETUP_REVIEW_KEYS
+    };
+    if !has_exact_keys(&body, keys)
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    HttpResponse::json(200, body)
+}
+
 /// True when the named report list is present and holds at most
 /// `PRODUCT_EMERGENCY_REPORT_LIMIT` entries.
 fn list_bounds_ok(report: &Value, key: &str) -> bool {
@@ -6880,6 +7020,7 @@ mod tests {
             product_approvals: None,
             web_ui: OnceLock::new(),
             chat: OnceLock::new(),
+            setup: OnceLock::new(),
             socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
         });
         (shared, audit)
@@ -11457,7 +11598,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 25);
+            assert_eq!(value["contract_version"], 26);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11541,7 +11682,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 25);
+            assert_eq!(member["contract_version"], 26);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11763,7 +11904,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 25,
+                        "contract_version": 26,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

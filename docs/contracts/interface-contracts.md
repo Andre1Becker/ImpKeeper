@@ -2,7 +2,9 @@
 
 The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
 
-**Interface contract 56 (2026-12-28):** the live registry parser requires the nullable `indexing` key of a project record ([indexing filters](registry-contracts.md#indexing-filters)); the card does not show or send it. The live product API mirror is version 25.
+**Interface contract 57 (2026-12-29):** the live product API mirror is version 26 ([setup writes](setup-contracts.md#product-api-setup-writes)); the interface renders and sends nothing new.
+
+**Interface contract 56 (2026-12-28):** the live registry parser requires the nullable `indexing` key of a project record ([indexing filters](registry-contracts.md#indexing-filters)); the card does not show or send it. The live product API mirror stayed at version 25.
 
 **Interface contract 55 (2026-12-28):** the chat window [keeps each confirmed decision at its task](interface-live-contracts.md#tasks-and-approvals-in-chat), says when a task waits for an approval and none is pending, shows a failed history read as unavailable and bounds task text. The live product API mirror stayed at version 24.
 
@@ -25,10 +27,10 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 56` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 25` |
+| Interface contract | `UI_CONTRACT_VERSION = 57` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 26` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 56, 2026-12-28: project records carry the nullable `indexing` key |
+| Latest change | Version 57, 2026-12-29: live product API mirror 26 |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -52,7 +54,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 56` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 57` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.

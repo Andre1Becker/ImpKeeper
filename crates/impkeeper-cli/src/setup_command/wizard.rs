@@ -218,8 +218,9 @@ pub(super) fn run(db: &Path, audit_db: &Path, dry_run: bool) -> Result<Value, Fa
     manifest.insert("agent_profiles".into(), Toml::Array(profiles));
     manifest.insert("projects".into(), Toml::Array(projects));
     let manifest = toml::to_string(&manifest)?;
-    let plan =
-        |typed: Option<&str>| Plan::validate(|| Ok(manifest.clone()), &base, db, audit_db, typed);
+    let plan = |typed: Option<&str>| {
+        Plan::validate(|| Ok(manifest.clone()), &base, db, audit_db, typed, &[])
+    };
 
     let preview = plan(typed.as_ref().map(|t| t.as_str()))?.preview();
     if dry_run {
