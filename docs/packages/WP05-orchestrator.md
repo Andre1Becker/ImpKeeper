@@ -13,4 +13,5 @@
 - [Slice history; reversible worktree file changes; policy and impact-budget gate for file changes](evidence/WP05/records-01.md)
 - [historical ETA from completed work; ETA in the Activity office inspector; Investigation slice — failover target quota wait](evidence/WP05/records-02.md)
 - [Result](evidence/WP05/records-03.md)
+- [Reversible file-change caller and checkpoint fork through serve (beta C1)](evidence/WP05/records-04.md)
 - [Evidence by topic](evidence/WP05-orchestrator-slices.md)

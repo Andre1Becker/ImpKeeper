@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: C1 (wire Q275 reversible writes to a production caller; preview, fenced apply, undo and conflict refusal; checkpoint fork through serve). H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Current implementation: C1 (wire Q275 reversible writes to a production caller; preview, fenced apply, undo and conflict refusal; checkpoint fork through serve), proposed. H4 needs an owner-authorized live trace; the proposal run does not qualify. B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
