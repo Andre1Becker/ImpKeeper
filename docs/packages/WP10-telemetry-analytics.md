@@ -10,4 +10,5 @@
 - [Acceptance tests](details/WP10-checks.md)
 - [Slice proposal — project analytics read model; Slice history; Result; Explicit usage-report stdout canary](evidence/WP10/records-01.md)
 - [provider-reported token usage evidence; out-of-order effective-clock telemetry; compression-compatibility signal count (cross-link)](evidence/WP10/records-02.md)
+- [Slice proposal — D4 trace WP03–09 evidence, missing evidence and retry reconciliation](evidence/WP10/records-03.md)
 - [Evidence by topic](evidence/WP10-telemetry-analytics-slices.md)
