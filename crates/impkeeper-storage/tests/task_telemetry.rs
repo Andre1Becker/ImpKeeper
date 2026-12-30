@@ -487,7 +487,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 6);
+    assert_eq!(trace.contract_version, 7);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1080,7 +1080,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 6);
+    assert_eq!(report.contract_version, 7);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1357,7 +1357,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 6);
+    assert_eq!(export.contract_version, 7);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2830,7 +2830,7 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(table_count(&db_path, "events"), events);
     assert_eq!(table_count(&db_path, "audit_log"), audit);
     assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
-    assert_eq!(model.contract_version, 6);
+    assert_eq!(model.contract_version, 7);
     assert_eq!(model.validate(), Ok(()));
     let text = serde_json::to_string(&model).expect("json");
     assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
@@ -3643,7 +3643,7 @@ fn trace_evidence_flags_retry_reconciliation_and_labels_are_derived_read_only() 
         ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
     };
     let report = db.task_usage_report(PROJECT, TASK).expect("final report");
-    assert_eq!(report.contract_version, 6);
+    assert_eq!(report.contract_version, 7);
     assert_eq!(report.task_outcome.label, TelemetryLabel::Measured);
     assert_eq!(report.task_outcome.value.as_deref(), Some("completed"));
     assert_eq!(report.attempts.value, Some(3));

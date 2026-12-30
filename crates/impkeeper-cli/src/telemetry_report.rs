@@ -1,5 +1,5 @@
 //! WP10 fixture-backed telemetry CLI read and redacted export command
-//! (`impkeeper usage-report`, telemetry contract 6). Every mode opens an
+//! (`impkeeper usage-report`, telemetry contract 7). Every mode opens an
 //! existing SQLite database read-only, never creates or migrates one, writes
 //! nothing to the database and makes no network or provider call. The only
 //! write is the explicit `--export` file after all validation and redaction

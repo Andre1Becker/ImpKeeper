@@ -673,7 +673,7 @@ try:
     trace_ok = (
         rc("trace-json") == 0
         and isinstance(trace, dict)
-        and trace.get("contract_version") == 6
+        and trace.get("contract_version") == 7
         and trace.get("project_id") == project
         and trace.get("task_id") == task_id
         and bool(trace.get("entries"))
@@ -695,10 +695,10 @@ try:
     usage_ok = (
         rc("usage-json") == 0
         and rc("usage-human") == 0
-        and usage.get("contract_version") == 6
+        and usage.get("contract_version") == 7
         and usage.get("project_id") == project
         and usage.get("task_id") == task_id
-        and "impkeeper usage report (telemetry contract 6)" in usage_human
+        and "impkeeper usage report (telemetry contract 7)" in usage_human
         and f"project: {project}" in usage_human
         and f"task: {task_id}" in usage_human
         and f"task_outcome: {outcome.get('label')}={outcome.get('value')}" in usage_human
@@ -723,7 +723,7 @@ try:
         and bool(export_bytes)
         and b"\n" not in export_bytes
         and export_doc.get("export_format") == "json"
-        and export_doc.get("contract_version") == 6
+        and export_doc.get("contract_version") == 7
         and export_doc.get("project_id") == project
         and export_doc.get("task_id") == task_id
         and export_doc.get("trace") == trace

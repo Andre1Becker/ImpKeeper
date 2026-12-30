@@ -3,6 +3,7 @@
 //! worker or network call is made and no authority or spending is granted.
 
 use impkeeper_core::clock::Clock;
+use impkeeper_core::performance_registry::{PerformanceRegistry, PerformanceRegistryRequest};
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::telemetry::{
     AnalyticsReadModel, AnalyticsRequest, TaskTrace, TelemetryExport, UsageReport,
@@ -76,5 +77,13 @@ impl Orchestrator {
         Ok(self
             .db
             .export_task_telemetry(project_id, task_id, limit, redactor)?)
+    }
+
+    /// Read-only WP10 project Model Performance Registry over retained rows.
+    pub fn performance_registry(
+        &self,
+        request: &PerformanceRegistryRequest,
+    ) -> Result<PerformanceRegistry, OrchestratorError> {
+        Ok(self.db.performance_registry(request)?)
     }
 }

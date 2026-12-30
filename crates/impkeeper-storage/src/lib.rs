@@ -36,6 +36,7 @@ pub mod knowledge_telemetry;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
+pub mod performance_registry;
 pub mod quota;
 pub mod receiver;
 pub mod registry;

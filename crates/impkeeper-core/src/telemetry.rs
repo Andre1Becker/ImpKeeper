@@ -1,4 +1,4 @@
-//! WP10 telemetry contract 6: project analytics read model, derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 7: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
 //! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
@@ -111,7 +111,7 @@ fn valid_pricing_version(version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn label_rank(label: TelemetryLabel) -> usize {
+pub(crate) fn label_rank(label: TelemetryLabel) -> usize {
     TELEMETRY_LABEL_ORDER
         .iter()
         .position(|candidate| *candidate == label)
@@ -706,7 +706,7 @@ pub struct CostUsageReport {
 }
 
 impl CostUsageReport {
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.buckets.len() > MAX_TELEMETRY_COST_BUCKETS
             || self.records_by_label.len() != TELEMETRY_LABEL_ORDER.len()
         {
@@ -855,7 +855,7 @@ pub struct UsageReport {
     pub retry_reconciliation: RetryReconciliation,
 }
 
-fn validate_summary_count(count: &LabelledCount) -> Result<u64, &'static str> {
+pub(crate) fn validate_summary_count(count: &LabelledCount) -> Result<u64, &'static str> {
     if count.label != TelemetryLabel::Calculated {
         return Err("telemetry_report");
     }

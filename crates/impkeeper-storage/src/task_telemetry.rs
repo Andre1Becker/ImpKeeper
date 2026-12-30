@@ -170,7 +170,10 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
             "project_id",
             "task_id",
             "seq",
+            "selected_provider",
+            "selected_model",
             "selected_effort",
+            "effective_json",
             "recorded_at",
         ],
     ),
@@ -180,9 +183,16 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
             "project_id",
             "task_id",
             "seq",
+            "selected_provider",
+            "selected_model",
             "selected_effort",
+            "route_mode",
             "recorded_at",
         ],
+    ),
+    (
+        "extension_workflow_runs",
+        &["project_id", "task_id", "extension_id", "version"],
     ),
     (
         "extension_worker_runs",
@@ -251,7 +261,7 @@ fn non_negative(value: Option<i64>) -> Result<Option<u64>, StorageError> {
     }
 }
 
-fn require_telemetry_schema(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn require_telemetry_schema(conn: &Connection) -> Result<(), StorageError> {
     if !table_exists(conn, "schema_migrations")? {
         return Err(StorageError::Quota("telemetry_schema"));
     }
@@ -2169,7 +2179,7 @@ impl Database {
     }
 
     /// Project analytics read model over the retained rows of one project's
-    /// tasks (telemetry contract 6). Reads one consistent snapshot; writes
+    /// tasks (telemetry contract 7). Reads one consistent snapshot; writes
     /// nothing and invokes no provider.
     pub fn project_analytics_read_model(
         &self,

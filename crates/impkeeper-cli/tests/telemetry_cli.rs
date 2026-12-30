@@ -740,7 +740,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     let report = json_stdout(&output);
     assert_eq!(sorted_keys(&report), expected_keys(&USAGE_REPORT_KEYS));
-    assert_eq!(report["contract_version"], 6);
+    assert_eq!(report["contract_version"], 7);
     assert_eq!(report["project_id"], PROJECT);
     assert_eq!(report["task_id"], TASK);
     assert_eq!(
@@ -952,7 +952,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper usage report (telemetry contract 6)"));
+    assert!(text.contains("impkeeper usage report (telemetry contract 7)"));
     assert!(text.contains("elapsed_seconds: calculated=200"));
     assert!(text.contains("compression_signals: calculated=0"));
     assert!(text.contains("requested_effort: unknown"));
@@ -1090,7 +1090,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
         "--trace",
         "--json",
     ]));
-    assert_eq!(trace["contract_version"], 6);
+    assert_eq!(trace["contract_version"], 7);
     assert_eq!(trace["limit"], 256);
     assert_eq!(trace["truncated"], false);
     let entries = trace["entries"].as_array().expect("entries");
@@ -1158,7 +1158,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper task trace (telemetry contract 6)"));
+    assert!(text.contains("impkeeper task trace (telemetry contract 7)"));
     assert!(text.contains("entries: 30"));
     assert!(text.contains("truncated: false"));
     assert!(text.contains("phase=waiting"));
@@ -1237,7 +1237,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 6);
+    assert_eq!(report["contract_version"], 7);
 
     let bytes = std::fs::read(&export_path).expect("export file");
     assert!(!bytes.is_empty());
@@ -1255,7 +1255,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
             "usage_report"
         ])
     );
-    assert_eq!(export["contract_version"], 6);
+    assert_eq!(export["contract_version"], 7);
     assert_eq!(export["export_format"], "json");
     assert_eq!(export["project_id"], PROJECT);
     assert_eq!(export["task_id"], TASK);
@@ -1699,7 +1699,7 @@ fn telemetry_prune_is_dry_run_default_bounded_isolated_and_confirmable() {
             "retention_floor_min_seq"
         ])
     );
-    assert_eq!(dry_report["contract_version"], 6);
+    assert_eq!(dry_report["contract_version"], 7);
     assert_eq!(dry_report["max_rows"], 256);
     assert_eq!(dry_report["dry_run"], true);
     assert_eq!(dry_report["eligible_events"], 9);
@@ -2183,7 +2183,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&show),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(show["contract_version"], 6);
+    assert_eq!(show["contract_version"], 7);
     assert_eq!(show["project_id"], PROJECT);
     assert!(show["policy"].is_null());
     let human = run(&[
@@ -2196,7 +2196,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper retention policy (telemetry contract 6)"));
+    assert!(text.contains("impkeeper retention policy (telemetry contract 7)"));
     assert!(text.contains("project: project-a"));
     assert!(text.contains("policy: none"));
     assert!(!text.contains("max_event_age_seconds"));
@@ -2218,7 +2218,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&set),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(set["contract_version"], 6);
+    assert_eq!(set["contract_version"], 7);
     assert_eq!(
         sorted_keys(&set["policy"]),
         expected_keys(&["max_event_age_seconds", "policy_version", "updated_at"])
@@ -2829,7 +2829,7 @@ fn telemetry_prune_policy_mode_resolves_bound_and_audits_confirmed_deletion() {
             "retention_floor_min_seq",
         ])
     );
-    assert_eq!(old_bound["contract_version"], 6);
+    assert_eq!(old_bound["contract_version"], 7);
     assert_eq!(old_bound["dry_run"], true);
     let resolved = old_bound["before_unix_seconds"]
         .as_i64()
@@ -3229,7 +3229,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
 
     let json_output = run(&[&base[..], &["--json"]].concat());
     let model = json_stdout(&json_output);
-    assert_eq!(model["contract_version"], 6);
+    assert_eq!(model["contract_version"], 7);
     assert_eq!(model["comparison"], Value::Null);
     assert_eq!(
         model["categories"].as_array().expect("categories").len(),
@@ -3243,7 +3243,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
     let human = run(&[&base[..], &["--filter", "task_status=completed"]].concat());
     assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
     let text = stdout_text(&human);
-    assert!(text.starts_with("impkeeper analytics report (telemetry contract 6)\n"));
+    assert!(text.starts_with("impkeeper analytics report (telemetry contract 7)\n"));
     assert!(text.contains("filters: task_status=completed"));
     assert!(text.contains("  tasks_completed (count): calculated=1\n"));
 
@@ -3367,7 +3367,7 @@ fn usage_report_counts_active_compression_signals_without_signal_text() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 6);
+    assert_eq!(report["contract_version"], 7);
     assert_eq!(
         report["compression_signals"],
         json!({"label": "calculated", "value": 1})
@@ -3396,4 +3396,241 @@ fn usage_report_counts_active_compression_signals_without_signal_text() {
     ]);
     assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
     assert!(stdout_text(&human).contains("compression_signals: calculated=1"));
+}
+
+#[test]
+fn performance_registry_cli_prints_labelled_records_read_only_and_refuses_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("registry-cli.sqlite");
+    let now = SystemClock.now_unix_seconds();
+    let clock = StepClock::new(now - 1_000);
+    let empty = Redactor::empty();
+    let mut db = Database::open_migrated(&db_path, &clock, &mut DeterministicRandom::new(42))
+        .expect("open migrated");
+    let finish = |db: &mut Database, task: &str, at: i64, completed: bool| {
+        clock.at(now - 1_000);
+        db.create_task(PROJECT, task, &clock, &empty)
+            .expect("create task");
+        clock.at(now - 1_000);
+        let claim = db
+            .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+            .expect("claim")
+            .expect("claimed");
+        clock.at(at);
+        db.finish_task(
+            PROJECT,
+            task,
+            claim.task.version,
+            LeaseProof {
+                owner: "worker-1",
+                lease_epoch: claim.lease.lease_epoch,
+            },
+            if completed {
+                FinishOutcome::Completed
+            } else {
+                FinishOutcome::Failed {
+                    reason: "fixture_failure",
+                }
+            },
+            &clock,
+            &empty,
+        )
+        .expect("finish");
+    };
+    // 5 estimation completions (before now - 500) and 3 held-out failures.
+    for (index, task) in ["e1", "e2", "e3", "e4", "e5"].iter().enumerate() {
+        finish(&mut db, task, now - 700 + index as i64, true);
+    }
+    for (index, task) in ["h1", "h2", "h3"].iter().enumerate() {
+        finish(&mut db, task, now - 300 + index as i64, false);
+    }
+    drop(db);
+
+    let db_arg = db_path.to_str().expect("path");
+    let held_out = (now - 500).to_string();
+    let base = [
+        "performance-registry",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--held-out-start",
+        held_out.as_str(),
+    ];
+    let bytes_before = std::fs::read(&db_path).expect("read db");
+
+    let json_output = run(&[&base[..], &["--json"]].concat());
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr_text(&json_output)
+    );
+    let registry = json_stdout(&json_output);
+    assert_eq!(
+        sorted_keys(&registry),
+        expected_keys(&[
+            "contract_version",
+            "project_id",
+            "captured_at",
+            "held_out_start",
+            "records",
+            "calibration",
+            "truncated",
+        ])
+    );
+    assert_eq!(registry["contract_version"], 7);
+    assert_eq!(registry["truncated"], false);
+    let record = &registry["records"][0];
+    assert_eq!(
+        sorted_keys(record),
+        expected_keys(&[
+            "workload_class",
+            "template_version",
+            "provider",
+            "model",
+            "effort",
+            "route_mode",
+            "samples",
+            "successes",
+            "partial_results",
+            "failures",
+            "cancelled",
+            "in_progress",
+            "attempts",
+            "retries",
+            "elapsed_seconds",
+            "success_rate_percent",
+            "uncertainty",
+            "evidence_class",
+            "cost",
+        ])
+    );
+    assert_eq!(record["workload_class"], "general");
+    assert_eq!(
+        record["samples"],
+        json!({"label": "calculated", "value": 8})
+    );
+    assert_eq!(
+        record["successes"],
+        json!({"label": "calculated", "value": 5})
+    );
+    assert_eq!(
+        record["failures"],
+        json!({"label": "calculated", "value": 3})
+    );
+    assert_eq!(
+        record["success_rate_percent"],
+        json!({"label": "calculated", "value": 62})
+    );
+    assert_eq!(
+        record["uncertainty"],
+        json!({
+            "success_rate_lower_percent": {"label": "calculated", "value": 30},
+            "success_rate_upper_percent": {"label": "calculated", "value": 87},
+        })
+    );
+    assert_eq!(record["evidence_class"], "developing");
+    assert_eq!(record["provider"]["label"], "unknown");
+    assert!(record["provider"]["value"].is_null());
+    let row = &registry["calibration"][0];
+    assert_eq!(
+        sorted_keys(row),
+        expected_keys(&[
+            "workload_class",
+            "estimated_success_percent",
+            "observed_success_percent",
+            "error_percent_points",
+            "status",
+            "estimation_samples",
+            "held_out_samples",
+        ])
+    );
+    assert_eq!(row["status"], "miscalibrated");
+    assert_eq!(row["estimated_success_percent"]["value"], 100);
+    assert_eq!(row["observed_success_percent"]["value"], 0);
+    assert_eq!(row["error_percent_points"]["value"], 100);
+
+    let human = run(&base);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
+    let text = stdout_text(&human);
+    assert!(text.starts_with("impkeeper performance registry (telemetry contract 7)\n"));
+    assert!(text.contains("evidence_class=developing"));
+    assert!(text.contains(
+        "calibration workload_class=general status=miscalibrated estimated_success_percent=calculated=100"
+    ));
+
+    for (args, label) in [
+        (
+            vec![
+                "performance-registry",
+                "--db",
+                db_arg,
+                "--project",
+                "global",
+                "--held-out-start",
+                held_out.as_str(),
+            ],
+            "telemetry_registry",
+        ),
+        (
+            vec![
+                "performance-registry",
+                "--db",
+                db_arg,
+                "--project",
+                PROJECT,
+                "--held-out-start",
+                "-1",
+            ],
+            "telemetry_registry",
+        ),
+        (
+            vec![
+                "performance-registry",
+                "--db",
+                db_arg,
+                "--project",
+                PROJECT,
+                "--held-out-start",
+                &(now + 100_000).to_string(),
+            ],
+            "telemetry_registry",
+        ),
+    ] {
+        let refused = run(&args);
+        assert_failure(&refused, label);
+        assert!(refused.stdout.is_empty());
+    }
+
+    // Missing --held-out-start and a non-numeric value are clap usage errors.
+    let missing_flag = run(&["performance-registry", "--db", db_arg, "--project", PROJECT]);
+    assert_eq!(missing_flag.status.code(), Some(2));
+    let non_numeric = run(&[
+        "performance-registry",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--held-out-start",
+        "soon",
+    ]);
+    assert_eq!(non_numeric.status.code(), Some(2));
+
+    // Missing database is never created.
+    let missing_path = dir.path().join("missing.sqlite");
+    let missing_arg = missing_path.to_str().expect("path");
+    let refused = run(&[
+        "performance-registry",
+        "--db",
+        missing_arg,
+        "--project",
+        PROJECT,
+        "--held-out-start",
+        held_out.as_str(),
+    ]);
+    assert_failure(&refused, "telemetry_database");
+    assert!(!missing_path.exists());
+
+    assert_eq!(std::fs::read(&db_path).expect("read db"), bytes_before);
 }

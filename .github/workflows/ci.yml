@@ -201,6 +201,7 @@ jobs:
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario trace-usage
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario trace-evidence
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario analytics-report
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario performance-registry
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-engine
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-continuation
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-profiles-compression

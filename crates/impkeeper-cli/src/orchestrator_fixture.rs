@@ -42,6 +42,9 @@ use impkeeper_core::activity_achievements::{
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::event::{EventType, NewEvent};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::performance_registry::{
+    CalibrationStatus, EvidenceClass, PerformanceRegistryRequest,
+};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_core::telemetry::{
@@ -176,6 +179,7 @@ pub enum Scenario {
     TraceUsage,
     TraceEvidence,
     AnalyticsReport,
+    PerformanceRegistry,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -522,6 +526,7 @@ pub fn run(
         Scenario::TraceUsage => trace_usage(),
         Scenario::TraceEvidence => trace_evidence(),
         Scenario::AnalyticsReport => analytics_report(),
+        Scenario::PerformanceRegistry => performance_registry(),
     }
 }
 
@@ -19338,6 +19343,382 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
         "labels_ok": labels_ok,
         "comparison_ok": comparison_ok,
         "filter_ok": filter_ok,
+        "refusals_ok": refusals_ok,
+        "isolation_ok": isolation_ok,
+        "read_only_ok": read_only_ok,
+        "canary_absent": canary_absent,
+    }))
+}
+
+fn performance_registry() -> Result<Value, Box<dyn std::error::Error>> {
+    const CANARY: &str = "fixture-performance-registry-canary-wp10";
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("performance-registry.sqlite");
+    let fixed = FixedClock::new(NOW);
+    let mut orch = new_orchestrator(&db_path, &fixed)?;
+    let clock = TelemetryClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let pricing = PricingSnapshotDraft {
+        version: "pricing-fixture",
+        currency: "EUR",
+        rates: TelemetryPricingRates {
+            input_micros_per_million: 1_000_000,
+            output_micros_per_million: 1_000_000,
+            cache_read_micros_per_million: 1_000_000,
+            cache_write_micros_per_million: 1_000_000,
+        },
+    };
+
+    let complete = |orch: &mut Orchestrator,
+                    project: &str,
+                    task: &str,
+                    at: i64|
+     -> Result<(), Box<dyn std::error::Error>> {
+        clock.at(at);
+        let claim = orch
+            .claim_next(project, "worker-1", 3600, &clock, &empty)?
+            .ok_or("claim missing")?;
+        orch.finish(
+            &FinishRequest {
+                project_id: project,
+                task_id: task,
+                expected_version: claim.task.version,
+                proof: LeaseProof {
+                    owner: "worker-1",
+                    lease_epoch: claim.lease.lease_epoch,
+                },
+                outcome: FinishOutcome::Completed,
+            },
+            &clock,
+            &empty,
+        )?;
+        Ok(())
+    };
+    let fail =
+        |orch: &mut Orchestrator, task: &str, at: i64| -> Result<(), Box<dyn std::error::Error>> {
+            clock.at(at);
+            let claim = orch
+                .claim_next(PROJECT, "worker-1", 3600, &clock, &empty)?
+                .ok_or("claim missing")?;
+            orch.finish(
+                &FinishRequest {
+                    project_id: PROJECT,
+                    task_id: task,
+                    expected_version: claim.task.version,
+                    proof: LeaseProof {
+                        owner: "worker-1",
+                        lease_epoch: claim.lease.lease_epoch,
+                    },
+                    outcome: FinishOutcome::Failed {
+                        reason: "fixture_failure",
+                    },
+                },
+                &clock,
+                &empty,
+            )?;
+            Ok(())
+        };
+
+    // Estimation partition (< held_out_start = NOW + 1000): five completed
+    // general tasks, one recovered through a retry.
+    for (index, task) in ["g1", "g2", "g3", "g4", "g5"].iter().enumerate() {
+        clock.at(NOW + 1);
+        orch.database_mut()
+            .create_task(PROJECT, task, &clock, &empty)?;
+        if *task == "g2" {
+            fail(&mut orch, task, NOW + 10 + index as i64)?;
+            let version = orch.database().get_task(PROJECT, task)?.version;
+            clock.at(NOW + 11);
+            orch.retry(PROJECT, task, version, None, &clock, &empty)?;
+            complete(&mut orch, PROJECT, task, NOW + 20 + index as i64)?;
+        } else {
+            complete(&mut orch, PROJECT, task, NOW + 10 + index as i64)?;
+        }
+    }
+    // Held-out partition (>= NOW + 1000, <= captured_at = NOW + 3000): four
+    // general tasks that all failed.
+    for (index, task) in ["h1", "h2", "h3", "h4"].iter().enumerate() {
+        clock.at(NOW + 2);
+        orch.database_mut()
+            .create_task(PROJECT, task, &clock, &empty)?;
+        fail(&mut orch, task, NOW + 1_010 + index as i64)?;
+    }
+    // Workflow-template workload class: one estimation and one held-out task.
+    for (task, at) in [("wf1", NOW + 60), ("wf2", NOW + 1_200)] {
+        clock.at(NOW + 4);
+        orch.database_mut()
+            .create_task(PROJECT, task, &clock, &empty)?;
+        complete(&mut orch, PROJECT, task, at)?;
+    }
+    // In-progress general task, created after every claim so it stays queued.
+    clock.at(NOW + 6);
+    orch.database_mut()
+        .create_task(PROJECT, "g-pending", &clock, &empty)?;
+    // Labelled cost evidence: provider-reported on g1 and g2, a refused canary
+    // note, and unknown-label cost on g3.
+    clock.at(NOW + 105);
+    let mut cost_canary_refused = false;
+    for (task, micros, note) in [
+        ("g1", 7_500u64, None),
+        ("g2", 2_500u64, Some(CANARY)),
+        ("g3", 0u64, None),
+    ] {
+        let draft = |note| CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: task,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000),
+                output_tokens: Some(100),
+                ..TelemetryTokens::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(micros),
+            pricing: Some(pricing),
+            note,
+        };
+        if let Some(note) = note {
+            cost_canary_refused = orch
+                .record_cost_evidence(draft(Some(note)), &clock, &redactor)
+                .is_err();
+        }
+        orch.record_cost_evidence(draft(None), &clock, &empty)?;
+    }
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "g3",
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens::default(),
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+
+    // Retained route rows: SQL-seeded route-selection explanations (with the
+    // canary in an ignored note) and one recorded failover decision.
+    {
+        let seed = rusqlite::Connection::open(&db_path)?;
+        let effective = json!({"route_mode": "balanced"}).to_string();
+        for (task, provider, model, effort, seq) in [
+            ("g1", "openai", "model-a", "medium", 1),
+            ("g2", "openai", "model-a", "medium", 1),
+            ("g3", "openai", "model-a", "medium", 1),
+            ("g4", "openai", "model-a", "medium", 1),
+            ("g5", "openai", "model-a", "medium", 1),
+            ("g-pending", "openai", "model-a", "medium", 1),
+            ("h1", "openai", "model-a", "medium", 1),
+            ("h2", "openai", "model-a", "medium", 1),
+            ("h3", "openai", "model-a", "medium", 1),
+            ("h4", "openai", "model-a", "medium", 1),
+            ("wf1", "anthropic", "claude-fixture", "low", 1),
+        ] {
+            seed.execute(
+                "INSERT INTO route_selection_explanations
+                    (project_id, task_id, seq, stack_json, effective_json, selected_provider,
+                     selected_model, selected_effort, evaluations_json, note, recorded_at)
+                 VALUES (?1, ?2, ?3, '[]', ?4, ?5, ?6, ?7, '[]', ?8, ?9)",
+                rusqlite::params![
+                    PROJECT,
+                    task,
+                    seq,
+                    effective,
+                    provider,
+                    model,
+                    effort,
+                    if task == "g1" {
+                        CANARY
+                    } else {
+                        "fixture route note"
+                    },
+                    NOW + 5
+                ],
+            )?;
+        }
+        let digest = "a".repeat(64);
+        seed.execute(
+            "INSERT INTO extension_installs
+                (install_seq, install_scope, project_id, extension_id, version, extension_type,
+                 integrity_digest, permission_digest, origin_kind, state, manifest_json,
+                 instruction_body, file_count, installed_by, installed_at)
+             VALUES (1, 'project', ?1, 'alpha-workflow', '1.2.0', 'workflow_template',
+                     ?2, ?2, 'manual', 'installed_disabled', '{}', '', 0, 'owner', ?3)",
+            rusqlite::params![PROJECT, digest, NOW + 4],
+        )?;
+        seed.execute(
+            "INSERT INTO extension_workflow_runs
+                (project_id, install_seq, install_scope, extension_id, version, run_key, task_id,
+                 definition_digest, parameters_json, parameters_digest, plan_json, max_concurrency,
+                 budget_units_total, budget_units_used, state, created_by, created_at, updated_at)
+             VALUES (?1, 1, 'project', 'alpha-workflow', '1.2.0', 'run-wf', 'wf1', ?2, '{}', ?3, '{}', 1, 1, 0, 'completed', 'owner', ?4, ?4)",
+            rusqlite::params![PROJECT, digest, digest.clone(), NOW + 4],
+        )?;
+        seed.execute(
+            "INSERT INTO extension_workflow_runs
+                (project_id, install_seq, install_scope, extension_id, version, run_key, task_id,
+                 definition_digest, parameters_json, parameters_digest, plan_json, max_concurrency,
+                 budget_units_total, budget_units_used, state, created_by, created_at, updated_at)
+             VALUES (?1, 1, 'project', 'alpha-workflow', '1.2.0', 'run-wf2', 'wf2', ?2, '{}', ?3, '{}', 1, 1, 0, 'completed', 'owner', ?4, ?4)",
+            rusqlite::params![PROJECT, digest, digest.clone(), NOW + 4],
+        )?;
+    }
+    clock.at(NOW + 1_300);
+    orch.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "wf2",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Balanced,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("anthropic"),
+            selected_model: Some("claude-fixture"),
+            selected_effort: Some("low"),
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "fixture failover",
+        },
+        &clock,
+        &empty,
+    )?;
+
+    // Another project's completed task never contributes.
+    clock.at(NOW + 3_100);
+    orch.database_mut()
+        .create_task("other-project", "foreign-task", &clock, &empty)?;
+    complete(&mut orch, "other-project", "foreign-task", NOW + 3_200)?;
+
+    let request = PerformanceRegistryRequest {
+        project_id: PROJECT.to_string(),
+        captured_at: NOW + 3_000,
+        held_out_start: NOW + 1_000,
+    };
+    let rows = || -> Result<i64, rusqlite::Error> {
+        rusqlite::Connection::open(&db_path)?.query_row(
+            "SELECT (SELECT COUNT(*) FROM events) + (SELECT COUNT(*) FROM audit_log)
+                  + (SELECT COUNT(*) FROM tasks) + (SELECT COUNT(*) FROM task_attempts)
+                  + (SELECT COUNT(*) FROM route_selection_explanations)",
+            [],
+            |row| row.get(0),
+        )
+    };
+    let rows_before = rows()?;
+    let registry = orch.performance_registry(&request)?;
+    let read_only_ok = rows()? == rows_before;
+
+    let general = registry
+        .records
+        .iter()
+        .find(|record| record.workload_class == "general")
+        .ok_or("missing general record")?;
+    let workflow = registry
+        .records
+        .iter()
+        .find(|record| record.workload_class == "workflow:alpha-workflow")
+        .ok_or("missing workflow record")?;
+
+    // general: 5 completed + 4 failed + 1 in progress, one retry, two cost rows.
+    let records_ok = registry.records.len() == 2
+        && general.samples.value == Some(9)
+        && general.successes.value == Some(5)
+        && general.partial_results.value == Some(1)
+        && general.failures.value == Some(4)
+        && general.cancelled.value == Some(0)
+        && general.in_progress.value == Some(1)
+        && general.attempts.value == Some(11)
+        && general.retries.value == Some(1)
+        && general.success_rate_percent.value == Some(55)
+        && general.provider.value.as_deref() == Some("openai")
+        && general.model.value.as_deref() == Some("model-a")
+        && general.effort.value.as_deref() == Some("medium")
+        && general.route_mode.value.as_deref() == Some("balanced")
+        && workflow.samples.value == Some(2)
+        && workflow.successes.value == Some(2)
+        && workflow.template_version.value.as_deref() == Some("1.2.0")
+        && workflow.provider.value.as_deref() == Some("anthropic")
+        && workflow.model.value.as_deref() == Some("claude-fixture")
+        && workflow.route_mode.value.as_deref() == Some("balanced")
+        && workflow.success_rate_percent.value == Some(100);
+
+    // Distinct evidence classes from samples and age.
+    let evidence_ok = general.evidence_class == EvidenceClass::Developing
+        && workflow.evidence_class == EvidenceClass::Preliminary;
+
+    // Sparse workflow class: below the estimation sample threshold, so no
+    // fabricated estimate.
+    let workflow_calibration = registry
+        .calibration
+        .iter()
+        .find(|row| row.workload_class == "workflow:alpha-workflow")
+        .ok_or("missing workflow calibration")?;
+    let sparse_ok = workflow_calibration.estimated_success_percent.label == TelemetryLabel::Unknown
+        && workflow_calibration
+            .estimated_success_percent
+            .value
+            .is_none()
+        && workflow_calibration.observed_success_percent.value == Some(100)
+        && workflow_calibration.status == CalibrationStatus::Unknown;
+
+    let general_calibration = registry
+        .calibration
+        .iter()
+        .find(|row| row.workload_class == "general")
+        .ok_or("missing general calibration")?;
+    let calibration_ok = general_calibration.estimated_success_percent.value == Some(100)
+        && general_calibration.observed_success_percent.value == Some(0)
+        && general_calibration.error_percent_points.value == Some(100)
+        && general_calibration.status == CalibrationStatus::Miscalibrated
+        && general_calibration.estimation_samples.value == Some(5)
+        && general_calibration.held_out_samples.value == Some(4);
+
+    let labels_ok = registry.validate().is_ok()
+        && registry.contract_version == TELEMETRY_CONTRACT_VERSION
+        && general.cost.buckets.len() == 1
+        && general.cost.buckets[0].cost_micros == 10_000
+        && general.cost.buckets[0].label == TelemetryLabel::ProviderReported
+        && general
+            .cost
+            .records_by_label
+            .iter()
+            .find(|row| row.label == TelemetryLabel::ProviderReported)
+            .is_some_and(|row| row.records == 3)
+        && general
+            .cost
+            .records_by_label
+            .iter()
+            .find(|row| row.label == TelemetryLabel::Unknown)
+            .is_some_and(|row| row.records == 1);
+
+    let refusals_ok = cost_canary_refused
+        && error_label(orch.performance_registry(&PerformanceRegistryRequest {
+            project_id: "global".to_string(),
+            captured_at: NOW + 3_000,
+            held_out_start: NOW + 1_000,
+        })) == "telemetry_registry"
+        && error_label(orch.performance_registry(&PerformanceRegistryRequest {
+            project_id: PROJECT.to_string(),
+            captured_at: NOW + 3_000,
+            held_out_start: NOW + 3_001,
+        })) == "telemetry_registry";
+
+    let serialized = serde_json::to_string(&registry)?;
+    let isolation_ok = !serialized.contains("foreign-task") && registry.records.len() == 2;
+    let canary_absent = !serialized.contains(CANARY);
+
+    Ok(json!({
+        "telemetry_contract_version": registry.contract_version,
+        "schema_version": impkeeper_core::DB_SCHEMA_VERSION,
+        "records_ok": records_ok,
+        "evidence_ok": evidence_ok,
+        "sparse_ok": sparse_ok,
+        "calibration_ok": calibration_ok,
+        "labels_ok": labels_ok,
         "refusals_ok": refusals_ok,
         "isolation_ok": isolation_ok,
         "read_only_ok": read_only_ok,

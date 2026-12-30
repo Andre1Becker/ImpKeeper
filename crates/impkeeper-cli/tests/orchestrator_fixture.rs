@@ -1743,7 +1743,7 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 6);
+    assert_eq!(out["telemetry_contract_version"], 7);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     assert_eq!(out["trace_entries"], 30);
     for key in [
@@ -1779,7 +1779,7 @@ fn trace_evidence_fixture_proves_missing_evidence_retries_and_label_separation()
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 6);
+    assert_eq!(out["telemetry_contract_version"], 7);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     for key in [
         "trace_ok",
@@ -2861,13 +2861,46 @@ fn analytics_report_fixture_proves_labelled_windows_filters_and_isolation() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 6);
+    assert_eq!(out["telemetry_contract_version"], 7);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     for key in [
         "categories_ok",
         "labels_ok",
         "comparison_ok",
         "filter_ok",
+        "refusals_ok",
+        "isolation_ok",
+        "read_only_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}
+
+#[test]
+fn performance_registry_fixture_proves_records_evidence_calibration_and_isolation() {
+    let output = impkeeper()
+        .args(["orchestrator-fixture", "--scenario", "performance-registry"])
+        .output()
+        .expect("run performance-registry fixture");
+    let canary = b"fixture-performance-registry-canary-wp10";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(out["telemetry_contract_version"], 7);
+    assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
+    for key in [
+        "records_ok",
+        "evidence_ok",
+        "sparse_ok",
+        "calibration_ok",
+        "labels_ok",
         "refusals_ok",
         "isolation_ok",
         "read_only_ok",

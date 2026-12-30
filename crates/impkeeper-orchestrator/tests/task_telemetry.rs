@@ -2,6 +2,7 @@ use std::path::Path;
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::performance_registry::PerformanceRegistryRequest;
 use impkeeper_core::quota::{TelemetryLabel, TelemetryPricingRates, TelemetryTokens};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::{Orchestrator, OrchestratorError};
@@ -89,7 +90,7 @@ fn orchestrator_telemetry_wrappers_are_read_only_and_labelled() {
 
     let before_task = orch.database().get_task(PROJECT, TASK).expect("task");
     let trace = orch.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 6);
+    assert_eq!(trace.contract_version, 7);
     assert!(!trace.entries.is_empty());
     assert!(
         trace
@@ -123,6 +124,40 @@ fn orchestrator_telemetry_wrappers_are_read_only_and_labelled() {
         .expect("export");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
+
+    // Read-only Model Performance Registry wrapper: one in-progress record with
+    // unknown evidence, no fabricated score, and a request refusal label.
+    let registry = orch
+        .performance_registry(&PerformanceRegistryRequest {
+            project_id: PROJECT.to_string(),
+            captured_at: NOW + 30,
+            held_out_start: NOW + 25,
+        })
+        .expect("registry");
+    assert_eq!(registry.contract_version, 7);
+    assert_eq!(registry.records.len(), 1);
+    let record = &registry.records[0];
+    assert_eq!(record.workload_class, "general");
+    assert_eq!(record.samples.value, Some(0));
+    assert_eq!(record.in_progress.value, Some(1));
+    assert_eq!(record.success_rate_percent.label, TelemetryLabel::Unknown);
+    assert_eq!(record.success_rate_percent.value, None);
+    assert_eq!(
+        record.evidence_class,
+        impkeeper_core::performance_registry::EvidenceClass::Unknown
+    );
+    assert_eq!(
+        record.cost.buckets[0].pricing_snapshot_version,
+        "pricing-2026-12"
+    );
+    assert_eq!(
+        error_label(orch.performance_registry(&PerformanceRegistryRequest {
+            project_id: "global".to_string(),
+            captured_at: NOW + 30,
+            held_out_start: NOW + 25,
+        })),
+        "telemetry_registry"
+    );
 
     // Reads change no task row and append no event.
     let after_task = orch.database().get_task(PROJECT, TASK).expect("task after");

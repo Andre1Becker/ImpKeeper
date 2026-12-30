@@ -29,6 +29,7 @@ mod live_smoke_fixture;
 mod mcp_fixture;
 mod orchestrator_fixture;
 mod pair;
+mod performance_registry;
 mod pool_fixture;
 mod prompt;
 mod provider_consent;
@@ -223,6 +224,8 @@ enum Command {
     UsageReport(telemetry_report::UsageReportArgs),
     /// Print the read-only WP10 project analytics read model for a time window.
     AnalyticsReport(analytics_report::AnalyticsReportArgs),
+    /// Print the read-only WP10 project Model Performance Registry.
+    PerformanceRegistry(performance_registry::PerformanceRegistryArgs),
     /// Dry-run or confirm a bounded WP10 task-event retention deletion over the existing retention floor.
     TelemetryPrune(telemetry_prune::TelemetryPruneArgs),
     /// Set, clear or show the per-project WP10 telemetry retention policy (`--set`, `--clear` or `--show`).
@@ -472,6 +475,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::AnalyticsReport(args) => {
             return Ok(analytics_report::analytics_report_command(&args));
+        }
+        Command::PerformanceRegistry(args) => {
+            return Ok(performance_registry::performance_registry_command(&args));
         }
         Command::TelemetryPrune(args) => {
             return Ok(telemetry_prune::telemetry_prune_command(&args));
