@@ -1,6 +1,6 @@
 # ADR 0204 — WP10 Model Performance Registry as a derived read model
 
-- Status: proposed 2026-12-30 for beta D5 (WP10); fixture evidence recorded in [WP10 records 04](../packages/evidence/WP10/records-04.md#slice-proposal--d5-workload-class-performance-records-model-performance-registry); telemetry contract 7
+- Status: accepted with fixture evidence 2026-12-30 for beta D5 (WP10) under the standing owner approval; implemented in `f8416e7`, CI run 52709824444 green on all four jobs; focused re-review approved with all findings fixed in `f8416e7`; fixture evidence in records-04; telemetry contract 7
 - Decision scope: WP10 beta D5; telemetry contract 6 to 7. No migration (schema 50 unchanged), no event type, no writer change, no UI or product API change.
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [beta routing](../work-plan/beta-routing.md), [ADR 0086](0086-adaptive-intelligence-boundary.md), [ADR 0187](0187-wp10-project-analytics-read-model.md), [round 7 Q97/Q101](../round-7-decisions.md), [round 22 Q271/Q282](../round-22-decisions.md)
 

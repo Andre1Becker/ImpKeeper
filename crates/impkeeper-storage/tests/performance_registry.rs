@@ -903,8 +903,9 @@ fn registry_truncation_across_two_classes_stays_valid() {
         )
         .expect("finish");
     }
-    // One workflow-class task; its template run row is seeded by SQL like the
-    // CLI fixture scenario (workflow runs have no storage writer here).
+    // One workflow-class task; its template install and workflow run rows are
+    // seeded by SQL like the CLI fixture scenario (a workflow writer exists, but
+    // it requires an active, reviewed install with a template entry point).
     clock.at(T + 1);
     db.create_task(PROJECT, "wf-task", &clock, &empty)
         .expect("create workflow task");

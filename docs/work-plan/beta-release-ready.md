@@ -1,12 +1,12 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: D5 (workload-class performance records; Model Performance Registry), proposal recorded 2026-12-30. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Next implementation: D6. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
 | [1 Chat and setup](beta-chat-setup.md) | H1–4, S1–7 | Fixtures accepted: H1a, H2–3, S1–7; H4 live evidence 2026-12-29. No phase exit recorded. |
 | [2 Dispatch and recovery](beta-dispatch.md) | B1–5, C1–8 | Fixtures accepted: B1, B2, B4, C1, C4, C6; B3, C2 partial. Rest open. |
-| [3 Knowledge and routing](beta-routing.md) | D1–11 | Fixtures accepted: D1–D3; D4 partial. D5–D11 open. |
+| [3 Knowledge and routing](beta-routing.md) | D1–11 | Fixtures accepted: D1–D3, D5; D4 partial. D6–D11 open. |
 | [4 Linux Workbench](beta-workbench.md) | U1–11 | Open |
 | [5 Clients and optimization](beta-clients.md) | A1–5, O1–3, X1–2 | A1 required; rest conditional |
 | [6 Release](beta-release.md) | R1–12 | Open; no Go |
