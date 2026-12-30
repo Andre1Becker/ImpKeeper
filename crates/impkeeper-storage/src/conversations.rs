@@ -377,6 +377,23 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The conversation that started this task, if any.
+    pub fn task_conversation(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT conversation_id FROM conversation_tasks
+             WHERE project_id = ?1 AND task_id = ?2 ORDER BY rowid LIMIT 1",
+        )?;
+        let mut rows = statement.query_map(params![project_id, task_id], |row| row.get(0))?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
     /// Stores a user message and opens the assistant turn that answers it.
     /// Refused while the emergency stop is active. `model` is also kept on the
     /// conversation when `remember_model` is set.

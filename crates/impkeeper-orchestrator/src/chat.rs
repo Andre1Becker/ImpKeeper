@@ -16,15 +16,10 @@ use std::time::{Duration, Instant};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::cursor::{decode_cursor, encode_cursor};
 use impkeeper_core::ids::{RandomSource, SystemRandom};
-use impkeeper_core::quota::{ProjectPolicy, ThresholdStage};
 use impkeeper_core::redaction::{Redactor, StreamRedactor};
 use impkeeper_core::task::TaskStatus;
 use impkeeper_providers::contract::{
-    ErrorKind, Message, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role,
-    RouteClass, ToolSpec,
-};
-use impkeeper_providers::quota_failover::{
-    ExclusionReason, QuotaState, RouteCandidate, RouteRequirements, evaluate_routes,
+    ErrorKind, Message, NormalizedEvent, ProviderRequest, ResponseFormat, Role, ToolSpec,
 };
 use impkeeper_security::product_api::{
     ProductApprovalSource, ProductChatError, ProductChatSource, ProductTask, confirmed_tool_report,
@@ -37,7 +32,7 @@ use impkeeper_storage::registry::{AgentProfile, Project};
 use impkeeper_storage::{Database, StorageError};
 use serde_json::{Value, json};
 
-use crate::failover::{effective_route_requirements, gate_now, overlay_candidates};
+use crate::failover::{RouteGateError, gate_now, route_gate};
 use crate::runner::{ActiveRoute, RunnerProviderAuth, active_route, provider_client};
 
 pub const MAX_CHAT_MESSAGE_CHARS: usize = 32_000;
@@ -184,83 +179,23 @@ impl Shared {
             status: 403,
             label: "provider_policy_denied",
         };
-        // `restricted` has no rules of its own yet, so it is at least as
-        // narrow as `approved_providers`.
-        let approved_only = matches!(
-            project.policy_preset.as_str(),
-            "approved_providers" | "restricted"
-        );
-        let request = RouteRequirements {
-            // Approved providers come from the stored route-scope lists.
-            policy: match project.policy_preset.as_str() {
-                "standard" | "approved_providers" | "restricted" => ProjectPolicy::Standard,
-                "local_only" => ProjectPolicy::LocalOnly,
-                _ => return Err(DENIED),
-            },
-            local_only: project.policy_preset == "local_only",
-            ..RouteRequirements::default()
-        };
         let db = self.db();
-        let requirements =
-            effective_route_requirements(&db, &project.slug, scope_id, &request, false)
-                .map_err(|_| DENIED)?;
-        if approved_only && requirements.allowed_providers.is_empty() {
-            return Err(DENIED);
-        }
-        let provider = ProviderKind::OpenAiCompatible;
-        let candidate = RouteCandidate {
-            provider,
-            account_id: account_id.to_string(),
-            model: model.id.clone(),
-            model_version: model.version.clone(),
-            effort: None,
-            route_class: RouteClass::Official,
-            experimental_opted_in: false,
-            external: !provider.is_local(),
-            // The provider client asks the consent gate itself.
-            consented: true,
-            manual_selected: chosen,
-            supports_tools: false,
-            supports_structured: false,
-            context_tokens: u64::MAX,
-            quality_tier: 1,
-            subscription: false,
-            available: true,
-            breaker_open: false,
-            persistent_fault: false,
-            quota: QuotaState::unknown(),
-            cost_micros: 0,
-            fallback_billed: false,
-            disclosure_refused: false,
-        };
         let now = gate_now(&db, self.clock.as_ref()).map_err(storage)?;
-        let prepared =
-            overlay_candidates(&db, &project.slug, &[candidate], now).map_err(storage)?;
-        let decision = evaluate_routes(&prepared, &requirements);
-        let policy_excluded = decision
-            .evaluations
-            .iter()
-            .flat_map(|evaluation| &evaluation.reasons)
-            .any(|reason| {
-                [
-                    ExclusionReason::PolicyLocalOnly,
-                    ExclusionReason::ProviderNotAllowed,
-                ]
-                .iter()
-                .any(|policy| reason == policy.as_str())
-            });
-        match decision.selected {
-            Some(selected)
-                if !matches!(
-                    selected.quota_stage,
-                    ThresholdStage::MoveNewWork | ThresholdStage::Exhausted
-                ) =>
-            {
-                Ok(())
-            }
-            Some(_) => Err(fail(409, "new_work_moved")),
-            None if policy_excluded => Err(DENIED),
-            None => Err(fail(409, "no_eligible_route")),
+        match route_gate(
+            &db,
+            project,
+            scope_id,
+            account_id,
+            &model.id,
+            &model.version,
+            chosen,
+            now,
+        ) {
+            Ok(()) => Ok(()),
+            Err(RouteGateError::PolicyDenied) => Err(DENIED),
+            Err(RouteGateError::NewWorkMoved) => Err(fail(409, "new_work_moved")),
+            Err(RouteGateError::NoEligibleRoute) => Err(fail(409, "no_eligible_route")),
+            Err(RouteGateError::Storage(error)) => Err(storage(error)),
         }
     }
 }

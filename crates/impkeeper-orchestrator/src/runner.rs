@@ -62,7 +62,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::failover::{effective_route_requirements, gate_now};
+use crate::failover::{RouteGateError, effective_route_requirements, gate_now, route_gate};
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
     FinishRequest, ImpactActionDraft, MAX_QUOTA_LIST, Orchestrator, OrchestratorError,
@@ -70,7 +70,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 39;
+pub const RUNNER_CONTRACT_VERSION: u32 = 40;
 /// Fixed runner action token for the retained handover context delivered to
 /// the target model (Round 26 compression compatibility, ADR 0200).
 pub const RUNNER_HANDOVER_CONTEXT_ACTION: &str = "handover_context";
@@ -2090,6 +2090,55 @@ fn run_claimed(
     }
 }
 
+/// Revalidates the shared route gate of a conversation-linked task before a
+/// provider turn: the chat path checks the same project preset, stored route
+/// scope and durable quota state when the task is created. A task started
+/// outside a conversation keeps the documented serve path unchanged. Returns
+/// the fixed refusal label on a refusal and a runner error on a store failure.
+fn revalidate_linked_task_route(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    active: &ActiveRoute,
+    clock: &dyn Clock,
+) -> Result<Result<(), &'static str>, RunnerError> {
+    if orch
+        .database()
+        .task_conversation(request.project_id, request.task_id)?
+        .is_none()
+    {
+        return Ok(Ok(()));
+    }
+    let project = match orch.database().project_with_profile(request.project_id) {
+        Ok(Some((project, _))) if project.slug == request.project_id => project,
+        Ok(_) => return Ok(Err("provider_policy_denied")),
+        Err(impkeeper_storage::registry::RegistryError::Sqlite(error)) => {
+            return Err(RunnerError::Storage(StorageError::Sqlite(error)));
+        }
+        Err(_) => {
+            return Err(RunnerError::Storage(StorageError::InvalidInput(
+                "registry_unavailable".into(),
+            )));
+        }
+    };
+    let now = gate_now(orch.database(), clock)?;
+    match route_gate(
+        orch.database(),
+        &project,
+        request.task_id,
+        &active.account_id,
+        &active.model_id,
+        &active.model_version,
+        false,
+        now,
+    ) {
+        Ok(()) => Ok(Ok(())),
+        Err(RouteGateError::PolicyDenied) => Ok(Err("provider_policy_denied")),
+        Err(RouteGateError::NewWorkMoved) => Ok(Err("new_work_moved")),
+        Err(RouteGateError::NoEligibleRoute) => Ok(Err("no_eligible_route")),
+        Err(RouteGateError::Storage(error)) => Err(RunnerError::Storage(error)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_fresh(
     orch: &mut Orchestrator,
@@ -2117,6 +2166,12 @@ fn run_fresh(
             &idem_key,
             out,
         );
+    }
+    // A conversation-linked task re-checks the chat path's route gate before
+    // any provider turn (no quota or policy revalidation happened since task
+    // creation). Refusals write nothing and spend no provider request.
+    if let Err(label) = revalidate_linked_task_route(orch, request, active, clock.as_ref())? {
+        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
     }
     let (client, context) = runner_client(request, active);
     let initial = CheckpointDraft::minimal(1, request.goal, READ_NEXT_STEP);
@@ -2294,6 +2349,7 @@ fn run_fresh(
     let dispatched = Cell::new(false);
     let confirmed = Cell::new(false);
     let gate_failure: Cell<Option<&'static str>> = Cell::new(None);
+    let route_refusal: Cell<Option<&'static str>> = Cell::new(None);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
@@ -2318,7 +2374,27 @@ fn run_fresh(
     // flight is dropped before the runtime sees it, so it cannot consume the
     // one-time approval that the resumed task still needs.
     let cancel = ClaimCancel::default();
+    let route_refusal_ref = &route_refusal;
     let provider = |provider_request: &ProviderRequest| {
+        // Every provider turn of a conversation-linked task re-checks the
+        // shared route gate before the call (the initial turn and the
+        // continuation turn after the confirmed read alike).
+        match revalidate_linked_task_route(
+            &orch_cell.borrow(),
+            request,
+            active,
+            gate_clock.as_ref(),
+        ) {
+            Ok(Ok(())) => {}
+            Ok(Err(label)) => {
+                route_refusal_ref.set(Some(label));
+                return Vec::new();
+            }
+            Err(_) => {
+                route_refusal_ref.set(Some("source_unavailable"));
+                return Vec::new();
+            }
+        }
         let events = provider_call(
             &client,
             &context,
@@ -2529,6 +2605,9 @@ fn run_fresh(
         return finish_cancelled(
             orch, request, stop, claimed, clock, redactor, &idem_key, out,
         );
+    }
+    if let Some(label) = route_refusal.get() {
+        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
     }
 
     if result.outcome == Outcome::HookFailed {
@@ -2871,6 +2950,11 @@ fn run_continue(
         out.journal_state = journal_state(orch, request.project_id, request.task_id, &idem_key);
         return Ok(out);
     }
+    // The continuation provider turn of a conversation-linked task re-checks
+    // the same route gate before dispatch.
+    if let Err(label) = revalidate_linked_task_route(orch, request, active, clock.as_ref())? {
+        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
+    }
     let mut handover_context_message = None;
     if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
         let failover = request
@@ -2916,7 +3000,22 @@ fn run_continue(
     let usage_unrecorded = Cell::new(0u32);
     let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
     let cancel = ClaimCancel::default();
+    let route_refusal: Cell<Option<&'static str>> = Cell::new(None);
+    let route_refusal_ref = &route_refusal;
     let provider = |provider_request: &ProviderRequest| {
+        // Every continuation provider turn of a conversation-linked task
+        // re-checks the shared route gate before the call.
+        match revalidate_linked_task_route(orch, request, active, clock.as_ref()) {
+            Ok(Ok(())) => {}
+            Ok(Err(label)) => {
+                route_refusal_ref.set(Some(label));
+                return Vec::new();
+            }
+            Err(_) => {
+                route_refusal_ref.set(Some("source_unavailable"));
+                return Vec::new();
+            }
+        }
         let events = provider_call(
             &client,
             &context,
@@ -2951,6 +3050,9 @@ fn run_continue(
         return finish_cancelled(
             orch, request, stop, claimed, clock, redactor, &idem_key, out,
         );
+    }
+    if let Some(label) = route_refusal.get() {
+        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
     }
     if let Some(label) = disclosure_refusal(provider_failure_label.get()) {
         return block_undisclosed(

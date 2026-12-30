@@ -4,7 +4,7 @@
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
-| [1 Chat and setup](beta-chat-setup.md) | H1–4, S1–7 | [Exit review: blocked](beta-chat-setup.md#phase-exit-review). S1 activation boundary accepted under standing approval; S6 and H2 gaps remain. |
+| [1 Chat and setup](beta-chat-setup.md) | H1–4, S1–7 | [Exit review: blocked](beta-chat-setup.md#phase-exit-review). S1 activation boundary, S6 browser resume and H2 dispatch recheck accepted under standing approval; no phase exit recorded. |
 | [2 Dispatch and recovery](beta-dispatch.md) | B1–5, C1–8 | Fixtures accepted: B1, B2, B4, C1, C4, C6; B3, C2 partial. Rest open. |
 | [3 Knowledge and routing](beta-routing.md) | D1–11 | Fixtures accepted: D1–D3, D5–D7, D9, D10; D4 partial. D11 open. |
 | [4 Linux Workbench](beta-workbench.md) | U1–11 | Open |

@@ -8,18 +8,19 @@ use impkeeper_context::{RotationReason, RotationResource};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::RandomSource;
 use impkeeper_core::quota::{
-    FailureClass, LimitScope, MAX_FAILOVER_EXCLUSIONS, QuotaLabel, QuotaWindow, RouteScopeKind,
-    ThresholdStage,
+    FailureClass, LimitScope, MAX_FAILOVER_EXCLUSIONS, ProjectPolicy, QuotaLabel, QuotaWindow,
+    RouteScopeKind, ThresholdStage,
 };
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_providers::backoff::BackoffPolicy;
-use impkeeper_providers::contract::{ErrorKind, ProviderKind};
+use impkeeper_providers::contract::{ErrorKind, ProviderKind, RouteClass};
 use impkeeper_providers::quota_failover::{
-    QuotaState, RouteCandidate, RouteDecision, RouteRequirements, RouteScopeEntry, RouteSelection,
-    classify_error, evaluate_quota, evaluate_routes, plan_quota_wait, request_scope_entry,
-    resolve_route_policy,
+    ExclusionReason, QuotaState, RouteCandidate, RouteDecision, RouteRequirements, RouteScopeEntry,
+    RouteSelection, classify_error, evaluate_quota, evaluate_routes, plan_quota_wait,
+    request_scope_entry, resolve_route_policy,
 };
+use impkeeper_storage::registry::Project;
 use impkeeper_storage::{
     BreakerState, ContextEntryDraft, Database, DecisionExclusionDraft, FailoverActionDraft,
     FailoverAppliedAction, FailoverApplyDraft, FailoverContextBuildDraft, FailoverDecision,
@@ -336,6 +337,110 @@ pub(crate) fn effective_route_requirements(
     let resolved = resolve_route_policy(&stored, &request_entry, request)
         .map_err(OrchestratorError::Failover)?;
     Ok(resolved.requirements)
+}
+
+/// Refusal or store failure of the shared route gate that chat replies and
+/// conversation-linked tasks use before a provider call or dispatch.
+pub(crate) enum RouteGateError {
+    PolicyDenied,
+    NewWorkMoved,
+    NoEligibleRoute,
+    Storage(StorageError),
+}
+
+/// Evaluates the route gate of one conversation-scoped request: the registry
+/// project preset and the stored route scope narrow the request, durable quota,
+/// breaker and fault state overlay the single active candidate, and the quota
+/// threshold excludes new work. Read-only: nothing is reserved or written.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn route_gate(
+    db: &Database,
+    project: &Project,
+    scope_id: &str,
+    account_id: &str,
+    model_id: &str,
+    model_version: &str,
+    chosen: bool,
+    now: i64,
+) -> Result<(), RouteGateError> {
+    // `restricted` has no rules of its own yet, so it is at least as narrow
+    // as `approved_providers`.
+    let approved_only = matches!(
+        project.policy_preset.as_str(),
+        "approved_providers" | "restricted"
+    );
+    let request = RouteRequirements {
+        // Approved providers come from the stored route-scope lists.
+        policy: match project.policy_preset.as_str() {
+            "standard" | "approved_providers" | "restricted" => ProjectPolicy::Standard,
+            "local_only" => ProjectPolicy::LocalOnly,
+            _ => return Err(RouteGateError::PolicyDenied),
+        },
+        local_only: project.policy_preset == "local_only",
+        ..RouteRequirements::default()
+    };
+    let requirements = effective_route_requirements(db, &project.slug, scope_id, &request, false)
+        .map_err(|error| match error {
+        OrchestratorError::Storage(error) => RouteGateError::Storage(error),
+        _ => RouteGateError::PolicyDenied,
+    })?;
+    if approved_only && requirements.allowed_providers.is_empty() {
+        return Err(RouteGateError::PolicyDenied);
+    }
+    let provider = ProviderKind::OpenAiCompatible;
+    let candidate = RouteCandidate {
+        provider,
+        account_id: account_id.to_string(),
+        model: model_id.to_string(),
+        model_version: model_version.to_string(),
+        effort: None,
+        route_class: RouteClass::Official,
+        experimental_opted_in: false,
+        external: !provider.is_local(),
+        // The provider client asks the consent gate itself.
+        consented: true,
+        manual_selected: chosen,
+        supports_tools: false,
+        supports_structured: false,
+        context_tokens: u64::MAX,
+        quality_tier: 1,
+        subscription: false,
+        available: true,
+        breaker_open: false,
+        persistent_fault: false,
+        quota: QuotaState::unknown(),
+        cost_micros: 0,
+        fallback_billed: false,
+        disclosure_refused: false,
+    };
+    let prepared = overlay_candidates(db, &project.slug, &[candidate], now)
+        .map_err(RouteGateError::Storage)?;
+    let decision = evaluate_routes(&prepared, &requirements);
+    let policy_excluded = decision
+        .evaluations
+        .iter()
+        .flat_map(|evaluation| &evaluation.reasons)
+        .any(|reason| {
+            [
+                ExclusionReason::PolicyLocalOnly,
+                ExclusionReason::ProviderNotAllowed,
+            ]
+            .iter()
+            .any(|policy| reason == policy.as_str())
+        });
+    match decision.selected {
+        Some(selected)
+            if !matches!(
+                selected.quota_stage,
+                ThresholdStage::MoveNewWork | ThresholdStage::Exhausted
+            ) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(RouteGateError::NewWorkMoved),
+        None if policy_excluded => Err(RouteGateError::PolicyDenied),
+        None => Err(RouteGateError::NoEligibleRoute),
+    }
 }
 
 fn apply_failover_with_proof(
