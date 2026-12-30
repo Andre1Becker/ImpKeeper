@@ -11,6 +11,7 @@ use impkeeper_security::scanner::SecretScanner;
 use impkeeper_storage::{Database, ReplayOutcome};
 use serde_json::json;
 
+mod adaptive_routing_fixture;
 mod analytics_report;
 mod broker_grant;
 mod browser_fixture;
@@ -222,6 +223,8 @@ enum Command {
         #[arg(long)]
         receiver_db: Option<PathBuf>,
     },
+    /// Run the offline WP11 adaptive routing rule-baseline fixture.
+    AdaptiveRoutingFixture,
     /// Print the labelled WP10 task usage report or linked trace (human text or `--json`) and optionally write a redacted export.
     UsageReport(telemetry_report::UsageReportArgs),
     /// Print the read-only WP10 project analytics read model for a time window.
@@ -475,6 +478,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             let result = orchestrator_fixture::run(scenario, db, receiver_db)?;
             println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::AdaptiveRoutingFixture => {
+            println!("{}", adaptive_routing_fixture::run()?);
         }
         Command::UsageReport(args) => {
             return Ok(telemetry_report::usage_report_command(&args));

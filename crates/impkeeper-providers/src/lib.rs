@@ -6,6 +6,7 @@
 //! through the fixture transport.
 
 pub mod adapters;
+pub mod adaptive_router;
 pub mod backoff;
 pub mod capability;
 pub mod client;

@@ -1249,6 +1249,8 @@ fn dst_window_resets_and_backward_clock_watermark() {
 fn quota_health_modules_contain_no_wall_clock_sleep_or_ambient_time() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files = [
+        "crates/impkeeper-core/src/adaptive_routing.rs",
+        "crates/impkeeper-providers/src/adaptive_router.rs",
         "crates/impkeeper-providers/src/quota_failover.rs",
         "crates/impkeeper-storage/src/quota.rs",
         "crates/impkeeper-storage/src/health.rs",

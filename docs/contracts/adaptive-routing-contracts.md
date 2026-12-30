@@ -6,8 +6,8 @@
 | Rule baseline version | `RULE_BASELINE_VERSION = 1` |
 | SQLite schema | 51 unchanged, no migration, no new table |
 | Owner | [WP11 adaptive router](../packages/WP11-adaptive-router.md) |
-| Latest change | version 1 recorded 2026-12-30 under the standing owner approval for beta D9; [ADR 0207](../adr/0207-wp11-deterministic-rule-route-ranking.md); [slice evidence](../packages/evidence/WP11/records-01.md#slice-proposal--d9-deterministic-rule-based-route-ranking) |
-| Version history | inline in [Versions](#versions); this contract has no changelog file |
+| Latest change | version 1, 2026-12-30, under the standing owner approval for beta D9: initial deterministic rule baseline ([ADR 0207](../adr/0207-wp11-deterministic-rule-route-ranking.md)); [slice evidence](../packages/evidence/WP11/records-01.md#slice-proposal--d9-deterministic-rule-based-route-ranking) |
+| Version history | version 1 (2026-12-30) is the current and only version; recorded inline here, this contract has no changelog file |
 
 ## Scope
 
@@ -21,7 +21,7 @@ Input is one `rank_routes(candidates, requirements, workload_class)` call with a
 
 The ranking calls the unchanged WP06 `evaluate_routes` first, so activation, pin, consent, policy, disclosure, capability, availability, breaker, persistent-fault, paid-fallback, budget and quota exclusions are applied before any ranking rule and are never overridden by one. Each excluded route keeps its WP06 fixed exclusion label in the WP06 fixed order and is returned separately; only eligible routes are ranked.
 
-Output is one `AdaptiveRouteRecommendation` record (see [Explanation record](#explanation-record)). No provider, model, transport or network reference exists in the ranking module or the fixture, so a ranking call makes zero provider requests.
+Output is one `AdaptiveRouteRecommendation` record (see [Explanation record](#explanation-record)). No provider client, transport, network or model-call reference exists in the ranking module or the fixture (proven by a source-scan test, not by a counted transport), so a ranking call makes zero provider requests by construction.
 
 ## Deterministic rule baseline (version 1)
 
@@ -42,7 +42,7 @@ Pins and user preference order are never displaced: `pinned` mode without a conf
 
 ## Exclusion reasons and the no-candidate result
 
-Exclusion labels are the fixed 17-label vocabulary and fixed order of the [quota/failover contract](quota-failover-contracts.md#route-modes-project-policy-pin-consent-and-billing) (`FIXED_EXCLUSION_REASONS` in `impkeeper-core::quota`); this contract invents no parallel meaning. `excluded` entries carry the candidate identity (`provider`, `account_id`, `model`, `model_version`, `effort`) and the non-empty `reasons` list in that fixed order.
+Exclusion labels are the fixed 17-label vocabulary and fixed order of the [quota/failover contract](quota-failover-contracts.md#route-modes-project-policy-pin-consent-and-billing) (`FIXED_EXCLUSION_REASONS` in `impkeeper-core::quota`); this contract invents no parallel meaning. `excluded` entries carry the six-field candidate identity (`provider`, `account_id`, `model`, `model_version`, `effort`, `route_class`, the same identity as a ranked route) and the non-empty `reasons` list in that fixed order.
 
 When no candidate is eligible the call returns `outcome = "no_candidate"` with `recommended = null`, `ranked = []` and every candidate in `excluded` with at least one reason: no panic, no default route and no substitution. A candidate may not appear in both `ranked` and `excluded`.
 
@@ -66,9 +66,9 @@ When no candidate is eligible the call returns `outcome = "no_candidate"` with `
 | Record | Exact keys |
 |---|---|
 | ranked route | `rank`, `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `quality_tier`, `cost_micros`, `subscription`, `external`, `capacity_order`, `quota_stage`, `context_tokens` |
-| excluded route | `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `reasons` |
+| excluded route | `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `reasons` |
 
-Validation order: JSON shape and exact keys; `contract_version = 1` and `rule_baseline_version = 1`; `basis = rule_based`, `evidence_class = unknown` and `route_mode` in the fixed list; bounded identity tokens (`provider` 1..=64, `account_id`/`model`/`workload_class` 1..=128, `model_version`/`effort` 1..=64 characters from `[A-Za-z0-9_.:-]`, aligned with the WP06 route token rule), `route_class` in `official`/`experimental`, `capacity_order` in `subscription`/`local`/`paid_api`, `quota_stage` in the five fixed stage labels; `ranked` ranks contiguous `1..=n`, at most `MAX_ADAPTIVE_ROUTES = 64` entries per list, `outcome = recommended` exactly when `recommended` is `Some` and `ranked[0]`, `outcome = no_candidate` exactly when both are absent/empty, at most one distinct identity per list; `excluded` identities disjoint from `ranked`, non-empty unique `reasons` from the fixed 17-label list in fixed order; `excluded` sorted ascending by identity. A record carries no note, prompt, goal, output or reasoning field, so no free-text canary can enter it; an injected unknown key fails closed.
+Validation order: JSON shape and exact keys; `contract_version = 1` and `rule_baseline_version = 1`; `basis = rule_based`, `evidence_class = unknown` and `route_mode` in the fixed list; bounded six-field identity tokens for ranked and excluded entries (`provider` 1..=64, `account_id`/`model`/`workload_class` 1..=128, `model_version`/`effort` 1..=64 characters from `[A-Za-z0-9_.:-]`, aligned with the WP06 route token rule), `route_class` in `official`/`experimental` on both lists, `capacity_order` in `subscription`/`local`/`paid_api`, `quota_stage` in the five fixed stage labels; `ranked` ranks contiguous `1..=n`, at most `MAX_ADAPTIVE_ROUTES = 64` entries per list, `outcome = recommended` exactly when `recommended` is `Some` and `ranked[0]`, `outcome = no_candidate` exactly when both are absent/empty, at most one distinct six-field identity per list; `excluded` identities disjoint from `ranked`, non-empty unique `reasons` from the fixed 17-label list in fixed order; `excluded` sorted ascending by the six-field identity. A record carries no note, prompt, goal, output or reasoning field, so no free-text canary can enter it; an injected unknown key fails closed.
 
 ## Cold-start fallback
 
@@ -79,14 +79,11 @@ The rule baseline is the cold-start path and no history is read in version 1. It
 | Package contract | Current version | Integrating version | Integrating modules |
 |---|---|---|---|
 | [Quota, budget and controlled-failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` (unchanged) | v1 | `impkeeper-providers::adaptive_router` consumes `evaluate_routes`, `evaluate_quota`, `RouteCandidate` and `RouteRequirements`; exclusion labels come from `impkeeper-core::quota::FIXED_EXCLUSION_REASONS`; `RouteMode` and `ThresholdStage` labels come from the same contract |
+| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 8` (unchanged) | v1 (read-only vocabulary only) | the ranked and excluded route `route_class` labels `official`/`experimental` reuse the provider contract route class (`provider_account_routes.route_class`); the `provider` labels reuse `ProviderKind`; no provider client, credential or route call is made |
 | [Foundation](foundation-contracts.md) | `ADAPTIVE_ROUTING_CONTRACT_VERSION = 1` | v1 | record types and validation in `impkeeper-core::adaptive_routing`; the `unknown` evidence class is `impkeeper-core::performance_registry::EvidenceClass::Unknown` |
 | [Telemetry](telemetry-contracts.md) | `TELEMETRY_CONTRACT_VERSION = 9` (unchanged) | v1 (read-only vocabulary only) | Q101 evidence-class vocabulary shared with the WP10 Model Performance Registry; no registry row is read in version 1 |
 
 Facts only this contract owns: the `adaptive_routing_record` validation label, `MAX_ADAPTIVE_ROUTES = 64`, the `rule_based`/`history_based`/`mixed` basis vocabulary, the `recommended`/`no_candidate` outcome labels and the `capacity_order` labels. The read-only CLI fixture `impkeeper adaptive-routing-fixture` (registered in CI) exercises matched simple and complex workloads; it opens no database, makes no provider request and spends nothing. No upgrade default exists because no schema or stored row changes.
-
-## Versions
-
-Version 1 records `ADAPTIVE_ROUTING_CONTRACT_VERSION = 1` with no SQLite schema (schema 51 unchanged), migration, event type, writer, product API, interface or UI contract change: the deterministic rule baseline over the WP06 eligibility result (`RULE_BASELINE_VERSION = 1`), the `rank_routes` call, the fail-closed `AdaptiveRouteRecommendation` explanation record with `basis = rule_based`, `evidence_class = unknown`, `outcome` `recommended`/`no_candidate`, ranked alternates with `capacity_order` and `quota_stage`, excluded routes with the reused WP06 fixed reasons, the Q26 capacity-order tie-break and the `adaptive-routing-fixture` CLI fixture. Proposal recorded 2026-12-30; implementation pending ([ADR 0207](../adr/0207-wp11-deterministic-rule-route-ranking.md)).
 
 ## Carried forward
 

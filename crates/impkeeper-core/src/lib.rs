@@ -5,6 +5,7 @@
 //! network calls.
 
 pub mod activity_achievements;
+pub mod adaptive_routing;
 pub mod citation;
 pub mod clock;
 pub mod cursor;
@@ -53,6 +54,9 @@ pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 /// export, CLI/retention and configurable retention policy contract (Round 10
 /// Q190).
 pub const TELEMETRY_CONTRACT_VERSION: u32 = 9;
+/// Version of the WP11 adaptive routing explanation and deterministic rule
+/// baseline contract (beta D9).
+pub const ADAPTIVE_ROUTING_CONTRACT_VERSION: u32 = 1;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

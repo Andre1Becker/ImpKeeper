@@ -219,6 +219,8 @@ jobs:
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-provenance
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario handover-continuity
           cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario activity-achievements
+      - name: Reproduce WP11 adaptive routing fixture
+        run: cargo run --locked -p impkeeper-cli -- adaptive-routing-fixture
       - name: Default CI rejects live provider calls
         run: |
           unset IMPKEEPER_ALLOW_LIVE_CALLS IMPKEEPER_LIVE_ROUTES IMPKEEPER_COST_CEILING_EUR
