@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>ImpKeeper | Workbench design study</title>
+  <!-- Offline WP12 prototype: compare three hierarchies with ?variant=A, B or C. -->
+  <link rel="stylesheet" href="hifi/fonts/phosphor-subset.css" />
+  <style>
+    @font-face {
+      font-family: Geist;
+      src: url(hifi/fonts/geist-latin-wght-normal.woff2);
+    }
+    @font-face {
+      font-family: Mono;
+      src: url(hifi/fonts/geist-mono-latin-wght-normal.woff2);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font:
+        15px/1.55 Geist,
+        system-ui;
+      background: var(--bg);
+      color: var(--fg);
+      --bg: #141618;
+      --panel: #1b1e21;
+      --fg: #eef1f3;
+      --dim: #a1aab2;
+      --line: #34393e;
+      --accent: #92e3c3;
+      --warn: #ffada2;
+      --on: #101616;
+      --r: 9px;
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #fafbf9;
+      --panel: #eff2ef;
+      --fg: #1a2221;
+      --dim: #55605e;
+      --line: #d7ddda;
+      --accent: #006951;
+      --warn: #ac3629;
+      --on: #fff;
+      color-scheme: light;
+    }
+    body.B {
+      --accent: #ffaf88;
+      --r: 18px;
+      --bg: #211e1d;
+      --panel: #2e2927;
+      --line: #49413c;
+    }
+    body.B.light {
+      --accent: #ae4220;
+      --bg: #fffdf7;
+      --panel: #f5f1e8;
+      --line: #ded9cc;
+    }
+    body.C {
+      --bg: #0e151f;
+      --panel: #141f2e;
+      --accent: #9dc8ff;
+      --line: #304055;
+      --r: 4px;
+    }
+    body.C.light {
+      --bg: #f4f8ff;
+      --panel: #e6eefb;
+      --accent: #174da0;
+      --line: #c8d6ea;
+    }
+    button,
+    select,
+    input {
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      border: 0;
+      border-radius: var(--r);
+      padding: 8px 12px;
+      min-width: 0;
+    }
+    button,
+    select {
+      cursor: pointer;
+      white-space: nowrap;
+      font-size: 14px;
+      font-weight: 520;
+    }
+    option {
+      background: var(--panel);
+    }
+    button:hover,
+    select:hover,
+    [aria-pressed="true"] {
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--accent);
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .ph {
+      font-size: 19px;
+      vertical-align: -3px;
+    }
+    .primary,
+    .primary:hover {
+      background: var(--accent);
+      color: var(--on);
+      font-weight: 650;
+    }
+    .border,
+    select {
+      border: 1px solid var(--line);
+    }
+    .danger {
+      color: var(--warn);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    header,
+    .row,
+    nav,
+    form,
+    .brand,
+    .zone {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header {
+      padding: 14px 2vw;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    .brand {
+      font-weight: 740;
+      font-size: 18px;
+      letter-spacing: -0.7px;
+      margin-right: 2vw;
+    }
+    .mark {
+      display: inline-grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      background: var(--accent);
+      color: var(--on);
+      font: bold 17px Mono;
+      border-radius: 9px 9px 9px 2px;
+      letter-spacing: -2px;
+      padding-right: 2px;
+    }
+    .push {
+      margin-left: auto;
+    }
+    small,
+    .dim,
+    time {
+      font-size: 13px;
+      color: var(--dim);
+    }
+    .accent,
+    .ph-check-circle {
+      color: var(--accent);
+    }
+    .label,
+    time,
+    code,
+    .C .brand,
+    .C h2 {
+      font:
+        12px/1.6 Mono,
+        monospace;
+    }
+    .label {
+      color: var(--dim);
+      text-transform: uppercase;
+      letter-spacing: 1.3px;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(24px, 2.2vw, 35px);
+      line-height: 1.2;
+      letter-spacing: -0.045em;
+      font-weight: 620;
+      margin: 9px 0 25px;
+    }
+    h2 {
+      font-size: 16px;
+      letter-spacing: -0.3px;
+      margin-bottom: 16px;
+    }
+    .C h2 {
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .C .brand {
+      font-size: 17px;
+      font-weight: bold;
+    }
+    main {
+      max-width: 1580px;
+      margin: auto;
+      padding: 0 2vw 110px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+    main > * {
+      min-width: 0;
+    }
+    article {
+      width: min(100%, 760px);
+      margin: 0 auto;
+      padding: 32px clamp(12px, 3vw, 54px);
+    }
+    .ask {
+      background: var(--panel);
+      padding: 16px 21px;
+      border-radius: var(--r);
+      margin: 14px 0 28px auto;
+      width: fit-content;
+      max-width: 88%;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .answer {
+      margin: 14px 0;
+      font-size: 16px;
+      max-width: 62ch;
+    }
+    .note {
+      border-left: 2px solid var(--accent);
+      padding: 4px 16px;
+      margin: 20px 0;
+      font-size: 14px;
+    }
+    .zone {
+      height: 58px;
+      flex-wrap: nowrap;
+      overflow: auto;
+      padding: 3px;
+    }
+    .zone button {
+      background: var(--panel);
+      border-radius: 24px;
+      color: var(--accent);
+    }
+    form {
+      padding: 9px;
+      border-radius: calc(var(--r) + 5px);
+      border: 1px solid var(--line);
+      background: var(--panel);
+      margin-top: 12px;
+    }
+    input {
+      flex: 1;
+      width: 100px;
+    }
+    input::placeholder {
+      color: var(--dim);
+    }
+    .meta {
+      margin: 10px 4px;
+      justify-content: space-between;
+    }
+    aside,
+    .review,
+    .flow {
+      padding: 32px 20px;
+    }
+    aside button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      white-space: normal;
+      margin: 9px 0;
+      padding: 13px;
+    }
+    aside small {
+      display: block;
+      margin-top: 3px;
+    }
+    aside .label {
+      margin: 28px 0 10px;
+    }
+    .path {
+      margin: 22px 0;
+      display: grid;
+      gap: 16px;
+    }
+    .step {
+      display: flex;
+      gap: 11px;
+      align-items: center;
+      position: relative;
+    }
+    .step:not(:last-child):after {
+      content: "";
+      position: absolute;
+      left: 9px;
+      top: calc(50% + 13px);
+      height: calc(100% - 10px);
+      border-left: 1px solid var(--line);
+    }
+    .step small {
+      display: block;
+    }
+    .step b {
+      font-size: 14px;
+      font-weight: 560;
+    }
+    .review {
+      background: var(--panel);
+      border-radius: var(--r);
+      padding: 20px;
+    }
+    .diff {
+      background: var(--bg);
+      padding: 14px 0;
+      margin: 16px 0;
+      border-radius: var(--r);
+      overflow: auto;
+    }
+    .diff code {
+      display: block;
+      padding: 4px 14px;
+      white-space: pre;
+      font-size: 13px;
+    }
+    .add,
+    .del {
+      background: color-mix(in srgb, currentColor 8%, transparent);
+    }
+    .add {
+      color: var(--accent);
+    }
+    .del {
+      color: var(--warn);
+    }
+    .review p {
+      font-size: 14px;
+      margin-bottom: 16px;
+    }
+    .A .wide {
+      grid-template-columns: 215px minmax(0, 1fr) minmax(315px, 27%);
+    }
+    .A aside {
+      border-right: 1px solid var(--line);
+      padding-left: 0;
+      min-height: 75vh;
+    }
+    .A .rail {
+      padding-top: 32px;
+    }
+    .A .flow {
+      padding: 24px 12px;
+    }
+    .B header {
+      border: 0;
+    }
+    .B article {
+      max-width: 820px;
+    }
+    .B h1 {
+      font:
+        normal clamp(34px, 4vw, 54px)/1.1 Georgia,
+        serif;
+      letter-spacing: -0.045em;
+    }
+    .B .ask {
+      background: none;
+      border-left: 3px solid var(--accent);
+      border-radius: 0;
+      margin: 0 0 22px;
+      padding: 2px 18px;
+      font:
+        italic 20px/1.5 Georgia,
+        serif;
+    }
+    .B .answer {
+      font-size: 18px;
+    }
+    .B .review {
+      margin-top: 20px;
+    }
+    .B aside {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      justify-content: center;
+      padding: 0;
+      border-block: 1px solid var(--line);
+    }
+    .B aside button {
+      width: auto;
+      margin: 5px 0;
+    }
+    .B aside small,
+    .B aside .label {
+      display: none;
+    }
+    .B .path,
+    .C .path {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+    }
+    .B .step:after,
+    .C .step:after {
+      display: none;
+    }
+    .B .flow {
+      padding: 14px 0;
+    }
+    .B .flow h2 {
+      display: none;
+    }
+    .C main {
+      padding-top: 20px;
+      gap: 20px;
+      max-width: 1400px;
+    }
+    .C .wide {
+      grid-template-columns: minmax(0, 1.3fr) minmax(340px, 1fr);
+    }
+    .C .flow,
+    .C aside {
+      grid-column: 1/-1;
+    }
+    .C .flow {
+      background: var(--panel);
+      padding: 20px 26px;
+    }
+    .C .path {
+      margin: 0;
+    }
+    .C .step {
+      border-top: 3px solid var(--accent);
+      padding-top: 12px;
+    }
+    .C .step:last-child {
+      border-color: var(--dim);
+    }
+    .C .step b {
+      font-size: 18px;
+    }
+    .C aside {
+      display: flex;
+      gap: 8px;
+      padding: 0;
+      flex-wrap: wrap;
+    }
+    .C aside button {
+      margin: 0;
+      width: auto;
+      padding: 6px 12px;
+    }
+    .C aside small,
+    .C aside .label {
+      display: none;
+    }
+    .C article {
+      padding: 12px 4px;
+    }
+    .C .review {
+      border: 1px solid var(--line);
+      padding: 28px;
+    }
+    .C .diff code {
+      font-size: 15px;
+      padding-block: 9px;
+    }
+    nav {
+      position: fixed;
+      bottom: 15px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--fg);
+      color: var(--bg);
+      border-radius: 30px;
+      padding: 5px 10px;
+      flex-wrap: nowrap;
+      box-shadow: 0 6px 32px #0003;
+      gap: 2px;
+      z-index: 3;
+    }
+    nav button {
+      border-radius: 20px;
+    }
+    nav button:hover,
+    nav [aria-pressed="true"] {
+      background: var(--bg);
+      color: var(--fg);
+    }
+    nav small {
+      color: inherit;
+      margin: 0 10px;
+      white-space: nowrap;
+    }
+    dialog {
+      background: var(--bg);
+      color: var(--fg);
+      width: min(94vw, 480px);
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    dialog::backdrop {
+      background: #07091099;
+    }
+    dialog .row:first-child {
+      justify-content: space-between;
+    }
+    dialog h2 {
+      margin: 0;
+    }
+    dialog .review {
+      margin-top: 12px;
+    }
+    .pop {
+      animation: appear 0.32s ease-out;
+    }
+    @keyframes appear {
+      0% {
+        transform: scale(0.72);
+        opacity: 0;
+      }
+      70% {
+        transform: scale(1.05);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pop {
+        animation: none;
+      }
+    }
+    @media (max-width: 1090px) {
+      .A .wide {
+        grid-template-columns: minmax(0, 1fr) 330px;
+      }
+      .A aside {
+        grid-column: 1/-1;
+        min-height: 0;
+        border: 0;
+        display: flex;
+        padding: 5px;
+        flex-wrap: wrap;
+      }
+      .A aside button {
+        width: auto;
+        margin: 0;
+      }
+      .A aside small,
+      .A aside .label {
+        display: none;
+      }
+    }
+    .mobile {
+      display: none;
+    }
+    @media (max-width: 780px) {
+      .mobile {
+        display: inline;
+      }
+      .A .wide,
+      .C .wide {
+        grid-template-columns: 100%;
+      }
+      header {
+        gap: 4px;
+        padding: 8px;
+      }
+      header button,
+      select {
+        padding: 6px;
+        font-size: 13px;
+      }
+      .brand {
+        font-size: 0;
+        gap: 0;
+        margin: 0;
+      }
+      .branch,
+      nav small,
+      .extra {
+        display: none;
+      }
+      nav {
+        bottom: 8px;
+        padding: 5px;
+      }
+      nav button {
+        font-size: 12px;
+        padding: 9px 7px;
+      }
+      article {
+        padding: 18px 6px;
+      }
+      main {
+        padding: 0 13px 90px;
+      }
+      .A .rail {
+        padding: 0;
+      }
+      .B aside,
+      aside,
+      .A aside,
+      .C aside {
+        justify-content: start;
+        flex-wrap: nowrap;
+        overflow: auto;
+      }
+      .B aside button,
+      .A aside button,
+      .C aside button {
+        white-space: nowrap;
+        padding: 9px;
+        font-size: 13px;
+      }
+      .C .step b,
+      .step b {
+        font-size: 12px;
+      }
+      .step small {
+        font-size: 11px;
+      }
+      .B .path,
+      .C .path {
+        gap: 8px;
+      }
+      .C .step,
+      .B .step {
+        display: block;
+      }
+      .C .flow,
+      .C .review {
+        padding: 15px;
+      }
+      .C .diff code {
+        font-size: 12px;
+      }
+      .zone button {
+        padding: 8px;
+        font-size: 13px;
+      }
+      .zone {
+        gap: 4px;
+      }
+      .ask {
+        max-width: 96%;
+      }
+      .review {
+        padding: 15px;
+      }
+      h1 {
+        margin-bottom: 18px;
+      }
+    }
+    body {
+      height: 100dvh;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) 78px;
+    }
+    .viewport {
+      overflow: auto;
+      scrollbar-gutter: stable;
+    }
+    main {
+      padding-bottom: 26px;
+    }
+    @media (max-width: 780px) {
+      body {
+        grid-template-rows: auto minmax(0, 1fr) 62px;
+      }
+      .C .brand {
+        font-size: 0;
+      }
+      .viewport {
+        scrollbar-gutter: auto;
+      }
+    }
+  </style>
+  <header>
+    <div class="brand"><span class="mark">ik</span>ImpKeeper</div>
+    <b>Tidepool</b><small class="branch"> / main</small
+    ><span class="push"></span><small class="mobile">Demo</small
+    ><span id="status" role="status" class="accent"></span
+    ><button id="pending" class="border" onclick="openPanel('review')">
+      1 approval</button
+    ><button class="danger" id="stop" onclick="decide('Stopped')">
+      Stop all</button
+    ><select id="level" aria-label="Interface level">
+      <option>Chat</option>
+      <option>Focus</option>
+      <option selected>Workbench</option>
+      <option>Control Center</option></select
+    ><button id="theme" aria-label="Toggle theme"></button>
+  </header>
+  <div class="viewport"><main></main></div>
+  <nav aria-label="Design comparison">
+    <small>Simulation</small
+    ><button aria-label="Previous" onclick="cycle(-1)">←</button
+    ><button data-v="A">A Studio</button><button data-v="B">B Journal</button
+    ><button data-v="C">C Dispatch</button
+    ><button aria-label="Next" onclick="cycle(1)">→</button
+    ><button onclick="resetDemo()">Reset</button>
+  </nav>
+  <dialog>
+    <div class="row">
+      <b id="title"></b
+      ><button onclick="this.closest('dialog').close()">Close</button>
+    </div>
+    <div id="panel"></div>
+  </dialog>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      main = $("main"),
+      level = $("#level"),
+      dialog = $("dialog");
+    const params = new URLSearchParams(
+      location.hash.slice(1) || location.search,
+    );
+    let v = ["A", "B", "C"].includes(params.get("variant"))
+      ? params.get("variant")
+      : "A";
+    if ([...level.options].some((o) => o.value === params.get("level")))
+      level.value = params.get("level");
+    let manualTheme = false,
+      light = v === "B",
+      state = "Blocked",
+      draft = "",
+      notes = [],
+      files = true;
+    const icon = (name) => `<i class="ph ph-${name}" aria-hidden="true"></i>`;
+    const pending = () => state === "Blocked";
+    function review() {
+      return `<section class="review"><h2>${icon("git-diff")} &nbsp; ${state === "Complete" ? "Applied change" : "Proposed change"}</h2><div class="row"><b>src/config.js</b><small class="push">+1 &nbsp; −1</small></div><div class="diff"><code>  // Cache lifetime (seconds)</code><code class="del">− const TTL = 60;</code><code class="add">+ const TTL = 300;</code><code>  export { TTL };</code></div>${pending() ? `<p>Allow one local edit to this file? No commit or network access.</p><div class="row"><button class="primary" onclick="decide('Complete')">Allow once</button><button class="border" onclick="decide('Denied')">Deny</button></div>` : `<p>${state === "Complete" ? "Edit applied. Cache check passed." : state === "Stopped" ? "All agents stopped." : "Edit denied."} Simulation only.</p>`}</section>`;
+    }
+    function flow() {
+      return `<section class="flow"><h2>Agent activity</h2><div class="path">${[
+        ["Scout", "Found TTL", "check-circle"],
+        [
+          "Builder",
+          pending() ? "Needs approval" : state,
+          pending() ? "clock" : "file-code",
+        ],
+        [
+          "Verifier",
+          state === "Complete"
+            ? "Passed"
+            : pending()
+              ? "Waiting for edit"
+              : "Skipped",
+          state === "Complete" ? "check-circle" : "lock",
+        ],
+      ]
+        .map(
+          ([a, b, c]) =>
+            `<div class="step">${icon(c)}<div><b>${a}</b><small>${b}</small></div></div>`,
+        )
+        .join("")}</div></section>`;
+    }
+    function sessions() {
+      return `<aside><div class="label">Sessions</div><button aria-pressed="true" onclick="dialog.close();document.querySelector('input').focus()">Cache lifetime<small>${state}</small></button><button onclick="openPanel('history')">Refresh policy<small>Completed yesterday</small></button><button onclick="openPanel('tests')">Offline checks<small>Completed Monday</small></button></aside>`;
+    }
+    function chat(inline, wide) {
+      return `<article><div class="label">Tidepool / Conversation</div><h1>Cache lifetime</h1><div class="ask">Keep readings for five minutes instead of one. Show me the change before writing.</div><div class="row"><span class="mark">ik</span><b>ImpKeeper</b><time>14:08</time></div><p class="answer">The cache expires after 60 seconds. Changing <code>TTL</code> to 300 keeps each reading for five minutes without changing how often the sensor polls.</p>${inline ? review() : `<div class="note">${pending() ? "Waiting for your approval before editing <b>src/config.js</b>." : state === "Complete" ? "Updated src/config.js. The cache check passed." : state === "Denied" ? "You denied the edit. No file was changed." : "All agents stopped."}</div>`}<div id="notes"></div><div class="zone">${!wide ? `<button onclick="openPanel('sessions')">Sessions</button><button onclick="openPanel('agents')">Agents</button>` : ""}${files && pending() ? `<button id="file" onclick="openPanel('review')">${icon("git-diff")} 1 file</button>` : ""}${!wide ? `<button onclick="openPanel('review')">${pending() ? "Review edit" : "Result"}</button>` : ""}</div><form><input aria-label="Message" placeholder="Message ImpKeeper…" maxlength="600" required><button class="primary" aria-label="Send">${icon("paper-plane-right")}</button></form><div class="row meta"><small>Local simulation</small><small>${wide ? "Context 18% / 12k tokens" : "No live connection"}</small></div></article>`;
+    }
+    function render(pop = false) {
+      const wide = ["Workbench", "Control Center"].includes(level.value),
+        control = level.value === "Control Center";
+      document.body.className = v + (light ? " light" : "");
+      $("#theme").innerHTML = icon(light ? "moon" : "sun");
+      $("#status").textContent = state;
+      $("#pending").hidden = !pending();
+      $("#stop").disabled = state === "Stopped";
+      document
+        .querySelectorAll("[data-v]")
+        .forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v));
+      main.className = wide ? "wide" : "";
+      if (!wide)
+        main.innerHTML =
+          chat(false, false) + (level.value === "Focus" ? flow() : "");
+      else if (v === "A")
+        main.innerHTML =
+          sessions() +
+          chat(false, true) +
+          `<div class="rail">${review() + flow()}</div>`;
+      else if (v === "B")
+        main.innerHTML = sessions() + chat(true, true) + flow();
+      else main.innerHTML = sessions() + flow() + chat(false, true) + review();
+      if (control)
+        main.insertAdjacentHTML(
+          "beforeend",
+          '<section style="grid-column:1/-1;padding:12px" class="row border"><b>Task graph</b> Inspect → Edit → Verify <span class="push">Local budget: 12k / 64k tokens</span></section>',
+        );
+      for (const n of notes) {
+        const e = document.createElement("div");
+        e.className = "ask";
+        e.textContent = n;
+        $("#notes").append(e);
+      }
+      const input = $("input");
+      input.value = draft;
+      input.oninput = () => (draft = input.value);
+      $("form").onsubmit = (e) => {
+        e.preventDefault();
+        if (!draft.trim()) return;
+        notes.push(draft);
+        draft = "";
+        render();
+        $("input").focus();
+      };
+      if (pop && $("#file")) $("#file").classList.add("pop");
+      const query = new URLSearchParams({ variant: v, level: level.value });
+      history.replaceState(
+        null,
+        "",
+        (location.protocol === "file:" ? "#" : "?") + query,
+      );
+    }
+    function openPanel(key) {
+      const [title, content] = {
+        review: ["Edit review", review()],
+        agents: ["Agents", flow()],
+        sessions: ["Sessions", sessions()],
+        history: ["Refresh policy", "Sensor polling stays at 15 seconds."],
+        tests: [
+          "Offline checks",
+          "All cached readings were available offline.",
+        ],
+      }[key];
+      $("#title").textContent = title;
+      $("#panel").innerHTML = content;
+      if (!dialog.open) dialog.showModal();
+    }
+    function decide(next) {
+      dialog.close();
+      state = next;
+      files = next === "Complete";
+      render();
+      $("#status").tabIndex = -1;
+      $("#status").focus();
+    }
+    function resetDemo() {
+      const appear = !pending();
+      state = "Blocked";
+      notes = [];
+      draft = "";
+      files = true;
+      render(appear);
+    }
+    function choose(key) {
+      v = key;
+      if (!manualTheme) light = v === "B";
+      document.querySelector(".viewport").scrollTop = 0;
+      render();
+    }
+    function cycle(n) {
+      choose("ABC"[("ABC".indexOf(v) + 3 + n) % 3]);
+    }
+    document
+      .querySelectorAll("[data-v]")
+      .forEach((b) => (b.onclick = () => choose(b.dataset.v)));
+    level.onchange = () => render();
+    $("#theme").onclick = () => {
+      manualTheme = true;
+      light = !light;
+      render();
+    };
+    document.onkeydown = (e) => {
+      if (
+        dialog.open ||
+        e.target.matches("input,textarea,select,[contenteditable]") ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey
+      )
+        return;
+      if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        e.preventDefault();
+        cycle(e.key === "ArrowLeft" ? -1 : 1);
+      }
+    };
+    render();
+  </script>
+</html>

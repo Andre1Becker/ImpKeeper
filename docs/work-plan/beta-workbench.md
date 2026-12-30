@@ -2,6 +2,8 @@
 
 [Beta status](beta-release-ready.md) · [Rules](beta-rules.md)
 
+Before Phase 4, compare the [WP12 redesign study](../packages/details/WP12-redesign.md) and choose a visual direction. Keep U7 validation and its prerequisites.
+
 Start independent [interface](interface.md) work against stable API shapes only. Exit with the packaged service driving the Workbench, not fixture data. Verify [ETA](eta-display.md) sources before displaying history.
 
 | ID | Packages (lead first) | Needs | Deliverable and exit test |
