@@ -12,6 +12,8 @@ H2 (model-requested bound read through the task dispatcher) accepted under the s
 
 H3 (approval, denial and confirmed result in the chat history; UI contract 55) accepted under the standing owner approval: `a30a768`, PR 21, CI 52360616517, all four jobs green. Fixture evidence only, not tried against a running `serve`; a denial is still not named after a reload (needs a product API change) and stays open; the review fixes were re-reviewed (focused re-review approved). S1 (setup core steps, WP01) is next; WP18 stays open.
 
+H2 follow-up (quota and impact-budget re-check from admission to dispatch; runner contract 40) accepted under the standing owner approval: `19c4446`, PR 50, CI 52792201744, all four jobs green. Fixture evidence only; the first review blocked and the focused re-review of the fixes approved with minor doc findings, which are applied. No Phase 1 exit recorded.
+
 ## Live evidence — chat proposal and follow-up (2026-12-28)
 
 Owner-run on the owner's release of live calls; the agent session made none. The script `~/.local/share/impkeeper/live-chat-run.sh` (SHA-256 prefix `30a831cbd739`, outside the repository, rehearsed beforehand against a loopback fixture) ran `serve` with a primary-only copy of the seeded route: `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`) at `api.deepseek.com`, no failover. Run directory `live-run/wp18-chat-20261228T082532Z`, `result.txt` SHA-256 prefix `f51e0410e698`: 12 `ok`, 0 `FAIL`.

@@ -35,3 +35,18 @@ Real loopback `serve` with the loopback fixture provider, focused tests in `crat
 ### Budget
 
 One implementation session; fixtures only, no live provider calls, no paid services.
+
+## H2 follow-up result
+
+Accepted under the standing owner approval. Implementation `19c4446`, PR 50, [CI run 52792201744](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52792201744), all four jobs green. Runner contract 40, [ADR 0209](../../../adr/0209-wp18-linked-task-dispatch-revalidation.md); no schema or product API change.
+
+- The chat route gate moved into one shared read-only `route_gate`; a conversation-linked task re-runs it at phase entry and before every provider turn (`run_fresh`, `run_continue`).
+- `impkeeper serve --impact-budget <json>` configures the existing host-policy impact budget for the served project; invalid or out-of-range input is refused before the database opens with a fixed label.
+- New loopback fixtures in `crates/impkeeper-cli/tests/conversations.rs`: quota exhausted after task creation (service stopped, snapshot recorded, restart), quota exhausted while the task waits for the owner approval, quota exhausted after the confirmed read before the continuation turn, and a configured exhausted impact budget (read parks in the `budget` wait, one pending approval). Creation and approval-wait refusals leave zero task provider requests, zero journal entries, zero confirmed events and the `no_eligible_route` gate label; the budget case leaves zero task provider requests, one proposed ledger row and no committed row; the continuation refusal sends no further provider request after the confirmed read.
+- The positive path stays one linked task with one confirmed read and no duplicate dispatch, with zero impact ledger rows when no budget is configured.
+
+Local checks: `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; `cargo test --locked --workspace --no-fail-fast` 1935 passed, 0 failed; conversations target 18 passed; `docs_links` passed; `scripts/pre-push.sh --base origin/master` passed (761 s) on the pre-rebase candidate, and PR CI ran the full workspace suite on the rebased commit.
+
+Review: the first independent review blocked (stale runner-contract literal, continuation provider turn un-gated, missing refusal-label assertions, store errors mislabeled as policy denial, browser-script assertions and doc wording); all findings were fixed and the focused re-review approved with minor doc findings, which are applied.
+
+Limits: fixtures only, no live provider call; only the `read_test_report` linked-task path is covered; the per-turn re-check evaluates the active route, so operator failover candidates cannot move a linked task after its creation gate; plain task submission keeps its documented behavior; the 32-task budget limit is not exercised.
