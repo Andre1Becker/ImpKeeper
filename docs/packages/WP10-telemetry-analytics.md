@@ -13,4 +13,5 @@
 - [Result — D4 trace WP03–09 evidence, missing evidence and retry reconciliation (partial, fixture-backed)](evidence/WP10/records-03.md)
 - [Model Performance Registry (beta D5, accepted with fixture evidence)](evidence/WP10/records-04.md)
 - [Analytics dimensions and redacted export (beta D6, accepted with fixture evidence)](evidence/WP10/records-05.md)
+- [Slice proposal — D7 non-event retention and opt-in schedule](evidence/WP10/records-06.md)
 - [Evidence by topic](evidence/WP10-telemetry-analytics-slices.md)
