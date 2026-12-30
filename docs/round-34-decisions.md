@@ -4,6 +4,7 @@
 |---|---|---|
 | Q356 | Owner feedback on WP12 study 219c1ce | Let users choose the visible elements under Settings → Layout rather than picking between nearly identical Chat, Focus, Workbench and Control Center levels. Studio and Journal are promising, not a selection. Compare the whole workday before choosing a direction. |
 | Q357 | Owner feedback on WP12 study c312632 | Retain Studio, Journal, Inbox, Board and Atlas. Drop Duet. Keep concurrent chats without a paired pane. An agent operating system is a discussion topic, not a decision to implement a new runtime. |
+| Q358 | Owner requested the Agent OS mockup | Combine the five Q357 views, Home and project navigation in one local study. Compare Minimal, Professional and Signature as visual directions, not separate products. No style chosen yet. |
 
 ## Amendments and boundaries
 
