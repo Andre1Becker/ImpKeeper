@@ -1,6 +1,6 @@
 # ADR 0203 — WP10 trace evidence gaps and retry reconciliation over retained rows
 
-- Status: proposed 2026-12-30 for beta D4 (WP10); fixture evidence recorded in [WP10 records 03](../packages/evidence/WP10/records-03.md#slice-proposal--d4-trace-wp0309-evidence-missing-evidence-and-retry-reconciliation); telemetry contract 6
+- Status: accepted (partial, fixture-backed) 2026-12-30 for beta D4 (WP10) under the standing owner approval; implemented in `7dff933`, implementation CI run 52694146517 passed on all four jobs, focused re-review approved (first review `block`, findings fixed in `7dff933`); fixture evidence recorded in [WP10 records 03](../packages/evidence/WP10/records-03.md#slice-proposal--d4-trace-wp0309-evidence-missing-evidence-and-retry-reconciliation); telemetry contract 6
 - Decision scope: WP10 beta D4; telemetry contract 5 to 6. No migration (schema 50 unchanged), no event type, no writer change, no UI or product API change.
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [beta routing](../work-plan/beta-routing.md), [ADR 0164](0164-wp10-out-of-order-clock-telemetry.md), [ADR 0187](0187-wp10-project-analytics-read-model.md)
 

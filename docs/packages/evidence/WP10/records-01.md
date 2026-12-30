@@ -32,6 +32,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP10 sl
 - [Accepted slice — provider-reported token usage evidence](records-02.md#accepted-slice--provider-reported-token-usage-evidence)
 - [Accepted slice — out-of-order effective-clock telemetry](records-02.md#accepted-slice--out-of-order-effective-clock-telemetry)
 - [Accepted slice — project analytics read model (fixture-backed)](evidence-04.md#accepted-slice--project-analytics-read-model-fixture-backed)
+- [Partial slice — D4 trace WP03–09 evidence, missing evidence and retry reconciliation (fixture-backed)](records-03.md#slice-proposal--d4-trace-wp0309-evidence-missing-evidence-and-retry-reconciliation)
 
 ## Result
 

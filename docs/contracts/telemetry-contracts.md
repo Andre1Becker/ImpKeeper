@@ -6,7 +6,7 @@
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
 | SQLite schema | `DB_SCHEMA_VERSION = 50` (migrations `0039`–`0049` from later packages, `0050_knowledge_experience.sql` from WP08 [ADR 0201](../adr/0201-wp08-experience-memory.md), `0040_compression_signals.sql` from WP07 [ADR 0181](../adr/0181-wp07-compression-compatibility.md), `0043_conversations.sql` from WP18 [ADR 0186](../adr/0186-wp18-conversation-core.md); schema 38 via `0038_task_forks.sql`, ADR 0179; schema 37 via `0037_task_impact_budget.sql`; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137) |
 | Owner | [WP10 Telemetry and analytics](../packages/WP10-telemetry-analytics.md) |
-| Latest change | Version 6, 2026-12-30, [ADR 0203](../adr/0203-wp10-trace-evidence-gaps-retry-reconciliation.md): derived count-only `missing_evidence` flags and `retry_reconciliation` partition in the usage report over retained task rows; no migration, event type or UI change |
+| Latest change | Version 6, 2026-12-30, [ADR 0203](../adr/0203-wp10-trace-evidence-gaps-retry-reconciliation.md): derived count-only `missing_evidence` flags and `retry_reconciliation` partition in the usage report over retained task rows; no migration, event type or UI change; accepted 2026-12-30 as partial (fixture-backed; [WP10 records 03](../packages/evidence/WP10/records-03.md)) |
 | History and evidence | [Version changelog](changelog/telemetry-contracts.md), [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
