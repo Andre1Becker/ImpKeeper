@@ -534,6 +534,8 @@ export function LiveWorkspace({
   const [pendingUnpair, setPendingUnpair] = useState(false);
   const [taskIdInput, setTaskIdInput] = useState('');
   const [goalInput, setGoalInput] = useState('');
+  const taskIdInputRef = useRef('');
+  const goalInputRef = useRef('');
   const [goalDraftLabel, setGoalDraftLabel] = useState<string | null>(null);
   const [pendingSubmit, setPendingSubmit] = useState<{ taskId: string; goal: string } | null>(null);
   const [writeError, setWriteError] = useState<string | null>(null);
@@ -666,7 +668,9 @@ export function LiveWorkspace({
     writeBusyRef.current = false;
     setWriteBusy(false);
     setPendingUnpair(false);
+    taskIdInputRef.current = '';
     setTaskIdInput('');
+    goalInputRef.current = '';
     setGoalInput('');
     setGoalDraftLabel(null);
     setPendingSubmit(null);
@@ -879,9 +883,11 @@ export function LiveWorkspace({
     resetWriteState();
     const storedGoal = readLiveGoalDraft(storage, project);
     if (storedGoal.ok) {
+      goalInputRef.current = storedGoal.value;
       setGoalInput(storedGoal.value);
       setGoalDraftLabel(null);
     } else {
+      goalInputRef.current = '';
       setGoalInput('');
       setGoalDraftLabel(storedGoal.label);
     }
@@ -1095,10 +1101,16 @@ export function LiveWorkspace({
       return;
     }
     const created = result.value;
-    setTaskIdInput('');
-    setGoalInput('');
-    const cleared = writeLiveGoalDraft(storage, project, '');
-    setGoalDraftLabel(cleared.ok ? null : cleared.label);
+    if (taskIdInputRef.current === taskId) {
+      taskIdInputRef.current = '';
+      setTaskIdInput('');
+    }
+    if (goalInputRef.current === goal) {
+      goalInputRef.current = '';
+      setGoalInput('');
+      const cleared = writeLiveGoalDraft(storage, project, '');
+      setGoalDraftLabel(cleared.ok ? null : cleared.label);
+    }
     const current = taskListRef.current;
     if (current === null || current.project_id !== project) {
       // The list was never loaded or belongs to another scope: refresh it
@@ -1243,7 +1255,13 @@ export function LiveWorkspace({
     setDraftLabel(written.ok ? null : written.label);
   };
 
+  const changeTaskId = (text: string) => {
+    taskIdInputRef.current = text;
+    setTaskIdInput(text);
+  };
+
   const changeGoal = (text: string) => {
+    goalInputRef.current = text;
     setGoalInput(text);
     if (connectedProject === null) {
       return;
@@ -2897,7 +2915,7 @@ export function LiveWorkspace({
                       value={taskIdInput}
                       autoComplete="off"
                       spellCheck={false}
-                      onChange={(event) => setTaskIdInput(event.target.value)}
+                      onChange={(event) => changeTaskId(event.target.value)}
                     />
                   </label>
                   <label className="sb-live-field">
