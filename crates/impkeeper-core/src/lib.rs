@@ -51,7 +51,7 @@ pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP10 derived task trace, labelled usage report, redacted
 /// export, CLI/retention and configurable retention policy contract (Round 10
 /// Q190).
-pub const TELEMETRY_CONTRACT_VERSION: u32 = 5;
+pub const TELEMETRY_CONTRACT_VERSION: u32 = 6;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

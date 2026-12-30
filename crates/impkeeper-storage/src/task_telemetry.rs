@@ -24,8 +24,9 @@ use impkeeper_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
     LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
     MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS,
-    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_CACHE_LABELS,
-    TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, MissingEvidenceRow,
+    RetryReconciliation, TELEMETRY_CACHE_LABELS, TELEMETRY_LABEL_ORDER,
+    TELEMETRY_MISSING_EVIDENCE_FLAGS, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
     TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryPruneReport,
     TelemetryRetentionPolicy, TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource,
     UsageReport, WaitingReasonTotal, trace_phase_for_status, validate_task_trace,
@@ -1498,28 +1499,73 @@ fn build_report(
     let mut confirmed_effects = 0u64;
     let mut rejected_effects = 0u64;
     let mut uncertain_effects = 0u64;
+    let mut effect_prepared = 0u64;
+    let mut effect_dispatched = 0u64;
+    let mut effect_results = 0u64;
+    let mut restart_recoveries = 0u64;
     for event in &data.events {
         match event.event_type {
             EventType::CheckpointSaved => checked_add(&mut checkpoints, 1)?,
             EventType::ContextRotated => checked_add(&mut rotations, 1)?,
             EventType::FailoverDecisionRecorded => checked_add(&mut failovers, 1)?,
-            EventType::EffectConfirmed => checked_add(&mut confirmed_effects, 1)?,
-            EventType::EffectRejected => checked_add(&mut rejected_effects, 1)?,
-            EventType::EffectUncertain => checked_add(&mut uncertain_effects, 1)?,
+            EventType::EffectPrepared => checked_add(&mut effect_prepared, 1)?,
+            EventType::EffectDispatched => checked_add(&mut effect_dispatched, 1)?,
+            EventType::EffectConfirmed => {
+                checked_add(&mut confirmed_effects, 1)?;
+                checked_add(&mut effect_results, 1)?;
+            }
+            EventType::EffectRejected => {
+                checked_add(&mut rejected_effects, 1)?;
+                checked_add(&mut effect_results, 1)?;
+            }
+            EventType::EffectUncertain => {
+                checked_add(&mut uncertain_effects, 1)?;
+                checked_add(&mut effect_results, 1)?;
+            }
+            EventType::EffectReconciled | EventType::EffectCompensated => {
+                checked_add(&mut effect_results, 1)?
+            }
+            EventType::RestartRecoveryRecorded => checked_add(&mut restart_recoveries, 1)?,
             _ => {}
         }
     }
 
-    // Attempt counts.
+    // Attempt partition: every attempt has exactly one mode, so the four mode
+    // counts sum to `attempts` and no attempt is counted twice.
+    let step_attempts: BTreeSet<u32> = data
+        .step_outcomes
+        .iter()
+        .map(|outcome| outcome.attempt)
+        .collect();
     let mut attempts = 0u64;
+    let mut initial_attempts = 0u64;
     let mut retries = 0u64;
     let mut restarts = 0u64;
+    let mut handover_attempts = 0u64;
+    let mut attempts_without_close = 0u64;
+    let mut attempts_without_step = 0u64;
     for attempt in &data.attempts {
         checked_add(&mut attempts, 1)?;
         match attempt.mode.as_str() {
+            "initial" => checked_add(&mut initial_attempts, 1)?,
             "retry" => checked_add(&mut retries, 1)?,
             "restart" => checked_add(&mut restarts, 1)?,
+            "handover" => checked_add(&mut handover_attempts, 1)?,
             _ => {}
+        }
+        if attempt.ended_at.is_none() {
+            checked_add(&mut attempts_without_close, 1)?;
+        }
+        if !step_attempts.contains(&attempt.attempt_number) {
+            checked_add(&mut attempts_without_step, 1)?;
+        }
+    }
+    let handover_records = u64::try_from(data.handovers.len())
+        .map_err(|_| StorageError::Quota("telemetry_overflow"))?;
+    let mut retrying_transitions = 0u64;
+    for transition in &timeline.transitions {
+        if transition.status == TaskStatus::Retrying {
+            checked_add(&mut retrying_transitions, 1)?;
         }
     }
 
@@ -1591,6 +1637,42 @@ fn build_report(
         })
         .collect();
 
+    // Missing evidence: count-only flags where expected evidence is absent.
+    // Effect results include explicitly uncertain outcomes; reconciled and
+    // compensated results also resolve a started effect.
+    let effect_without_result = effect_prepared
+        .max(effect_dispatched)
+        .saturating_sub(effect_results);
+    let missing_counts = [
+        attempts_without_close,
+        attempts_without_step,
+        effect_without_result,
+        handover_attempts.saturating_sub(handover_records),
+        handover_records.saturating_sub(handover_attempts),
+        u64::from(task_outcome.label == TelemetryLabel::Unknown),
+    ];
+    let missing_evidence = TELEMETRY_MISSING_EVIDENCE_FLAGS
+        .iter()
+        .zip(missing_counts)
+        .map(|(flag, count)| MissingEvidenceRow {
+            flag: (*flag).to_string(),
+            count: LabelledCount::calculated(count),
+        })
+        .collect();
+
+    let retry_reconciliation = RetryReconciliation {
+        attempts: LabelledCount::calculated(attempts),
+        initial_attempts: LabelledCount::calculated(initial_attempts),
+        retry_attempts: LabelledCount::calculated(retries),
+        restart_attempts: LabelledCount::calculated(restarts),
+        handover_attempts: LabelledCount::calculated(handover_attempts),
+        handover_records: LabelledCount::calculated(handover_records),
+        failover_decisions: LabelledCount::calculated(failovers),
+        failure_outcomes: LabelledCount::calculated(errors),
+        restart_recoveries: LabelledCount::calculated(restart_recoveries),
+        retrying_transitions: LabelledCount::calculated(retrying_transitions),
+    };
+
     let report = UsageReport {
         contract_version: TELEMETRY_CONTRACT_VERSION,
         project_id: project_id.to_string(),
@@ -1626,6 +1708,8 @@ fn build_report(
         subagent_open: LabelledCount::calculated(subagent_open),
         subagent_aggregate_seconds,
         subagent_parallel_seconds,
+        missing_evidence,
+        retry_reconciliation,
     };
     validate_usage_report(&report).map_err(|_| StorageError::Quota("telemetry_payload"))?;
     Ok(report)
@@ -2085,7 +2169,7 @@ impl Database {
     }
 
     /// Project analytics read model over the retained rows of one project's
-    /// tasks (telemetry contract 5). Reads one consistent snapshot; writes
+    /// tasks (telemetry contract 6). Reads one consistent snapshot; writes
     /// nothing and invokes no provider.
     pub fn project_analytics_read_model(
         &self,

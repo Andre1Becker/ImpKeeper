@@ -10,7 +10,7 @@ Beta D4 asks that WP03–09 be traceable from request to effect to recovery, tha
 
 ## Decision
 
-- Keep every new value derived on request in the existing read path from retained rows; add `UsageReport.missing_evidence` (fixed-order rows `attempt_without_close`, `attempt_without_step_outcome`, `effect_without_result`, `handover_attempt_without_record`, `handover_record_without_attempt`, `task_without_terminal_outcome`, each a `flag` and a `calculated` count) and `UsageReport.retry_reconciliation` (the attempt-mode partition plus the separate per-boundary signals `handover_records`, `failover_decisions`, `failure_outcomes`, `restart_recoveries` and `retrying_transitions`).
+- Keep every new value derived on request in the existing read path from retained rows; add `UsageReport.missing_evidence` (fixed-order rows `attempt_without_close`, `attempt_without_step_outcome`, `effect_without_result`, `handover_attempt_without_record`, `handover_record_without_attempt`, `task_without_terminal_outcome`, each a `flag` and a `calculated` count) and `UsageReport.retry_reconciliation` (the attempt-mode partition plus the separate per-boundary signals `handover_records`, `failover_decisions`, `failure_outcomes`, `restart_recoveries` and `retrying_transitions`). `attempt_without_step_outcome` is literal and all-attempt: every attempt with no `step_outcomes` row of the task counts, including a healthy completed attempt, and because the only production step-outcome writer records `compression` outcomes the flag reads `1` for nearly every live attempt (failed-attempt scoping is carried forward). `restart_recoveries` reads `restart_recovery_recorded` events, which no writer emits today (only readers exist), so it is always `0` on live and fixture paths and is proven only by a directly inserted retained event in a storage test.
 - Count effects at count level: started effects are `max(effect_prepared, effect_dispatched)` and results are `effect_confirmed + effect_rejected + effect_uncertain + effect_reconciled + effect_compensated`, saturating at zero. Do not read the journal table into the report.
 - Enforce the retry partition fail-closed in core validation: `attempts = initial_attempts + retry_attempts + restart_attempts + handover_attempts` and agreement with `UsageReport.attempts`, `.retries` and `.restarts`; boundary signals stay separate counts and are never added into the retry count.
 - Keep counts over retained rows only; a `0` flag means no matching retained row, not a claim about pruned or unrecorded activity. Add no schema, event type, writer change or new stream.
@@ -21,6 +21,10 @@ Beta D4 asks that WP03–09 be traceable from request to effect to recovery, tha
 - Effect reconciliation is count-level, not per-effect identity, until a report reads a task-scoped effect identity join.
 - Retention pruning can lower a flag to zero without reconstructing the absent row; the report stays honest because flags share the report's retained-row scope.
 - Existing reports from contract 6 carry two additional keys in JSON, export and human output; consumers of contract 5 must bump.
+- `attempt_without_step_outcome` stays the literal all-attempt definition and over-reports on live attempts until it is scoped to failed attempts or richer step-outcome writers exist (carried forward).
+- `restart_recoveries` is always `0` today because no writer emits `restart_recovery_recorded`; adding a writer is carried forward.
+- `live-report.sh` `canonical_fields` is left unchanged, so the live report does not diff-classify the two new sections (carried forward).
+- D4 is recorded partial (fixture-backed): the row's headline trace from request to effect and recovery is not met because request/turn linkage cannot be established from the retained ledger; the narrower missing-evidence and retry-reconciliation wiring is proven by fixtures and storage/CLI tests and the remainder is carried forward.
 
 ## Alternatives rejected
 

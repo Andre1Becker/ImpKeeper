@@ -1743,7 +1743,7 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 5);
+    assert_eq!(out["telemetry_contract_version"], 6);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     assert_eq!(out["trace_entries"], 30);
     for key in [
@@ -1758,6 +1758,38 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         "retention_ok",
         "retention_policy_ok",
         "deletion_audit_ok",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}
+
+#[test]
+fn trace_evidence_fixture_proves_missing_evidence_retries_and_label_separation() {
+    let output = impkeeper()
+        .args(["orchestrator-fixture", "--scenario", "trace-evidence"])
+        .output()
+        .expect("run trace-evidence fixture");
+    let canary = b"fixture-trace-evidence-canary-wp10";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(out["telemetry_contract_version"], 6);
+    assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
+    for key in [
+        "trace_ok",
+        "evidence_ok",
+        "retry_ok",
+        "labels_ok",
+        "read_only_ok",
+        "isolation_ok",
+        "refusal_ok",
+        "canary_absent",
     ] {
         assert_eq!(out[key], true, "{key}");
     }
@@ -2829,7 +2861,7 @@ fn analytics_report_fixture_proves_labelled_windows_filters_and_isolation() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 5);
+    assert_eq!(out["telemetry_contract_version"], 6);
     assert_eq!(out["schema_version"], impkeeper_core::DB_SCHEMA_VERSION);
     for key in [
         "categories_ok",

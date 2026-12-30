@@ -1,5 +1,5 @@
 //! WP10 project analytics read model command (`impkeeper analytics-report`,
-//! telemetry contract 5). Opens an existing SQLite database read-only, never
+//! telemetry contract 6). Opens an existing SQLite database read-only, never
 //! creates or migrates one, writes nothing and makes no network or provider
 //! call.
 

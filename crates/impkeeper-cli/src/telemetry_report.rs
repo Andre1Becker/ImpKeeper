@@ -1,5 +1,5 @@
 //! WP10 fixture-backed telemetry CLI read and redacted export command
-//! (`impkeeper usage-report`, telemetry contract 5). Every mode opens an
+//! (`impkeeper usage-report`, telemetry contract 6). Every mode opens an
 //! existing SQLite database read-only, never creates or migrates one, writes
 //! nothing to the database and makes no network or provider call. The only
 //! write is the explicit `--export` file after all validation and redaction
@@ -212,6 +212,56 @@ fn render_usage_report(report: &UsageReport) -> String {
         ),
     ] {
         out.push_str(&format!("{name}: {}\n", fmt_labelled_count(value)));
+    }
+    out.push_str("missing_evidence:\n");
+    for row in &report.missing_evidence {
+        out.push_str(&format!(
+            "  {}: {}\n",
+            row.flag,
+            fmt_labelled_count(&row.count)
+        ));
+    }
+    out.push_str("retry_reconciliation:\n");
+    for (name, value) in [
+        ("attempts", &report.retry_reconciliation.attempts),
+        (
+            "initial_attempts",
+            &report.retry_reconciliation.initial_attempts,
+        ),
+        (
+            "retry_attempts",
+            &report.retry_reconciliation.retry_attempts,
+        ),
+        (
+            "restart_attempts",
+            &report.retry_reconciliation.restart_attempts,
+        ),
+        (
+            "handover_attempts",
+            &report.retry_reconciliation.handover_attempts,
+        ),
+        (
+            "handover_records",
+            &report.retry_reconciliation.handover_records,
+        ),
+        (
+            "failover_decisions",
+            &report.retry_reconciliation.failover_decisions,
+        ),
+        (
+            "failure_outcomes",
+            &report.retry_reconciliation.failure_outcomes,
+        ),
+        (
+            "restart_recoveries",
+            &report.retry_reconciliation.restart_recoveries,
+        ),
+        (
+            "retrying_transitions",
+            &report.retry_reconciliation.retrying_transitions,
+        ),
+    ] {
+        out.push_str(&format!("  {name}: {}\n", fmt_labelled_count(value)));
     }
     out
 }

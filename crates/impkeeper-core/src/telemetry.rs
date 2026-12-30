@@ -1,4 +1,4 @@
-//! WP10 telemetry contract 5: project analytics read model, derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 6: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
 //! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
@@ -77,6 +77,16 @@ pub const TELEMETRY_STEP_KINDS: [&str; 8] = [
     "narration",
     "compression",
     "spend",
+];
+
+/// Fixed missing-evidence flag order of the usage report.
+pub const TELEMETRY_MISSING_EVIDENCE_FLAGS: [&str; 6] = [
+    "attempt_without_close",
+    "attempt_without_step_outcome",
+    "effect_without_result",
+    "handover_attempt_without_record",
+    "handover_record_without_attempt",
+    "task_without_terminal_outcome",
 ];
 
 /// True when `value` is a bounded telemetry token: 1..=`max_chars` ASCII
@@ -744,6 +754,63 @@ impl CostUsageReport {
     }
 }
 
+/// One missing-evidence flag row: a fixed flag and the calculated count of
+/// retained rows where the expected evidence is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissingEvidenceRow {
+    pub flag: String,
+    pub count: LabelledCount,
+}
+
+/// Count-only retry reconciliation of one task: the attempt-mode partition
+/// plus the separate per-boundary retry signals. Every attempt has exactly one
+/// mode, so the four mode counts partition `attempts` and are never double
+/// counted across retry, restart and handover; the boundary signals are
+/// separate counts and are never added into the retry count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryReconciliation {
+    pub attempts: LabelledCount,
+    pub initial_attempts: LabelledCount,
+    pub retry_attempts: LabelledCount,
+    pub restart_attempts: LabelledCount,
+    pub handover_attempts: LabelledCount,
+    pub handover_records: LabelledCount,
+    pub failover_decisions: LabelledCount,
+    pub failure_outcomes: LabelledCount,
+    pub restart_recoveries: LabelledCount,
+    pub retrying_transitions: LabelledCount,
+}
+
+impl RetryReconciliation {
+    fn validate(&self) -> Result<(), &'static str> {
+        let attempts = validate_summary_count(&self.attempts)?;
+        let initial = validate_summary_count(&self.initial_attempts)?;
+        let retry = validate_summary_count(&self.retry_attempts)?;
+        let restart = validate_summary_count(&self.restart_attempts)?;
+        let handover = validate_summary_count(&self.handover_attempts)?;
+        let partition = initial
+            .checked_add(retry)
+            .and_then(|sum| sum.checked_add(restart))
+            .and_then(|sum| sum.checked_add(handover))
+            .ok_or("telemetry_report")?;
+        if partition != attempts {
+            return Err("telemetry_report");
+        }
+        for count in [
+            &self.handover_records,
+            &self.failover_decisions,
+            &self.failure_outcomes,
+            &self.restart_recoveries,
+            &self.retrying_transitions,
+        ] {
+            validate_summary_count(count)?;
+        }
+        Ok(())
+    }
+}
+
 /// Labelled usage report of one project task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -781,6 +848,11 @@ pub struct UsageReport {
     pub subagent_open: LabelledCount,
     pub subagent_aggregate_seconds: LabelledCount,
     pub subagent_parallel_seconds: LabelledCount,
+    /// Fixed-order count-only flags where expected evidence is absent over the
+    /// retained rows.
+    pub missing_evidence: Vec<MissingEvidenceRow>,
+    /// Attempt-mode partition and per-boundary retry signals.
+    pub retry_reconciliation: RetryReconciliation,
 }
 
 fn validate_summary_count(count: &LabelledCount) -> Result<u64, &'static str> {
@@ -921,6 +993,22 @@ impl UsageReport {
             return Err("telemetry_report");
         }
         if self.subagent_spans.value == Some(0) && !subagent_unknown {
+            return Err("telemetry_report");
+        }
+        if self.missing_evidence.len() != TELEMETRY_MISSING_EVIDENCE_FLAGS.len() {
+            return Err("telemetry_report");
+        }
+        for (index, row) in self.missing_evidence.iter().enumerate() {
+            if row.flag != TELEMETRY_MISSING_EVIDENCE_FLAGS[index] {
+                return Err("telemetry_report");
+            }
+            let _ = validate_summary_count(&row.count)?;
+        }
+        self.retry_reconciliation.validate()?;
+        if self.retry_reconciliation.attempts.value != self.attempts.value
+            || self.retry_reconciliation.retry_attempts.value != self.retries.value
+            || self.retry_reconciliation.restart_attempts.value != self.restarts.value
+        {
             return Err("telemetry_report");
         }
         Ok(())
@@ -1709,6 +1797,25 @@ mod tests {
             subagent_open: LabelledCount::calculated(0),
             subagent_aggregate_seconds: LabelledCount::unknown(),
             subagent_parallel_seconds: LabelledCount::unknown(),
+            missing_evidence: TELEMETRY_MISSING_EVIDENCE_FLAGS
+                .iter()
+                .map(|flag| MissingEvidenceRow {
+                    flag: (*flag).to_string(),
+                    count: LabelledCount::calculated(0),
+                })
+                .collect(),
+            retry_reconciliation: RetryReconciliation {
+                attempts: LabelledCount::calculated(1),
+                initial_attempts: LabelledCount::calculated(1),
+                retry_attempts: LabelledCount::calculated(0),
+                restart_attempts: LabelledCount::calculated(0),
+                handover_attempts: LabelledCount::calculated(0),
+                handover_records: LabelledCount::calculated(0),
+                failover_decisions: LabelledCount::calculated(0),
+                failure_outcomes: LabelledCount::calculated(0),
+                restart_recoveries: LabelledCount::calculated(0),
+                retrying_transitions: LabelledCount::calculated(0),
+            },
         }
     }
 
@@ -2389,6 +2496,54 @@ mod tests {
         assert_eq!(validate_usage_report(&report), Ok(()));
         report.subagent_aggregate_seconds = LabelledCount::unknown();
         assert_eq!(validate_usage_report(&report), Err("telemetry_report"));
+    }
+
+    #[test]
+    fn report_validation_enforces_missing_evidence_flags_and_retry_partition() {
+        let report = minimal_report();
+        assert_eq!(validate_usage_report(&report), Ok(()));
+
+        // Fixed flag order, six calculated rows only.
+        let mut bad = report.clone();
+        bad.missing_evidence[0].flag = "unknown_flag".to_string();
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = report.clone();
+        bad.missing_evidence.truncate(5);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = report.clone();
+        bad.missing_evidence.swap(0, 1);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = report.clone();
+        bad.missing_evidence[2].count = LabelledCount::unknown();
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = report.clone();
+        bad.missing_evidence[2].count.label = TelemetryLabel::Measured;
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+
+        // The partition must equal attempts and agree with the report counts.
+        let mut bad = report.clone();
+        bad.retry_reconciliation.initial_attempts = LabelledCount::calculated(0);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = report.clone();
+        bad.retry_reconciliation.attempts = LabelledCount::calculated(2);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut good = report.clone();
+        good.attempts = LabelledCount::calculated(2);
+        good.retries = LabelledCount::calculated(1);
+        good.retry_reconciliation.attempts = LabelledCount::calculated(2);
+        good.retry_reconciliation.initial_attempts = LabelledCount::calculated(1);
+        good.retry_reconciliation.retry_attempts = LabelledCount::calculated(1);
+        good.retry_reconciliation.failure_outcomes = LabelledCount::calculated(3);
+        assert_eq!(validate_usage_report(&good), Ok(()));
+        let mut bad = good.clone();
+        bad.retries = LabelledCount::calculated(0);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = good.clone();
+        bad.restarts = LabelledCount::calculated(1);
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
+        let mut bad = good.clone();
+        bad.retry_reconciliation.failure_outcomes = LabelledCount::unknown();
+        assert_eq!(validate_usage_report(&bad), Err("telemetry_report"));
     }
 
     #[test]

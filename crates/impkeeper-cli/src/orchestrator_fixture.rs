@@ -47,8 +47,9 @@ use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_core::telemetry::{
     ANALYTICS_CATEGORY_ORDER, AnalyticsCategory, AnalyticsFilter, AnalyticsFilterDimension,
     AnalyticsMetricId, AnalyticsRequest, AnalyticsWindow, LabelledCount, MAX_TELEMETRY_PRUNE_ROWS,
-    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, TracePhase,
-    telemetry_retention_cutoff, validate_telemetry_retention_policy,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT,
+    TELEMETRY_MISSING_EVIDENCE_FLAGS, TracePhase, telemetry_retention_cutoff,
+    validate_telemetry_retention_policy,
 };
 use impkeeper_knowledge::{
     FixtureSemanticScorer, IndexTelemetryAction, IndexTelemetryDraft, InvalidationReason,
@@ -173,6 +174,7 @@ pub enum Scenario {
     HandoverContinuity,
     ActivityAchievements,
     TraceUsage,
+    TraceEvidence,
     AnalyticsReport,
 }
 
@@ -518,6 +520,7 @@ pub fn run(
         Scenario::HandoverContinuity => handover_continuity(),
         Scenario::ActivityAchievements => activity_achievements(),
         Scenario::TraceUsage => trace_usage(),
+        Scenario::TraceEvidence => trace_evidence(),
         Scenario::AnalyticsReport => analytics_report(),
     }
 }
@@ -20545,5 +20548,620 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("retention_ok".into(), json!(retention_ok));
     out.insert("retention_policy_ok".into(), json!(retention_policy_ok));
     out.insert("deletion_audit_ok".into(), json!(deletion_audit_ok));
+    Ok(Value::Object(out))
+}
+
+/// Beta D4: trace WP03-09 evidence from request to effect and recovery,
+/// missing-evidence flags with positive controls, retry reconciliation without
+/// double counting and separate usage labels over one fixture task.
+fn trace_evidence() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "evidence-task";
+    const CANARY: &str = "fixture-trace-evidence-canary-wp10";
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("trace-evidence.sqlite");
+    let clock = TelemetryClock::new(NOW);
+    let redactor = Redactor::new([CANARY])?;
+    let empty = Redactor::empty();
+    let mut random = DeterministicRandom::new(7);
+    let mut orch = Orchestrator::open(&db_path, &clock, &mut random)?;
+
+    // t0: queued task with the initial attempt.
+    clock.at(NOW);
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &empty)?;
+
+    // t1: claim attempt 1.
+    clock.at(NOW + 10);
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 3600, &clock, &empty)?
+        .ok_or("claim missing")?;
+
+    // t2: WP04 tool call and failed step outcome.
+    clock.at(NOW + 20);
+    for (kind, fingerprint, step) in [
+        (StepKind::ToolCall, "fp-tool-1", 1),
+        (StepKind::Failure, "fp-fail-1", 2),
+    ] {
+        let fence = DelegationFence::from_claim(&claim)?;
+        let result = orch.record_step_outcome(
+            StepOutcomeInput {
+                fence,
+                kind,
+                fingerprint,
+                step,
+            },
+            &clock,
+            &empty,
+        )?;
+        if result.stop.is_some() {
+            return Err("unexpected loop stop".into());
+        }
+    }
+
+    // t3: one confirmed effect and one dispatched effect without a result.
+    clock.at(NOW + 30);
+    let payload = json!({"target": "fixture-tool", "argument": "value"});
+    for (idem_key, effect_id) in [("effect-a", "effect-a"), ("effect-b", "effect-b")] {
+        orch.database_mut().prepare_effect(
+            &NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key,
+                effect_id,
+                payload: &payload,
+            },
+            &clock,
+            &empty,
+        )?;
+        orch.database_mut()
+            .mark_dispatched(idem_key, &clock, &empty)?;
+    }
+    orch.database_mut()
+        .confirm_effect("effect-a", &json!({"status": "ok"}), &clock, &empty)?;
+
+    // t4: WP03/WP06 evidence in all five usage labels.
+    clock.at(NOW + 40);
+    let eur_pricing = || PricingSnapshotDraft {
+        version: "pricing-2026-12",
+        currency: "EUR",
+        rates: TelemetryPricingRates {
+            input_micros_per_million: 2_000_000,
+            output_micros_per_million: 8_000_000,
+            cache_read_micros_per_million: 500_000,
+            cache_write_micros_per_million: 1_000_000,
+        },
+    };
+    let usd_pricing = PricingSnapshotDraft {
+        version: "pricing-usd",
+        currency: "USD",
+        rates: TelemetryPricingRates {
+            input_micros_per_million: 1,
+            output_micros_per_million: 1,
+            cache_read_micros_per_million: 1,
+            cache_write_micros_per_million: 1,
+        },
+    };
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000),
+                output_tokens: Some(100),
+                reasoning_tokens: Some(20),
+                cache_read_tokens: Some(200),
+                cache_write_tokens: Some(50),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(7_500),
+            pricing: Some(eur_pricing()),
+            note: Some("fixture provider report"),
+        },
+        &clock,
+        &empty,
+    )?;
+    // t4: WP03/WP06 evidence in all five usage labels; a calculated cost
+    // record carries provider-reported tokens with a computed cost.
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000),
+                output_tokens: Some(1_000),
+                reasoning_tokens: Some(500),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::Calculated,
+            cost_micros: None,
+            pricing: Some(eur_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::Estimated,
+            tokens: TelemetryTokens {
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                reasoning_tokens: None,
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::Estimated,
+            cost_micros: Some(42),
+            pricing: Some(eur_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::Measured,
+            tokens: TelemetryTokens {
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                reasoning_tokens: None,
+                cache_read_tokens: Some(10),
+                cache_write_tokens: Some(0),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::Measured,
+            cost_micros: Some(5),
+            pricing: Some(usd_pricing),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens::default(),
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    // A canary in a note fails closed and writes no event.
+    let canary_label = error_label(orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(10),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(7),
+            pricing: Some(eur_pricing()),
+            note: Some(CANARY),
+        },
+        &clock,
+        &redactor,
+    ));
+
+    // t4b: WP07 cache observation and WP06 failover decision boundary rows.
+    clock.at(NOW + 45);
+    let prefix = "a".repeat(64);
+    orch.record_cache_observation(
+        CacheObservationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            actor: "owner",
+            prefix_sha256: &prefix,
+            measurement: CacheMeasurementInput {
+                reported: Some(ProviderCacheReport {
+                    cache_read_tokens: 60,
+                    cache_write_tokens: 20,
+                    uncached_input_tokens: 20,
+                }),
+                estimated_input_tokens: None,
+            },
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Balanced,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("anthropic"),
+            selected_model: Some("claude-fixture"),
+            selected_effort: Some("medium"),
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "fixture failover",
+        },
+        &clock,
+        &empty,
+    )?;
+
+    // t5: pause, checkpoint, context snapshot and handover.
+    clock.at(NOW + 50);
+    let version = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.database_mut()
+        .pause_task(PROJECT, TASK, version, &clock, &empty)?;
+    clock.at(NOW + 60);
+    let entries = [ContextEntryDraft {
+        kind: "instructions",
+        content: "fixture context entry",
+    }];
+    orch.database_mut().record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            entries: &entries,
+            loss_notes: &[],
+        },
+        &clock,
+        &empty,
+    )?;
+    clock.at(NOW + 61);
+    let checkpoint = CheckpointDraft::minimal(2, "trace-evidence task", "finish");
+    orch.checkpoint(PROJECT, TASK, &checkpoint, &clock, &empty)?;
+    clock.at(NOW + 70);
+    let checkpoint_version = orch
+        .database()
+        .latest_checkpoint_version(PROJECT, TASK)?
+        .ok_or("missing checkpoint")?
+        .version;
+    let version = orch.database().get_task(PROJECT, TASK)?.version;
+    let handover = orch.handover_task(
+        HandoverDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: version,
+            kind: "provider_change",
+            source_provider: "openai",
+            source_model: "source-model",
+            target_provider: "anthropic",
+            target_model: "target-model",
+            source_session: "host-session-a",
+            target_session: "host-session-b",
+            checkpoint_version,
+            context_version: 1,
+            target_context_tokens: Some(8192),
+            actor: "owner",
+            note: "fixture handover",
+        },
+        &clock,
+        &empty,
+    )?;
+    if handover.attempt.attempt_number != 2 {
+        return Err("unexpected handover attempt".into());
+    }
+
+    // t6: claim attempt 2, one tool call, then fail the attempt.
+    clock.at(NOW + 80);
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 3600, &clock, &empty)?
+        .ok_or("second claim missing")?;
+    clock.at(NOW + 85);
+    let fence = DelegationFence::from_claim(&claim)?;
+    orch.record_step_outcome(
+        StepOutcomeInput {
+            fence,
+            kind: StepKind::ToolCall,
+            fingerprint: "fp-tool-2",
+            step: 1,
+        },
+        &clock,
+        &empty,
+    )?;
+    clock.at(NOW + 90);
+    orch.finish(
+        &FinishRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: claim.task.version,
+            proof: LeaseProof {
+                owner: "worker-1",
+                lease_epoch: claim.lease.lease_epoch,
+            },
+            outcome: FinishOutcome::Failed {
+                reason: "fixture_failure",
+            },
+        },
+        &clock,
+        &empty,
+    )?;
+
+    // t7: retry (recovery path), claim attempt 3 and complete the task.
+    clock.at(NOW + 95);
+    let version = orch.database().get_task(PROJECT, TASK)?.version;
+    let retried = orch
+        .database_mut()
+        .retry_task(PROJECT, TASK, version, None, &clock, &empty)?;
+    if retried.attempt != 3 {
+        return Err("unexpected retry attempt".into());
+    }
+    clock.at(NOW + 100);
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 3600, &clock, &empty)?
+        .ok_or("third claim missing")?;
+    clock.at(NOW + 110);
+    orch.finish(
+        &FinishRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: claim.task.version,
+            proof: LeaseProof {
+                owner: "worker-1",
+                lease_epoch: claim.lease.lease_epoch,
+            },
+            outcome: FinishOutcome::Completed,
+        },
+        &clock,
+        &empty,
+    )?;
+
+    let task_before = orch.database().get_task(PROJECT, TASK)?;
+    let events_before = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let summary_before = orch.cost_evidence_summary(PROJECT)?;
+    let probe = rusqlite::Connection::open(&db_path)?;
+    let state_counts = |conn: &rusqlite::Connection| -> rusqlite::Result<(i64, i64, i64, i64)> {
+        conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM events),
+                    (SELECT COALESCE(MAX(seq), 0) FROM events),
+                    (SELECT COUNT(*) FROM audit_log),
+                    (SELECT COALESCE(MAX(seq), 0) FROM audit_log)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+    };
+    let counts_before = state_counts(&probe)?;
+    let trace = orch.task_trace(PROJECT, TASK, MAX_TELEMETRY_TRACE_LIMIT)?;
+    let report = orch.task_usage_report(PROJECT, TASK)?;
+    let export = orch.export_task_telemetry(PROJECT, TASK, MAX_TELEMETRY_TRACE_LIMIT, &redactor)?;
+    let serialized = serde_json::to_string(&export)?;
+    let task_after = orch.database().get_task(PROJECT, TASK)?;
+    let events_after = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let summary_after = orch.cost_evidence_summary(PROJECT)?;
+    let counts_after = state_counts(&probe)?;
+    drop(probe);
+
+    // Trace: request evidence -> effect -> recovery, all task-linked.
+    let cost_entries: Vec<_> = trace
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "cost_evidence_recorded")
+        .collect();
+    let trace_ok = trace.contract_version == TELEMETRY_CONTRACT_VERSION
+        && !trace.entries.is_empty()
+        && cost_entries.len() == 5
+        && cost_entries.iter().all(|entry| {
+            entry.correlation.attempt == Some(1)
+                && entry.correlation.project_id == PROJECT
+                && entry.correlation.task_id == TASK
+                && entry.correlation.request.is_none()
+                && entry.correlation.workflow.is_none()
+        })
+        && trace
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "effect_confirmed" && entry.correlation.attempt == Some(1))
+        && trace.entries.iter().any(|entry| {
+            entry.correlation.tool.as_deref() == Some("fp-tool-1")
+                && entry.correlation.attempt == Some(1)
+        })
+        && trace.entries.iter().any(|entry| {
+            entry.kind == "task_handover_recorded"
+                && entry.correlation.session.as_deref() == Some("host-session-b")
+        })
+        && trace
+            .entries
+            .iter()
+            .any(|entry| entry.source_ref == "attempt:2:opened")
+        && trace
+            .entries
+            .iter()
+            .any(|entry| entry.source_ref == "attempt:3:opened")
+        && trace.entries.iter().any(|entry| {
+            entry.kind == "task_status_changed" && entry.correlation.phase == TracePhase::Terminal
+        });
+
+    // Missing-evidence flags in fixed order with positive controls.
+    let flag = |name: &str| -> Option<u64> {
+        report
+            .missing_evidence
+            .iter()
+            .find(|row| row.flag == name)
+            .and_then(|row| row.count.value)
+    };
+    let evidence_ok = report.missing_evidence.len() == 6
+        && report
+            .missing_evidence
+            .iter()
+            .zip(TELEMETRY_MISSING_EVIDENCE_FLAGS)
+            .all(|(row, expected)| {
+                row.flag == expected
+                    && row.count.label == TelemetryLabel::Calculated
+                    && row.count.value.is_some()
+            })
+        && flag("attempt_without_close") == Some(0)
+        && flag("attempt_without_step_outcome") == Some(1)
+        && flag("effect_without_result") == Some(1)
+        && flag("handover_attempt_without_record") == Some(0)
+        && flag("handover_record_without_attempt") == Some(0)
+        && flag("task_without_terminal_outcome") == Some(0)
+        && report.confirmed_effects.value == Some(1)
+        && report.cache_hit_rate_percent.value == Some(75);
+
+    // Retry reconciliation: one partition, boundary counts separate.
+    let retry = &report.retry_reconciliation;
+    let retry_ok = retry.attempts.value == Some(3)
+        && retry.initial_attempts.value == Some(1)
+        && retry.retry_attempts.value == Some(1)
+        && retry.restart_attempts.value == Some(0)
+        && retry.handover_attempts.value == Some(1)
+        && retry.handover_records.value == Some(1)
+        && retry.failover_decisions.value == Some(1)
+        && retry.failure_outcomes.value == Some(1)
+        && retry.restart_recoveries.value == Some(0)
+        && retry.retrying_transitions.value == Some(0)
+        && report.attempts.value == retry.attempts.value
+        && report.retries.value == Some(1)
+        && report.restarts.value == Some(0)
+        && retry.attempts.value
+            == retry
+                .initial_attempts
+                .value
+                .zip(retry.retry_attempts.value)
+                .zip(retry.restart_attempts.value)
+                .zip(retry.handover_attempts.value)
+                .map(|(((a, b), c), d)| a + b + c + d);
+
+    // Labels stay separate; unknown carries no sums and no cost bucket.
+    let token_row = |label: TelemetryLabel| {
+        report
+            .token_totals
+            .iter()
+            .find(|row| row.label == label)
+            .ok_or("token row missing")
+    };
+    let unknown_tokens = token_row(TelemetryLabel::Unknown)?;
+    let labels_ok = token_row(TelemetryLabel::Measured)?.records == 1
+        && token_row(TelemetryLabel::ProviderReported)?.records == 2
+        && token_row(TelemetryLabel::Calculated)?.records == 0
+        && token_row(TelemetryLabel::Calculated)?
+            .input_tokens
+            .is_none()
+        && token_row(TelemetryLabel::Estimated)?.records == 1
+        && unknown_tokens.records == 1
+        && unknown_tokens.input_tokens.is_none()
+        && unknown_tokens.output_tokens.is_none()
+        && unknown_tokens.reasoning_tokens.is_none()
+        && unknown_tokens.cache_read_tokens.is_none()
+        && unknown_tokens.cache_write_tokens.is_none()
+        && unknown_tokens.uncached_tokens.is_none()
+        && token_row(TelemetryLabel::Measured)?.input_tokens == Some(100)
+        && token_row(TelemetryLabel::ProviderReported)?.input_tokens == Some(2_000)
+        && token_row(TelemetryLabel::Estimated)?.input_tokens == Some(10)
+        && report.cost.buckets.len() == 4
+        && report
+            .cost
+            .buckets
+            .iter()
+            .all(|bucket| bucket.label != TelemetryLabel::Unknown)
+        && report
+            .cost
+            .records_by_label
+            .iter()
+            .all(|row| row.records == 1);
+
+    let read_only_ok = task_before == task_after
+        && events_before == events_after
+        && summary_before == summary_after
+        && counts_before == counts_after;
+
+    // Project isolation: another project's evidence never contributes.
+    orch.database_mut()
+        .create_task("project-b", "other-task", &clock, &empty)?;
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: "project-b",
+            task_id: "other-task",
+            token_label: TelemetryLabel::Measured,
+            tokens: TelemetryTokens {
+                input_tokens: Some(9_999),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::Measured,
+            cost_micros: Some(9_999),
+            pricing: Some(eur_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    let report_isolated = orch.task_usage_report(PROJECT, TASK)?;
+    let isolation_ok = report_isolated == report
+        && error_label(orch.task_usage_report("project-b", TASK)) == "project_mismatch";
+
+    let refusal_ok = canary_label == "telemetry_redaction"
+        && error_label(orch.task_trace(PROJECT, TASK, 0)) == "telemetry_limit"
+        && error_label(orch.task_trace("bad project!", TASK, 10)) == "telemetry_identity"
+        && error_label(orch.task_trace(PROJECT, "missing-task", 10)) == "task_not_found";
+
+    let mut canary_absent = !serialized.contains(CANARY);
+    for path in [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+    ] {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes
+                .windows(CANARY.len())
+                .any(|window| window == CANARY.as_bytes())
+        {
+            canary_absent = false;
+        }
+    }
+
+    // A tampered stored row fails closed with telemetry_payload.
+    let tamper = rusqlite::Connection::open(&db_path)?;
+    tamper.execute("PRAGMA ignore_check_constraints = ON", [])?;
+    tamper.execute(
+        "UPDATE task_attempts SET mode = 'bogus' WHERE project_id = ?1 AND task_id = ?2
+         AND attempt_number = 3",
+        rusqlite::params![PROJECT, TASK],
+    )?;
+    drop(tamper);
+    let tamper_ok = error_label(orch.task_usage_report(PROJECT, TASK)) == "telemetry_payload";
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "telemetry_contract_version".into(),
+        json!(TELEMETRY_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(impkeeper_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("trace_entries".into(), json!(trace.entries.len()));
+    out.insert("trace_ok".into(), json!(trace_ok));
+    out.insert("evidence_ok".into(), json!(evidence_ok));
+    out.insert("retry_ok".into(), json!(retry_ok));
+    out.insert("labels_ok".into(), json!(labels_ok));
+    out.insert("read_only_ok".into(), json!(read_only_ok));
+    out.insert("isolation_ok".into(), json!(isolation_ok));
+    out.insert("refusal_ok".into(), json!(refusal_ok && tamper_ok));
+    out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
 }

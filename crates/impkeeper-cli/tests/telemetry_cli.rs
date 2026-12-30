@@ -27,7 +27,7 @@ const TASK: &str = "trace-task";
 const T: i64 = 1_767_225_600;
 const CANARY: &str = "fixture-trace-usage-canary-wp10";
 
-const USAGE_REPORT_KEYS: [&str; 31] = [
+const USAGE_REPORT_KEYS: [&str; 33] = [
     "contract_version",
     "project_id",
     "task_id",
@@ -59,7 +59,24 @@ const USAGE_REPORT_KEYS: [&str; 31] = [
     "subagent_open",
     "subagent_aggregate_seconds",
     "subagent_parallel_seconds",
+    "missing_evidence",
+    "retry_reconciliation",
 ];
+
+const RETRY_RECONCILIATION_KEYS: [&str; 10] = [
+    "attempts",
+    "initial_attempts",
+    "retry_attempts",
+    "restart_attempts",
+    "handover_attempts",
+    "handover_records",
+    "failover_decisions",
+    "failure_outcomes",
+    "restart_recoveries",
+    "retrying_transitions",
+];
+
+const MISSING_EVIDENCE_ROW_KEYS: [&str; 2] = ["count", "flag"];
 
 struct StepClock(AtomicI64);
 
@@ -723,7 +740,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     let report = json_stdout(&output);
     assert_eq!(sorted_keys(&report), expected_keys(&USAGE_REPORT_KEYS));
-    assert_eq!(report["contract_version"], 5);
+    assert_eq!(report["contract_version"], 6);
     assert_eq!(report["project_id"], PROJECT);
     assert_eq!(report["task_id"], TASK);
     assert_eq!(
@@ -803,6 +820,92 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
         json!({"label": "measured", "value": "completed"})
     );
 
+    let missing = report["missing_evidence"]
+        .as_array()
+        .expect("missing evidence rows");
+    assert_eq!(missing.len(), 6);
+    for row in missing {
+        assert_eq!(
+            sorted_keys(row),
+            expected_keys(&MISSING_EVIDENCE_ROW_KEYS),
+            "missing_evidence row exact keys"
+        );
+    }
+    let flag_names: Vec<&str> = missing
+        .iter()
+        .map(|row| row["flag"].as_str().expect("flag"))
+        .collect();
+    assert_eq!(
+        flag_names,
+        vec![
+            "attempt_without_close",
+            "attempt_without_step_outcome",
+            "effect_without_result",
+            "handover_attempt_without_record",
+            "handover_record_without_attempt",
+            "task_without_terminal_outcome",
+        ]
+    );
+    assert_eq!(
+        missing[0]["count"],
+        json!({"label": "calculated", "value": 0})
+    );
+    assert_eq!(
+        missing[1]["count"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert!(
+        missing
+            .iter()
+            .all(|row| row["count"]["label"] == "calculated")
+    );
+    let retry = &report["retry_reconciliation"];
+    assert_eq!(
+        sorted_keys(retry),
+        expected_keys(&RETRY_RECONCILIATION_KEYS),
+        "retry_reconciliation exact keys"
+    );
+    assert_eq!(
+        retry["attempts"],
+        json!({"label": "calculated", "value": 2})
+    );
+    assert_eq!(
+        retry["initial_attempts"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert_eq!(
+        retry["retry_attempts"],
+        json!({"label": "calculated", "value": 0})
+    );
+    assert_eq!(
+        retry["restart_attempts"],
+        json!({"label": "calculated", "value": 0})
+    );
+    assert_eq!(
+        retry["handover_attempts"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert_eq!(
+        retry["handover_records"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert_eq!(
+        retry["failover_decisions"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert_eq!(
+        retry["failure_outcomes"],
+        json!({"label": "calculated", "value": 1})
+    );
+    assert_eq!(
+        retry["restart_recoveries"],
+        json!({"label": "calculated", "value": 0})
+    );
+    assert_eq!(
+        retry["retrying_transitions"],
+        json!({"label": "calculated", "value": 0})
+    );
+
     let buckets = report["cost"]["buckets"].as_array().expect("buckets");
     assert_eq!(buckets.len(), 4);
     assert_eq!(buckets[0]["currency"], "EUR");
@@ -849,7 +952,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper usage report (telemetry contract 5)"));
+    assert!(text.contains("impkeeper usage report (telemetry contract 6)"));
     assert!(text.contains("elapsed_seconds: calculated=200"));
     assert!(text.contains("compression_signals: calculated=0"));
     assert!(text.contains("requested_effort: unknown"));
@@ -858,6 +961,23 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     assert!(text.contains("EUR pricing-2026-12 provider_reported records=1 cost_micros=7500000"));
     assert!(text.contains("USD pricing-usd measured records=1 cost_micros=5"));
     assert!(text.contains("task_outcome: measured=completed"));
+    assert!(text.contains("missing_evidence:"));
+    assert!(text.contains("  attempt_without_close: calculated=0"));
+    assert!(text.contains("  attempt_without_step_outcome: calculated=1"));
+    assert!(text.contains("  effect_without_result: calculated=0"));
+    assert!(text.contains("  handover_attempt_without_record: calculated=0"));
+    assert!(text.contains("  handover_record_without_attempt: calculated=0"));
+    assert!(text.contains("  task_without_terminal_outcome: calculated=0"));
+    assert!(text.contains("retry_reconciliation:"));
+    assert!(text.contains("  initial_attempts: calculated=1"));
+    assert!(text.contains("  retry_attempts: calculated=0"));
+    assert!(text.contains("  restart_attempts: calculated=0"));
+    assert!(text.contains("  handover_attempts: calculated=1"));
+    assert!(text.contains("  handover_records: calculated=1"));
+    assert!(text.contains("  failover_decisions: calculated=1"));
+    assert!(text.contains("  failure_outcomes: calculated=1"));
+    assert!(text.contains("  restart_recoveries: calculated=0"));
+    assert!(text.contains("  retrying_transitions: calculated=0"));
 
     // Pure projection: no event row was written and no side files were created.
     let events_after: i64 = Connection::open(&db_path)
@@ -970,7 +1090,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
         "--trace",
         "--json",
     ]));
-    assert_eq!(trace["contract_version"], 5);
+    assert_eq!(trace["contract_version"], 6);
     assert_eq!(trace["limit"], 256);
     assert_eq!(trace["truncated"], false);
     let entries = trace["entries"].as_array().expect("entries");
@@ -1038,7 +1158,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper task trace (telemetry contract 5)"));
+    assert!(text.contains("impkeeper task trace (telemetry contract 6)"));
     assert!(text.contains("entries: 30"));
     assert!(text.contains("truncated: false"));
     assert!(text.contains("phase=waiting"));
@@ -1117,7 +1237,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 5);
+    assert_eq!(report["contract_version"], 6);
 
     let bytes = std::fs::read(&export_path).expect("export file");
     assert!(!bytes.is_empty());
@@ -1135,7 +1255,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
             "usage_report"
         ])
     );
-    assert_eq!(export["contract_version"], 5);
+    assert_eq!(export["contract_version"], 6);
     assert_eq!(export["export_format"], "json");
     assert_eq!(export["project_id"], PROJECT);
     assert_eq!(export["task_id"], TASK);
@@ -1579,7 +1699,7 @@ fn telemetry_prune_is_dry_run_default_bounded_isolated_and_confirmable() {
             "retention_floor_min_seq"
         ])
     );
-    assert_eq!(dry_report["contract_version"], 5);
+    assert_eq!(dry_report["contract_version"], 6);
     assert_eq!(dry_report["max_rows"], 256);
     assert_eq!(dry_report["dry_run"], true);
     assert_eq!(dry_report["eligible_events"], 9);
@@ -2063,7 +2183,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&show),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(show["contract_version"], 5);
+    assert_eq!(show["contract_version"], 6);
     assert_eq!(show["project_id"], PROJECT);
     assert!(show["policy"].is_null());
     let human = run(&[
@@ -2076,7 +2196,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper retention policy (telemetry contract 5)"));
+    assert!(text.contains("impkeeper retention policy (telemetry contract 6)"));
     assert!(text.contains("project: project-a"));
     assert!(text.contains("policy: none"));
     assert!(!text.contains("max_event_age_seconds"));
@@ -2098,7 +2218,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&set),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(set["contract_version"], 5);
+    assert_eq!(set["contract_version"], 6);
     assert_eq!(
         sorted_keys(&set["policy"]),
         expected_keys(&["max_event_age_seconds", "policy_version", "updated_at"])
@@ -2709,7 +2829,7 @@ fn telemetry_prune_policy_mode_resolves_bound_and_audits_confirmed_deletion() {
             "retention_floor_min_seq",
         ])
     );
-    assert_eq!(old_bound["contract_version"], 5);
+    assert_eq!(old_bound["contract_version"], 6);
     assert_eq!(old_bound["dry_run"], true);
     let resolved = old_bound["before_unix_seconds"]
         .as_i64()
@@ -3109,7 +3229,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
 
     let json_output = run(&[&base[..], &["--json"]].concat());
     let model = json_stdout(&json_output);
-    assert_eq!(model["contract_version"], 5);
+    assert_eq!(model["contract_version"], 6);
     assert_eq!(model["comparison"], Value::Null);
     assert_eq!(
         model["categories"].as_array().expect("categories").len(),
@@ -3123,7 +3243,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
     let human = run(&[&base[..], &["--filter", "task_status=completed"]].concat());
     assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
     let text = stdout_text(&human);
-    assert!(text.starts_with("impkeeper analytics report (telemetry contract 5)\n"));
+    assert!(text.starts_with("impkeeper analytics report (telemetry contract 6)\n"));
     assert!(text.contains("filters: task_status=completed"));
     assert!(text.contains("  tasks_completed (count): calculated=1\n"));
 
@@ -3247,7 +3367,7 @@ fn usage_report_counts_active_compression_signals_without_signal_text() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 5);
+    assert_eq!(report["contract_version"], 6);
     assert_eq!(
         report["compression_signals"],
         json!({"label": "calculated", "value": 1})

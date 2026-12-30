@@ -18,14 +18,14 @@ use impkeeper_core::telemetry::{
     AnalyticsReadModel, AnalyticsRequest, AnalyticsWindow, MAX_TELEMETRY_DELEGATION_SLOT_CHARS,
     MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS,
     MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase,
-    TraceSource, validate_telemetry_retention_policy,
+    TraceSource, UsageReport, validate_telemetry_retention_policy,
 };
 use impkeeper_storage::{
     CacheObservationDraft, CompressionSignalDraft, ContextEntryDraft, ContextSnapshotDraft,
     CostEvidenceDraft, Database, DelegationFence, DelegationState, FailoverDecisionDraft,
     FinishOutcome, HandoverDraft, LeaseProof, MAX_ACTIVE_COMPRESSION_SIGNALS,
-    MAX_COMPRESSION_SIGNALS_PER_TASK, PricingSnapshotDraft, ReplayOutcome, RotationDraft, StepKind,
-    StepOutcomeInput, StorageError, WaitRequest,
+    MAX_COMPRESSION_SIGNALS_PER_TASK, NewEffect, PricingSnapshotDraft, ReplayOutcome,
+    RotationDraft, StepKind, StepOutcomeInput, StorageError, WaitRequest,
 };
 use serde_json::{Value, json};
 
@@ -487,7 +487,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 5);
+    assert_eq!(trace.contract_version, 6);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1080,7 +1080,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 5);
+    assert_eq!(report.contract_version, 6);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1357,7 +1357,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 5);
+    assert_eq!(export.contract_version, 6);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2830,7 +2830,7 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(table_count(&db_path, "events"), events);
     assert_eq!(table_count(&db_path, "audit_log"), audit);
     assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
-    assert_eq!(model.contract_version, 5);
+    assert_eq!(model.contract_version, 6);
     assert_eq!(model.validate(), Ok(()));
     let text = serde_json::to_string(&model).expect("json");
     assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
@@ -3143,5 +3143,861 @@ fn usage_report_counts_active_compression_signals_and_applying_markers_only() {
     assert_eq!(
         signals(&db, "task-2").value,
         Some(u64::from(MAX_ACTIVE_COMPRESSION_SIGNALS))
+    );
+}
+
+fn flag_value(report: &UsageReport, name: &str) -> u64 {
+    report
+        .missing_evidence
+        .iter()
+        .find(|row| row.flag == name)
+        .unwrap_or_else(|| panic!("missing evidence flag {name}"))
+        .count
+        .value
+        .expect("calculated flag count")
+}
+
+/// Beta D4: a fixture task across the WP03-09 boundaries with a tool/effect
+/// path, a handover, a failed attempt and a retry recovery. Asserts trace and
+/// report linkage from request evidence to effect and recovery, missing
+/// evidence flags with positive and negative controls, the retry partition
+/// without double counting, separate usage labels, read-only reads, project
+/// isolation, canary absence and tampered-row refusal.
+#[test]
+fn trace_evidence_flags_retry_reconciliation_and_labels_are_derived_read_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("trace-evidence.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    let canary_redactor = Redactor::new([CANARY]).expect("canary redactor");
+
+    // t0: queued task with the initial attempt.
+    clock.at(T);
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create task");
+
+    // t1: claim attempt 1 (WP05 execution boundary).
+    clock.at(T + 10);
+    let claim = db
+        .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed task");
+    assert_eq!(claim.task.attempt, 1);
+
+    // t2: WP04 tool dispatch and a failed step outcome.
+    clock.at(T + 20);
+    for (kind, fingerprint, step) in [
+        (StepKind::ToolCall, "fp-tool-1", 1),
+        (StepKind::Failure, "fp-fail-1", 2),
+    ] {
+        let fence = DelegationFence::from_claim(&claim).expect("fence");
+        let result = db
+            .record_step_outcome(
+                StepOutcomeInput {
+                    fence,
+                    kind,
+                    fingerprint,
+                    step,
+                },
+                &clock,
+                &empty,
+            )
+            .expect("step outcome");
+        assert!(result.stop.is_none());
+    }
+
+    // t3: two effects; effect-a is confirmed, effect-b stays without a result.
+    clock.at(T + 30);
+    let payload = json!({"target": "fixture-tool", "argument": "value"});
+    for (idem_key, effect_id) in [("effect-a", "effect-a"), ("effect-b", "effect-b")] {
+        db.prepare_effect(
+            &NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key,
+                effect_id,
+                payload: &payload,
+            },
+            &clock,
+            &empty,
+        )
+        .expect("prepare effect");
+        db.mark_dispatched(idem_key, &clock, &empty)
+            .expect("dispatch effect");
+    }
+    db.confirm_effect("effect-a", &json!({"status": "ok"}), &clock, &empty)
+        .expect("confirm effect a");
+
+    // t4: WP03/WP06 provider-reported token evidence and an unknown record.
+    clock.at(T + 32);
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000),
+                output_tokens: Some(100),
+                reasoning_tokens: Some(20),
+                cache_read_tokens: Some(200),
+                cache_write_tokens: Some(50),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(7_500),
+            pricing: Some(eur_pricing()),
+            note: Some("fixture provider report"),
+        },
+        &clock,
+        &empty,
+    )
+    .expect("provider evidence");
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens::default(),
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &empty,
+    )
+    .expect("unknown evidence");
+    // A canary in a note fails closed with the canary redactor and writes no
+    // event; the stored bytes and the export stay canary-free.
+    let canary_label = storage_label(db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(10),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(7),
+            pricing: Some(eur_pricing()),
+            note: Some(CANARY),
+        },
+        &clock,
+        &canary_redactor,
+    ));
+    assert_eq!(canary_label, "telemetry_redaction");
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::Measured,
+            tokens: TelemetryTokens {
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                cache_read_tokens: Some(10),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::Measured,
+            cost_micros: Some(5),
+            pricing: Some(usd_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )
+    .expect("measured evidence");
+
+    // t4b: WP07 cache observation and WP06 failover decision boundary rows.
+    clock.at(T + 35);
+    let prefix = "a".repeat(64);
+    db.record_cache_observation(
+        CacheObservationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            actor: "owner",
+            prefix_sha256: &prefix,
+            measurement: CacheMeasurementInput {
+                reported: Some(ProviderCacheReport {
+                    cache_read_tokens: 60,
+                    cache_write_tokens: 20,
+                    uncached_input_tokens: 20,
+                }),
+                estimated_input_tokens: None,
+            },
+        },
+        &clock,
+        &empty,
+    )
+    .expect("cache observation");
+    db.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Balanced,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("anthropic"),
+            selected_model: Some("claude-fixture"),
+            selected_effort: Some("medium"),
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "fixture failover",
+        },
+        &clock,
+        &empty,
+    )
+    .expect("failover decision");
+
+    // t5: pause, checkpoint, context snapshot and handover (WP05 recovery).
+    clock.at(T + 40);
+    db.pause_task(
+        PROJECT,
+        TASK,
+        db.get_task(PROJECT, TASK).expect("task").version,
+        &clock,
+        &empty,
+    )
+    .expect("pause");
+    clock.at(T + 50);
+    let entries = [ContextEntryDraft {
+        kind: "instructions",
+        content: "fixture context entry",
+    }];
+    db.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            entries: &entries,
+            loss_notes: &[],
+        },
+        &clock,
+        &empty,
+    )
+    .expect("context snapshot");
+    db.save_checkpoint(
+        PROJECT,
+        TASK,
+        2,
+        &json!({"goal": "fixture task", "next_step": "finish"}),
+        &clock,
+        &empty,
+    )
+    .expect("checkpoint");
+    clock.at(T + 60);
+    let handover = db
+        .handover_task(
+            HandoverDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                expected_task_version: db.get_task(PROJECT, TASK).expect("task").version,
+                kind: "provider_change",
+                source_provider: "openai",
+                source_model: "source-model",
+                target_provider: "anthropic",
+                target_model: "target-model",
+                source_session: "host-session-a",
+                target_session: "host-session-b",
+                checkpoint_version: 1,
+                context_version: 1,
+                target_context_tokens: Some(8192),
+                actor: "owner",
+                note: "fixture handover",
+            },
+            &clock,
+            &empty,
+        )
+        .expect("handover");
+    assert_eq!(handover.attempt.attempt_number, 2);
+
+    // t6: claim attempt 2 and record one tool call.
+    clock.at(T + 70);
+    let claim = db
+        .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed task");
+    assert_eq!(claim.task.attempt, 2);
+    let fence = DelegationFence::from_claim(&claim).expect("fence");
+    db.record_step_outcome(
+        StepOutcomeInput {
+            fence,
+            kind: StepKind::ToolCall,
+            fingerprint: "fp-tool-2",
+            step: 1,
+        },
+        &clock,
+        &empty,
+    )
+    .expect("step outcome 2");
+
+    // Mid-run report: attempt 2 is open, the task has no terminal outcome yet
+    // and effect-b has no recorded result.
+    let mid_task_before = db.get_task(PROJECT, TASK).expect("task before");
+    let mid_events_before = match db.replay(PROJECT, TASK, None).expect("replay before") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let running = db.task_usage_report(PROJECT, TASK).expect("running report");
+    let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
+    assert_eq!(
+        db.get_task(PROJECT, TASK).expect("task after"),
+        mid_task_before
+    );
+    let mid_events_after = match db.replay(PROJECT, TASK, None).expect("replay after") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(mid_events_after, mid_events_before);
+    assert_eq!(flag_value(&running, "attempt_without_close"), 1);
+    assert_eq!(flag_value(&running, "attempt_without_step_outcome"), 0);
+    assert_eq!(flag_value(&running, "effect_without_result"), 1);
+    assert_eq!(flag_value(&running, "handover_attempt_without_record"), 0);
+    assert_eq!(flag_value(&running, "handover_record_without_attempt"), 0);
+    assert_eq!(flag_value(&running, "task_without_terminal_outcome"), 1);
+
+    // Request -> effect -> recovery linkage in the trace.
+    let cost_entries: Vec<_> = trace
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "cost_evidence_recorded")
+        .collect();
+    assert_eq!(cost_entries.len(), 3);
+    assert!(cost_entries.iter().all(|entry| {
+        entry.correlation.attempt == Some(1)
+            && entry.correlation.project_id == PROJECT
+            && entry.correlation.task_id == TASK
+            && entry.label == TelemetryLabel::Measured
+    }));
+    let confirmed = trace
+        .entries
+        .iter()
+        .find(|entry| entry.kind == "effect_confirmed")
+        .expect("effect confirmed entry");
+    assert_eq!(confirmed.correlation.attempt, Some(1));
+    let tool = trace
+        .entries
+        .iter()
+        .find(|entry| entry.correlation.tool.as_deref() == Some("fp-tool-1"))
+        .expect("tool entry");
+    assert_eq!(tool.correlation.attempt, Some(1));
+    assert!(trace.entries.iter().any(|entry| {
+        entry.kind == "task_handover_recorded"
+            && entry.correlation.session.as_deref() == Some("host-session-b")
+    }));
+    let attempt_two = trace
+        .entries
+        .iter()
+        .find(|entry| entry.source_ref == "attempt:2:opened")
+        .expect("attempt 2 opened entry");
+    assert_eq!(attempt_two.correlation.attempt, Some(2));
+
+    // Retry reconciliation mid-run: one initial and one handover attempt.
+    assert_eq!(running.attempts.value, Some(2));
+    assert_eq!(running.retry_reconciliation.attempts.value, Some(2));
+    assert_eq!(running.retry_reconciliation.initial_attempts.value, Some(1));
+    assert_eq!(running.retry_reconciliation.retry_attempts.value, Some(0));
+    assert_eq!(running.retry_reconciliation.restart_attempts.value, Some(0));
+    assert_eq!(
+        running.retry_reconciliation.handover_attempts.value,
+        Some(1)
+    );
+    assert_eq!(running.retry_reconciliation.handover_records.value, Some(1));
+    assert_eq!(
+        running.retry_reconciliation.failover_decisions.value,
+        Some(1)
+    );
+    assert_eq!(running.retry_reconciliation.failure_outcomes.value, Some(1));
+    assert_eq!(running.cache_hit_rate_percent.value, Some(75));
+
+    // Usage labels stay separate: measured, provider-reported and unknown rows
+    // exist side by side; unknown carries no sums and no cost bucket.
+    let token_row = |label: TelemetryLabel| {
+        running
+            .token_totals
+            .iter()
+            .find(|row| row.label == label)
+            .expect("token row")
+    };
+    assert_eq!(token_row(TelemetryLabel::ProviderReported).records, 1);
+    assert_eq!(
+        token_row(TelemetryLabel::ProviderReported).input_tokens,
+        Some(1_000)
+    );
+    assert_eq!(token_row(TelemetryLabel::Unknown).records, 1);
+    assert!(token_row(TelemetryLabel::Unknown).input_tokens.is_none());
+    assert_eq!(token_row(TelemetryLabel::Measured).records, 1);
+    assert_eq!(token_row(TelemetryLabel::Measured).input_tokens, Some(100));
+    assert_eq!(
+        running
+            .cost
+            .records_by_label
+            .iter()
+            .find(|row| row.label == TelemetryLabel::ProviderReported)
+            .map(|row| row.records),
+        Some(1)
+    );
+    assert_eq!(
+        running
+            .cost
+            .records_by_label
+            .iter()
+            .find(|row| row.label == TelemetryLabel::Unknown)
+            .map(|row| row.records),
+        Some(1)
+    );
+    assert_eq!(running.cost.buckets.len(), 2);
+    assert!(
+        running
+            .cost
+            .buckets
+            .iter()
+            .all(|bucket| bucket.label != TelemetryLabel::Unknown)
+    );
+
+    // t7: fail attempt 2 and retry (recovery path), attempt 3 mode retry.
+    clock.at(T + 80);
+    db.finish_task(
+        PROJECT,
+        TASK,
+        claim.task.version,
+        LeaseProof {
+            owner: "worker-1",
+            lease_epoch: claim.lease.lease_epoch,
+        },
+        FinishOutcome::Failed {
+            reason: "fixture_failure",
+        },
+        &clock,
+        &empty,
+    )
+    .expect("finish failed");
+    clock.at(T + 90);
+    let retried = db
+        .retry_task(
+            PROJECT,
+            TASK,
+            db.get_task(PROJECT, TASK).expect("task").version,
+            None,
+            &clock,
+            &empty,
+        )
+        .expect("retry task");
+    assert_eq!(retried.attempt, 3);
+    let after_retry = db.task_usage_report(PROJECT, TASK).expect("retry report");
+    assert_eq!(after_retry.attempts.value, Some(3));
+    assert_eq!(after_retry.retries.value, Some(1));
+    assert_eq!(after_retry.restarts.value, Some(0));
+    assert_eq!(after_retry.retry_reconciliation.attempts.value, Some(3));
+    assert_eq!(
+        after_retry.retry_reconciliation.initial_attempts.value,
+        Some(1)
+    );
+    assert_eq!(
+        after_retry.retry_reconciliation.retry_attempts.value,
+        Some(1)
+    );
+    assert_eq!(
+        after_retry.retry_reconciliation.restart_attempts.value,
+        Some(0)
+    );
+    assert_eq!(
+        after_retry.retry_reconciliation.handover_attempts.value,
+        Some(1)
+    );
+    assert_eq!(flag_value(&after_retry, "attempt_without_close"), 1);
+    assert_eq!(flag_value(&after_retry, "attempt_without_step_outcome"), 1);
+    assert_eq!(flag_value(&after_retry, "task_without_terminal_outcome"), 1);
+
+    // t8: claim attempt 3 and complete the task.
+    clock.at(T + 100);
+    let claim = db
+        .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed task");
+    assert_eq!(claim.task.attempt, 3);
+    clock.at(T + 110);
+    db.finish_task(
+        PROJECT,
+        TASK,
+        claim.task.version,
+        LeaseProof {
+            owner: "worker-1",
+            lease_epoch: claim.lease.lease_epoch,
+        },
+        FinishOutcome::Completed,
+        &clock,
+        &empty,
+    )
+    .expect("finish completed");
+
+    let task_before = db.get_task(PROJECT, TASK).expect("task before final reads");
+    let events_before = match db.replay(PROJECT, TASK, None).expect("replay before") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let report = db.task_usage_report(PROJECT, TASK).expect("final report");
+    assert_eq!(report.contract_version, 6);
+    assert_eq!(report.task_outcome.label, TelemetryLabel::Measured);
+    assert_eq!(report.task_outcome.value.as_deref(), Some("completed"));
+    assert_eq!(report.attempts.value, Some(3));
+    assert_eq!(report.retries.value, Some(1));
+    assert_eq!(report.restarts.value, Some(0));
+    assert_eq!(report.retry_reconciliation.attempts.value, Some(3));
+    assert_eq!(report.retry_reconciliation.initial_attempts.value, Some(1));
+    assert_eq!(report.retry_reconciliation.retry_attempts.value, Some(1));
+    assert_eq!(report.retry_reconciliation.restart_attempts.value, Some(0));
+    assert_eq!(report.retry_reconciliation.handover_attempts.value, Some(1));
+    assert_eq!(report.retry_reconciliation.handover_records.value, Some(1));
+    assert_eq!(
+        report.retry_reconciliation.failover_decisions.value,
+        Some(1)
+    );
+    assert_eq!(report.retry_reconciliation.failure_outcomes.value, Some(1));
+    assert_eq!(
+        report.retry_reconciliation.restart_recoveries.value,
+        Some(0)
+    );
+    assert_eq!(
+        report.retry_reconciliation.retrying_transitions.value,
+        Some(0)
+    );
+    assert_eq!(flag_value(&report, "attempt_without_close"), 0);
+    assert_eq!(flag_value(&report, "attempt_without_step_outcome"), 1);
+    assert_eq!(flag_value(&report, "effect_without_result"), 1);
+    assert_eq!(flag_value(&report, "handover_attempt_without_record"), 0);
+    assert_eq!(flag_value(&report, "handover_record_without_attempt"), 0);
+    assert_eq!(flag_value(&report, "task_without_terminal_outcome"), 0);
+    assert_eq!(report.confirmed_effects.value, Some(1));
+    assert!(
+        report
+            .missing_evidence
+            .iter()
+            .all(|row| row.count.label == TelemetryLabel::Calculated && row.count.value.is_some())
+    );
+    let final_trace = db.task_trace(PROJECT, TASK, 256).expect("final trace");
+    assert!(
+        final_trace
+            .entries
+            .iter()
+            .any(|entry| entry.source_ref == "attempt:3:opened")
+    );
+    assert!(final_trace.entries.iter().any(|entry| {
+        entry.kind == "task_status_changed" && entry.correlation.phase == TracePhase::Terminal
+    }));
+
+    // Reads are read-only: task row, replayed events and stored bytes unchanged.
+    let export = db
+        .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
+        .expect("export");
+    let serialized = serde_json::to_string(&export).expect("serialize export");
+    assert!(!serialized.contains('\n'));
+    assert!(!serialized.contains(CANARY));
+    let task_after = db.get_task(PROJECT, TASK).expect("task after");
+    let events_after = match db.replay(PROJECT, TASK, None).expect("replay after") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(task_before, task_after);
+    assert_eq!(events_before, events_after);
+    assert!(canary_absent_from_db(&db_path, CANARY));
+
+    // Project isolation: another project's evidence never contributes.
+    db.create_task(OTHER, "other-task", &clock, &empty)
+        .expect("create other");
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: OTHER,
+            task_id: "other-task",
+            token_label: TelemetryLabel::Measured,
+            tokens: TelemetryTokens {
+                input_tokens: Some(9_999),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::Measured,
+            cost_micros: Some(9_999),
+            pricing: Some(usd_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )
+    .expect("other evidence");
+    let isolated = db
+        .task_usage_report(PROJECT, TASK)
+        .expect("isolated report");
+    assert_eq!(isolated, report);
+    assert_eq!(
+        storage_label(db.task_usage_report(OTHER, TASK)),
+        "project_mismatch"
+    );
+
+    // Tampering with a stored row fails closed without a partial report.
+    let connection = rusqlite::Connection::open(&db_path).expect("second connection");
+    connection
+        .execute("PRAGMA ignore_check_constraints = ON", [])
+        .expect("ignore checks");
+    connection
+        .execute(
+            "UPDATE task_attempts SET mode = 'bogus' WHERE project_id = ?1 AND task_id = ?2
+             AND attempt_number = 3",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("tamper attempt mode");
+    assert_eq!(
+        storage_label(db.task_usage_report(PROJECT, TASK)),
+        "telemetry_payload"
+    );
+}
+
+/// Opens a fixture task paused after attempt 1 with one context snapshot,
+/// checkpoint and bounded handover (attempt 2, mode `handover`).
+fn build_handover_fixture(dir: &tempfile::TempDir, name: &str) -> (PathBuf, Database) {
+    let db_path = dir.path().join(name);
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    clock.at(T);
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create task");
+    clock.at(T + 10);
+    let claim = db
+        .claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed task");
+    assert_eq!(claim.task.attempt, 1);
+    clock.at(T + 20);
+    db.pause_task(
+        PROJECT,
+        TASK,
+        db.get_task(PROJECT, TASK).expect("task").version,
+        &clock,
+        &empty,
+    )
+    .expect("pause");
+    clock.at(T + 30);
+    let entries = [ContextEntryDraft {
+        kind: "instructions",
+        content: "fixture context entry",
+    }];
+    db.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            entries: &entries,
+            loss_notes: &[],
+        },
+        &clock,
+        &empty,
+    )
+    .expect("context snapshot");
+    db.save_checkpoint(
+        PROJECT,
+        TASK,
+        2,
+        &json!({"goal": "fixture task", "next_step": "finish"}),
+        &clock,
+        &empty,
+    )
+    .expect("checkpoint");
+    clock.at(T + 40);
+    let handover = db
+        .handover_task(
+            HandoverDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                expected_task_version: db.get_task(PROJECT, TASK).expect("task").version,
+                kind: "provider_change",
+                source_provider: "openai",
+                source_model: "source-model",
+                target_provider: "anthropic",
+                target_model: "target-model",
+                source_session: "host-session-a",
+                target_session: "host-session-b",
+                checkpoint_version: 1,
+                context_version: 1,
+                target_context_tokens: Some(8192),
+                actor: "owner",
+                note: "fixture handover",
+            },
+            &clock,
+            &empty,
+        )
+        .expect("handover");
+    assert_eq!(handover.attempt.attempt_number, 2);
+    (db_path, db)
+}
+
+/// Beta D4: deterministic triggers for `retrying_transitions`,
+/// `restart_recoveries` and the two handover flags, each with a zero control.
+/// `retry_later` writes the `retrying` transition; no writer emits
+/// `restart_recovery_recorded` today, so one retained event row is inserted
+/// directly; the handover flags are triggered by a controlled handover
+/// record/attempt mismatch in both directions.
+#[test]
+fn trace_evidence_retrying_restart_and_handover_mismatch_triggers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty = Redactor::empty();
+
+    // retry_later transition and a directly inserted restart recovery event.
+    let retry_path = dir.path().join("retrying.sqlite");
+    let retry_clock = StepClock::new(T);
+    let mut retry_db = open_db(&retry_path, &retry_clock);
+    retry_clock.at(T);
+    retry_db
+        .create_task(PROJECT, TASK, &retry_clock, &empty)
+        .expect("create task");
+    retry_clock.at(T + 10);
+    retry_db
+        .claim_next_task(PROJECT, "worker-1", 3600, &retry_clock, &empty)
+        .expect("claim")
+        .expect("claimed task");
+    let control = retry_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("control report");
+    assert_eq!(
+        control.retry_reconciliation.retrying_transitions.value,
+        Some(0)
+    );
+    assert_eq!(
+        control.retry_reconciliation.restart_recoveries.value,
+        Some(0)
+    );
+    retry_clock.at(T + 20);
+    let version = retry_db.get_task(PROJECT, TASK).expect("task").version;
+    let delayed = retry_db
+        .retry_later(PROJECT, TASK, version, Some(T + 60), &retry_clock, &empty)
+        .expect("retry later");
+    assert_eq!(delayed.status.as_str(), "retrying");
+    let retrying_report = retry_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("retrying report");
+    assert_eq!(
+        retrying_report
+            .retry_reconciliation
+            .retrying_transitions
+            .value,
+        Some(1)
+    );
+    assert_eq!(
+        retrying_report
+            .retry_reconciliation
+            .restart_recoveries
+            .value,
+        Some(0)
+    );
+    assert_eq!(flag_value(&retrying_report, "attempt_without_close"), 1);
+
+    let connection = rusqlite::Connection::open(&retry_path).expect("second connection");
+    connection
+        .execute(
+            "INSERT INTO events
+                (project_id, task_id, type, payload_json, state_version, created_at, schema_version)
+             VALUES (?1, ?2, 'restart_recovery_recorded', ?3, 1, ?4, 1)",
+            rusqlite::params![
+                PROJECT,
+                TASK,
+                json!({"project_id": PROJECT, "task_id": TASK}).to_string(),
+                T + 30
+            ],
+        )
+        .expect("insert restart recovery event");
+    drop(connection);
+    let restart_report = retry_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("restart recovery report");
+    assert_eq!(
+        restart_report.retry_reconciliation.restart_recoveries.value,
+        Some(1)
+    );
+    assert_eq!(
+        restart_report
+            .retry_reconciliation
+            .retrying_transitions
+            .value,
+        Some(1)
+    );
+    let trace = retry_db.task_trace(PROJECT, TASK, 256).expect("trace");
+    assert!(
+        trace
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "restart_recovery_recorded")
+    );
+
+    // Handover attempt without a handover record.
+    let (record_path, record_db) = build_handover_fixture(&dir, "handover-record-missing.sqlite");
+    let control = record_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("handover control report");
+    assert_eq!(flag_value(&control, "handover_attempt_without_record"), 0);
+    assert_eq!(flag_value(&control, "handover_record_without_attempt"), 0);
+    let connection = rusqlite::Connection::open(&record_path).expect("second connection");
+    connection
+        .execute(
+            "DELETE FROM task_handovers WHERE project_id = ?1 AND task_id = ?2",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("delete handover record");
+    drop(connection);
+    let record_missing = record_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("record-missing report");
+    assert_eq!(
+        record_missing.retry_reconciliation.handover_attempts.value,
+        Some(1)
+    );
+    assert_eq!(
+        record_missing.retry_reconciliation.handover_records.value,
+        Some(0)
+    );
+    assert_eq!(
+        flag_value(&record_missing, "handover_attempt_without_record"),
+        1
+    );
+    assert_eq!(
+        flag_value(&record_missing, "handover_record_without_attempt"),
+        0
+    );
+
+    // Handover record without a handover attempt.
+    let (attempt_path, attempt_db) =
+        build_handover_fixture(&dir, "handover-attempt-missing.sqlite");
+    let connection = rusqlite::Connection::open(&attempt_path).expect("second connection");
+    connection
+        .execute(
+            "DELETE FROM task_attempts
+             WHERE project_id = ?1 AND task_id = ?2 AND mode = 'handover'",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("delete handover attempt");
+    drop(connection);
+    let attempt_missing = attempt_db
+        .task_usage_report(PROJECT, TASK)
+        .expect("attempt-missing report");
+    assert_eq!(
+        attempt_missing.retry_reconciliation.handover_attempts.value,
+        Some(0)
+    );
+    assert_eq!(
+        attempt_missing.retry_reconciliation.handover_records.value,
+        Some(1)
+    );
+    assert_eq!(
+        flag_value(&attempt_missing, "handover_attempt_without_record"),
+        0
+    );
+    assert_eq!(
+        flag_value(&attempt_missing, "handover_record_without_attempt"),
+        1
     );
 }
