@@ -6,3 +6,4 @@
 - [product API emergency stop revokes temporary broker grants; operator vault and provider-consent seeding commands (fixture-backed)](WP02/evidence-02.md)
 - [Operator vault and provider-consent seeding commands result (fixture-backed, independently reviewed, accepted under the standing owner approval)](WP02/evidence-03.md)
 - [Status history; pair a phone by QR code](WP02/evidence-04.md)
+- [Q4 — separate remote origin/session tests](WP02/evidence-05.md)
