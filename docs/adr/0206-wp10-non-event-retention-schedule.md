@@ -1,6 +1,6 @@
 # ADR 0206 — WP10 non-event telemetry retention and opt-in schedule
 
-- Status: proposed 2026-12-30 for beta D7 (WP10); telemetry contract 9; fixture-backed, no live evidence
+- Status: accepted with fixture evidence 2026-12-30 for beta D7 (WP10) under the standing owner approval; implemented in `27b07ca`, implementation CI run 52755725512 green on all four jobs (commit-policy, checks, ui, desktop); first review blocked (1 blocking, 2 important, 5 minor findings), all fixed in `27b07ca`, focused re-review approved with findings 1–8 closed; telemetry contract 9; fixture evidence in [WP10 records 06](../packages/evidence/WP10/records-06.md#result-accepted-with-fixture-evidence); fixture-backed, no live evidence
 - Decision scope: WP10 beta D7; telemetry contract 8 to 9. One migration (`0051_telemetry_retention_schedule.sql`, STRICT `telemetry_retention_schedules`, schema 50 to 51, existing rows preserved, nothing backfilled), no event type, no writer change, no UI or product API change.
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md#retention-and-deletion-semantics), [WP10 brief](../packages/WP10-telemetry-analytics.md), [beta routing](../work-plan/beta-routing.md), [ADR 0137](0137-wp10-telemetry-retention-policy.md), [ADR 0203](0203-wp10-trace-evidence-gaps-retry-reconciliation.md)
 

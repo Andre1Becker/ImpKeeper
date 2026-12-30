@@ -35,6 +35,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP10 sl
 - [Partial slice — D4 trace WP03–09 evidence, missing evidence and retry reconciliation (fixture-backed)](records-03.md#slice-proposal--d4-trace-wp0309-evidence-missing-evidence-and-retry-reconciliation)
 - [Accepted slice — Model Performance Registry (beta D5, fixture-backed)](records-04.md#slice-proposal--d5-workload-class-performance-records-model-performance-registry)
 - [Accepted slice — analytics provider/model/task dimensions and redacted export (beta D6, fixture-backed)](records-05.md#slice-proposal--d6-modelprovidertask-analytics-dimensions-and-redacted-export)
+- [Accepted slice — non-event telemetry retention and opt-in schedule (beta D7, fixture-backed)](records-06.md#result-accepted-with-fixture-evidence)
 
 ## Result
 
