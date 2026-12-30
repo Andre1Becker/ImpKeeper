@@ -834,6 +834,234 @@ describe('live product API workspace', () => {
     await settle();
   });
 
+  function heldSubmitHarness() {
+    const storage = memoryStorage();
+    const posts: Call[] = [];
+    let release: (value: unknown) => void = () => {};
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          posts.push({ url, init });
+          return pending;
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    return { storage, posts, fetchImpl, release };
+  }
+
+  it('keeps a newer task id and goal draft typed during a held submission and across reopening', async () => {
+    const { storage, posts, fetchImpl, release } = heldSubmitHarness();
+    const first = render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(posts).toHaveLength(1);
+
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'NEW DRAFT' },
+    });
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-delta' },
+    });
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'NEW DRAFT' }),
+    );
+    await act(async () => {
+      release(jsonResponse(201, golden.write.submit_created!.body));
+    });
+    await settle();
+
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]!.init.body))).toEqual({
+      task_id: 'task-gamma',
+      goal: 'inspect the failing report',
+    });
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('task-delta');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('NEW DRAFT');
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'NEW DRAFT' }),
+    );
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    first.unmount();
+    cleanup();
+
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('NEW DRAFT');
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'NEW DRAFT' }),
+    );
+    expect(posts).toHaveLength(1);
+  });
+
+  it('clears an unchanged task id while preserving a newer goal draft on success', async () => {
+    const { storage, posts, fetchImpl, release } = heldSubmitHarness();
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(posts).toHaveLength(1);
+
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'NEW DRAFT' },
+    });
+    await act(async () => {
+      release(jsonResponse(201, golden.write.submit_created!.body));
+    });
+    await settle();
+
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('NEW DRAFT');
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'NEW DRAFT' }),
+    );
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]!.init.body))).toEqual({
+      task_id: 'task-gamma',
+      goal: 'inspect the failing report',
+    });
+  });
+
+  it('clears an unchanged goal draft while preserving a newer task id on success', async () => {
+    const { storage, posts, fetchImpl, release } = heldSubmitHarness();
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(posts).toHaveLength(1);
+
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-delta' },
+    });
+    await act(async () => {
+      release(jsonResponse(201, golden.write.submit_created!.body));
+    });
+    await settle();
+
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('task-delta');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: '' }),
+    );
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]!.init.body))).toEqual({
+      task_id: 'task-gamma',
+      goal: 'inspect the failing report',
+    });
+  });
+
+  it('retains the draft when a confirmed submission fails', async () => {
+    const { storage, posts, fetchImpl, release } = heldSubmitHarness();
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(posts).toHaveLength(1);
+
+    await act(async () => {
+      release(jsonResponse(409, { error: 'emergency_stop_active' }));
+    });
+    await settle();
+
+    expect(screen.getByTestId('live-write-error').textContent).toContain(
+      'the emergency stop is active',
+    );
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('task-gamma');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe(
+      'inspect the failing report',
+    );
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(posts).toHaveLength(1);
+  });
+
   it('surfaces failed goal draft clearing on confirm and disconnect', async () => {
     const base = memoryStorage();
     const storage = {
