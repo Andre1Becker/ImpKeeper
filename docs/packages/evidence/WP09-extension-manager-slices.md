@@ -11,3 +11,4 @@
 - [Lockfile result — 2026-12-19 (accepted under the standing owner approval)](WP09/evidence-07.md)
 - [Workflow result — 2026-12-19 (accepted under the standing owner approval)](WP09/evidence-08.md)
 - [Owner manual run on the real service (2026-12-26)](WP09/evidence-09.md)
+- [Q5b — extract extension install read projection](WP09/evidence-10.md)

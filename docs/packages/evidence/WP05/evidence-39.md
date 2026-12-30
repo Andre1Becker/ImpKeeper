@@ -32,7 +32,7 @@
 ## Result — accepted with fixture evidence
 
 - Status: accepted 2026-12-30 under the standing owner approval for quality slice Q5a.
-- Implementation commit `8db9071`; CI run [52853871496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52853871496) passed all four jobs (commit-policy, checks, ui, desktop).
+- Implementation commit `8db9071`; CI run [52853871496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52853871496) passed all four jobs (commit-policy, checks, ui, desktop). Acceptance commit `ff970b4` (docs-only) CI run [52856763099](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52856763099) passed all four jobs.
 - Review: independent reviewer verdict **approve**, no blocking or major findings. Verified moved bodies identical, failed-read policy unchanged, safe-point order and journal outcomes unchanged, private module with no public exports, affected test counts identical before/after. Minor notes: cosmetic blank line in the new module and duplicated module/item doc text (left as-is); the implementation-notes line-count wording was corrected in this acceptance commit.
 - Checks: affected test filters (`control_races` 4, `dispatch_authority mid_turn` 3, `lease_fencing lost_lease` 2, `--lib runner::tests` 4) all passed before and after; `cargo fmt --all -- --check` exit 0; `cargo check --locked -p impkeeper-orchestrator --all-targets` exit 0 with no warnings; `graphify update .` exit 0.
 - Size: `runner.rs` 4,204 → 4,120 lines; new private module 111 lines.

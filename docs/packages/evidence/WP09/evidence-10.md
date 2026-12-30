@@ -18,7 +18,7 @@
 
 ## Implementation notes
 
-- **Family moved:** visible-install/scope-rule read projection in `crates/impkeeper-storage/src/extensions/read_installs.rs` (225 lines): `InstallRow`, `INSTALL_SELECT`, `RawInstall`, `raw_install`, `decode_install`, `load_install`, `require_install`, `visible_installs`, `decode_scope_rule`, `install_rules`, `all_project_rules`. Moved bodies, SQL strings, ordering clauses and error labels are unchanged; only visibility changed where the parent calls in (`pub(super)` for `INSTALL_SELECT`, `raw_install`, `decode_install`, `decode_scope_rule`, `all_project_rules`; `pub(crate)` items keep `pub(crate)`). `payload_error` remains in the parent and is used from the child through `super::`.
+- **Family moved:** visible-install/scope-rule read projection in `crates/impkeeper-storage/src/extensions/read_installs.rs` (225 lines): `InstallRow`, `INSTALL_SELECT`, `RawInstall`, `raw_install`, `decode_install`, `load_install`, `require_install`, `visible_installs`, `decode_scope_rule`, `install_rules`, `all_project_rules`. Moved bodies, SQL strings, ordering clauses and error labels are unchanged; only visibility and rustfmt line wrapping changed where the parent calls in (`pub(super)` for `INSTALL_SELECT`, `raw_install`, `decode_install`, `decode_scope_rule`, `all_project_rules`; `pub(crate)` items keep `pub(crate)`). `payload_error` remains in the parent and is used from the child through `super::`.
 - **Characterization tests added before the move (all passed on the unchanged base `ff970b4`):** `crates/impkeeper-storage/tests/extension_reads.rs` with 4 tests:
   - `extension_install_reads_return_records_in_install_order_and_isolate_projects`
   - `extension_install_reads_refuse_corrupt_payload_and_missing_schema`
@@ -33,3 +33,12 @@
 - **Behavior preservation:** the moved SQL (`INSTALL_SELECT`, `load_install` key lookup, `visible_installs` project/global filter with `ORDER BY install_seq ASC`, `install_rules` and `all_project_rules` ordering), manifest/permission-digest revalidation, project-key ownership check, error labels and call-sites are unchanged; existing tests were not modified.
 - **Residual risks:** low; `extensions.rs` still holds the activation, audit, review and catalog read families for later slices. `cargo check --all-targets` compiles sibling storage modules against the re-exported paths; no full workspace suite was run locally.
 - **Files changed:** `crates/impkeeper-storage/src/extensions.rs` (modified), `crates/impkeeper-storage/src/extensions/read_installs.rs` (new), `crates/impkeeper-storage/tests/extension_reads.rs` (new), `docs/packages/evidence/WP09/evidence-10.md` (new). Changes left uncommitted for parent review.
+
+## Result — accepted with fixture evidence
+
+- Status: accepted 2026-12-30 under the standing owner approval for quality slice Q5b.
+- Implementation commit `a03e6ae`; CI run [52857770108](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52857770108) passed all four jobs (commit-policy, checks, ui, desktop).
+- Review: independent reviewer verdict **approve**, no blocking or major findings. Verified moved family bodies/SQL/ordering/error labels byte-identical apart from rustfmt wrapping and visibility glue, `pub(crate)` paths preserved, no production/SQL/transaction/migration change outside the move, and the 4 deterministic characterization tests are meaningful (results, ordering, project isolation, refusal labels). Minor notes: the implementation-notes visibility wording was corrected in this acceptance commit; a section banner remains over the parent's remaining row helpers (acceptable).
+- Checks: `cargo test --locked -p impkeeper-storage --test extension_reads` exit 0 with 4 passed before and after; `cargo test --locked -p impkeeper-storage --test storage list_extension_overview` exit 0 with 1 passed / 35 filtered before and after; `cargo fmt --all -- --check` exit 0; `cargo check --locked -p impkeeper-storage --all-targets` exit 0 with no warnings; `graphify update .` exit 0.
+- Size: `extensions.rs` 6,393 → 6,198 lines; new private module 225 lines; new characterization test 829 lines.
+- Residual risks: none identified; activation, audit, review and catalog read families remain in `extensions.rs` for later slices; no full workspace suite locally (CI `checks` job ran it and passed).
