@@ -26,7 +26,7 @@
 ## Result — accepted with fixture evidence
 
 - Status: accepted 2026-12-30 under the standing owner approval for quality slice Q1a.
-- Implementation commit `ff4bbdb`; CI run [52835748769](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52835748769) passed all four jobs (commit-policy, checks, ui, desktop).
+- Implementation commit `ff4bbdb`; CI run [52835748769](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52835748769) passed all four jobs (commit-policy, checks, ui, desktop). Acceptance commit `85dee4c` (docs-only) CI run [52838271873](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52838271873) passed all four jobs.
 - Review: independent reviewer verdict **approve**, no blocking or major findings. Non-blocking notes: clearing compares current text with the submitted revision, so editing away and back to the same text clears it (intended semantics); the failure test covers unchanged-draft retention, while a newer draft typed before failure is retained by the same failure path without a dedicated combined test. Acceptance documentation items (this Result, the slice-index link, the code-quality row) were completed in the following docs commit.
 - Checks: RED before the fix `npm test -- apps/web/tests/live-workspace.test.tsx` exit 1, 3 failed / 98 passed (101); GREEN after the fix exit 0, 101 passed; `npm run lint`, `npm run typecheck`, `npx prettier --check` on both changed UI files exited 0; `graphify update .` exited 0.
 - Checks not run: no Playwright/E2E or live browser run; behavior is covered by the focused Vitest file only. No contract, storage-format or public API change.

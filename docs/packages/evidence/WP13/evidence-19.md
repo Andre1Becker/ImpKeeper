@@ -21,3 +21,11 @@
 - Other local checks, from `ui/`: `npm run lint` exited 0; `npm run typecheck` exited 0; `npx prettier --check packages/design-system/src/components/LiveWorkspace.tsx apps/web/tests/live-workspace.test.tsx` exited 0.
 - Implementation: a list-load sequence ref rejects responses from a load superseded by a newer load; a list-revision ref is incremented on a confirmed submission response so in-flight list reads started earlier become obsolete. Stale responses return before touching list, selection, error or write status, and only the latest list load clears the busy state.
 - Files changed: `ui/packages/design-system/src/components/LiveWorkspace.tsx`, `ui/apps/web/tests/live-workspace.test.tsx`, `docs/packages/evidence/WP13/evidence-19.md` (new).
+
+## Result — accepted with fixture evidence
+
+- Status: accepted 2026-12-30 under the standing owner approval for quality slice Q1b.
+- Implementation commit `cd1b04e`; CI run [52838878768](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52838878768) passed all four jobs (commit-policy, checks, ui, desktop).
+- Review: independent reviewer verdict **approve**, no blocking or major findings. Non-blocking notes: confirmed control/steer responses also merge the task list but do not bump the list revision (same stale-list class outside Q1b's submission scope, carried as a follow-up candidate for Q3b); a superseded null-list refresh falls back to the reload status without selecting the created task; a pre-existing `taskListRef`-in-effect race remains unchanged.
+- Checks: RED before the fix `npm test -- apps/web/tests/live-workspace.test.tsx` exit 1, 4 failed / 101 passed (105); GREEN after the fix exit 0, 105 passed; `npm run lint`, `npm run typecheck`, `npx prettier --check` on both changed UI files exited 0; `graphify update .` exited 0.
+- Checks not run: no Playwright/E2E or live-service run; behavior is covered by the focused Vitest file only. No contract, storage-format or public API change; the 256-row window and session isolation are unchanged.

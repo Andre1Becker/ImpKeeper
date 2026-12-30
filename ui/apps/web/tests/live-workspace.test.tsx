@@ -6220,3 +6220,168 @@ describe('QR pairing link', () => {
     },
   );
 });
+
+describe('session response contract', () => {
+  const REVOKED = { error: 'session expired or revoked' };
+
+  it('returns a real Response from sessionFetch without a partial-object cast', () => {
+    const source = readFileSync(
+      path.resolve(here, '../../../packages/design-system/src/components/LiveWorkspace.tsx'),
+      'utf8',
+    );
+    expect(source).not.toContain('as unknown as Response');
+    expect(source).not.toMatch(/}\s*as\s+Response/);
+    expect(source).toMatch(/return new Response\(/);
+  });
+
+  function submitHarness(post: () => unknown) {
+    const harness = apiHarness(() => streamResponse([], true));
+    const posts: Call[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/tasks') && init.method === 'POST') {
+        posts.push({ url, init });
+        return post();
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    return { posts };
+  }
+
+  async function confirmSubmission() {
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+  }
+
+  it('consumes a write response body once as text and keeps the write response', async () => {
+    let reads = 0;
+    const { posts } = submitHarness(() => ({
+      ok: true,
+      status: 201,
+      headers: new Headers({ 'content-type': 'application/json', 'x-trace': 'write-1' }),
+      text: async () => {
+        reads += 1;
+        if (reads > 1) {
+          throw new Error('write response body read twice');
+        }
+        return JSON.stringify(golden.write.submit_created!.body);
+      },
+    }));
+    await confirmSubmission();
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    expect(reads).toBe(1);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('consumes a 401 response body once and ends the current session', async () => {
+    let reads = 0;
+    const harness = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/approvals')) {
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => {
+            reads += 1;
+            if (reads > 1) {
+              throw new Error('401 response body read twice');
+            }
+            return JSON.stringify(REVOKED);
+          },
+        };
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    expect(screen.getByTestId('live-session-ended').textContent).toContain(
+      'Session expired or revoked',
+    );
+    expect(reads).toBe(1);
+  });
+
+  it.each([
+    ['breaks off in transport', () => Promise.reject(new TypeError('offline'))],
+    ['returns a 5xx refusal', () => jsonResponse(500, { error: 'internal error' })],
+  ])('marks a write that %s as uncertain without resending it', async (_name, post) => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const posts: Call[] = [];
+    let releaseApprovals: (value: unknown) => void = () => {};
+    const approvals = new Promise((resolve) => {
+      releaseApprovals = resolve;
+    });
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/tasks') && init.method === 'POST') {
+        posts.push({ url, init });
+        return post();
+      }
+      if (url.endsWith('/approvals')) {
+        return approvals;
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    await settle(60);
+    expect(posts).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    await act(async () => {
+      releaseApprovals(jsonResponse(401, REVOKED));
+    });
+    await settle();
+    expect(screen.getByTestId('live-session-ended').textContent).toContain(
+      'outcome of a write sent before the session ended is unknown',
+    );
+    expect(posts).toHaveLength(1);
+  });
+});
