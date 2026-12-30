@@ -98,21 +98,6 @@
       --hot: #23613f;
       --sub: #476054;
     }
-    body.E {
-      --hot: #cdb6ff;
-      --paper: #14131b;
-      --pane: #1e1b29;
-      --card: #282437;
-      --line: #393447;
-      --r: 6px;
-    }
-    body.E.light {
-      --paper: #faf9ff;
-      --pane: #f1eff8;
-      --card: #ece9f5;
-      --line: #d9d4e5;
-      --hot: #6037ad;
-    }
     body.compact {
       --gap: 12px;
       font-size: 14px;
@@ -540,8 +525,7 @@
       min-width: 0;
     }
     .stack > .thread,
-    .stack > .work,
-    .stack > .split {
+    .stack > .work {
       flex: 1;
       min-height: 0;
     }
@@ -667,37 +651,6 @@
       max-width: 1020px;
       margin: auto;
       background: var(--pane);
-    }
-    .split {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      padding: 12px;
-    }
-    .split > .thread {
-      background: var(--pane);
-      border-radius: 12px;
-      border: 1px solid var(--line);
-    }
-    .split .headline,
-    .split .messages,
-    .split .compose {
-      padding: 18px 24px;
-    }
-    .split .headline h1 {
-      font-size: 22px;
-    }
-    .split .headline {
-      border-top: 3px solid var(--hot);
-    }
-    .split .thread + .thread .headline {
-      border-color: var(--good);
-    }
-    .split select {
-      max-width: 100%;
-    }
-    .split .box select {
-      max-width: 42%;
     }
     .page {
       max-width: 1080px;
@@ -871,11 +824,6 @@
       .inlineInfo {
         display: block !important;
       }
-      .split .compose,
-      .split .headline,
-      .split .messages {
-        padding: 14px;
-      }
       .lanes {
         gap: 14px;
       }
@@ -934,12 +882,6 @@
       }
       .ticket {
         padding: 14px;
-      }
-      .split {
-        grid-template-columns: 100%;
-        overflow: auto;
-        grid-auto-rows: 75dvh;
-        padding: 6px;
       }
       .strip {
         padding: 4px 8px;
@@ -1221,7 +1163,7 @@
         .replaceAll(">", "&gt;")
         .replaceAll('"', "&quot;");
     const icon = (x) => `<i class="ph ph-${x}" aria-hidden="true"></i>`;
-    const variants = ["Studio", "Journal", "Inbox", "Board", "Duet", "Atlas"];
+    const variants = ["Studio", "Journal", "Inbox", "Board", "Atlas"];
     const agents = [
       ["Mira", "Coordinator", "Auto", "Plans and delegates"],
       ["Finn", "Developer", "Mistral", "Edits code after review"],
@@ -1428,10 +1370,9 @@
       page = "Chats",
       tab = "Layout",
       selected = 0,
-      second = 1,
       design = Math.max(
         0,
-        "ABCDEF".indexOf(
+        "ABCDF".indexOf(
           new URLSearchParams(location.hash.slice(1) || location.search).get(
             "variant",
           ) || "A",
@@ -1480,24 +1421,15 @@
       draw();
     }
     function openChat(i) {
-      if (i !== selected) {
-        const old = selected;
-        selected = i;
-        if (chats[second]?.p !== pid() || second === i)
-          second =
-            chats[old].p === pid()
-              ? old
-              : idx(group().find((c) => c !== cur()));
-      }
+      selected = i;
       page = "Chats";
-      boardOpen = design === 3 || design === 5;
+      boardOpen = design === 3 || design === 4;
       modal.close();
       draw();
     }
     function switchProject(p) {
       focusAgent = -1;
       selected = chats.findIndex((c) => c.p === p);
-      second = idx(group()[1]);
       boardOpen = false;
       day = -1;
       filter = "All";
@@ -1561,19 +1493,9 @@
     function change(c, controls = false) {
       return `<div class="sheet"><div class="row between"><b>${esc(c.edit[0])}</b>${state(c)}</div><code class="diff"><span class="danger">− ${esc(c.edit[1])}</span>\n<span class="ok">+ ${esc(c.edit[2])}</span></code>${c.state === "Review" ? (controls ? `<p>Apply just this change to ${esc(projects[c.p][0])}? This is an offline simulation.</p><div class="row"><button class="primary" onclick="decide(${idx(c)},true)">Allow once</button><button class="outline" onclick="decide(${idx(c)},false)">Deny</button></div>` : `<button class="primary" onclick="review(${idx(c)})">Review change ${icon("arrow-right")}</button>`) : c.state === "Done" ? "Applied in simulation" : "Not applied"}</div>`;
     }
-    function thread(c, inline = true, peer = false) {
+    function thread(c, inline = true) {
       const i = idx(c);
-      return `<section class="thread" aria-label="${esc(c.name)}"><div class="headline"><div class="row between"><small>${esc(projects[c.p][0])} / ${state(c)} ${layout.times ? " / " + c.time : ""}</small><div class="row">${
-        peer
-          ? `<select aria-label="Compare chat" onchange="second=+this.value;draw()">${group()
-              .filter((k) => k !== cur())
-              .map(
-                (k) =>
-                  `<option value="${idx(k)}" ${k === c ? "selected" : ""}>${esc(k.name)}</option>`,
-              )
-              .join("")}</select>`
-          : ""
-      }${["Running", "Paused"].includes(c.state) ? `<button class="outline tight" onclick="pause(${i})">${c.state === "Paused" ? "Resume" : "Pause"}</button>` : ""}</div></div><h1>${esc(c.name)}</h1></div><div class="scroll"><div class="messages">${c.question ? `<div class="message mine">${esc(c.question)}</div><div class="message"><div class="who">${badge(c.author ?? c.a)}<b>${esc(agents[c.author ?? c.a][0])}</b><small>${esc(agents[c.author ?? c.a][1])}</small></div>${trace(c)}<p>${esc(c.answer)}</p></div>` : '<p class="muted">Start a conversation. This demo keeps messages in this tab only.</p>'}${c.edit ? change(c) : ""}${c.notes.map((n) => `<div class="message mine"><small>To ${esc(agents[n.a][0])} / ${esc(n.model)}</small><p>${esc(n.text)}</p></div>`).join("")}<div class="inlineInfo" ${inline ? "" : 'style="display:none"'}>${layout.team ? `<details class="subhead"><summary>Agent team</summary>${team(c)}</details>` : ""}${layout.usage ? usage(c) : ""}</div></div></div><div class="compose"><form class="box" onsubmit="event.preventDefault();send(${i})"><textarea rows="2" aria-label="Message ${esc(c.name)}" placeholder="Message ${esc(agents[c.a][0])}…" maxlength="2000" oninput="chats[${i}].draft=this.value" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();send(${i})}">${esc(c.draft)}</textarea><div class="row"><select aria-label="Next agent" onchange="assign(${i},+this.value)">${opt(
+      return `<section class="thread" aria-label="${esc(c.name)}"><div class="headline"><div class="row between"><small>${esc(projects[c.p][0])} / ${state(c)} ${layout.times ? " / " + c.time : ""}</small><div class="row">${["Running", "Paused"].includes(c.state) ? `<button class="outline tight" onclick="pause(${i})">${c.state === "Paused" ? "Resume" : "Pause"}</button>` : ""}</div></div><h1>${esc(c.name)}</h1></div><div class="scroll"><div class="messages">${c.question ? `<div class="message mine">${esc(c.question)}</div><div class="message"><div class="who">${badge(c.author ?? c.a)}<b>${esc(agents[c.author ?? c.a][0])}</b><small>${esc(agents[c.author ?? c.a][1])}</small></div>${trace(c)}<p>${esc(c.answer)}</p></div>` : '<p class="muted">Start a conversation. This demo keeps messages in this tab only.</p>'}${c.edit ? change(c) : ""}${c.notes.map((n) => `<div class="message mine"><small>To ${esc(agents[n.a][0])} / ${esc(n.model)}</small><p>${esc(n.text)}</p></div>`).join("")}<div class="inlineInfo" ${inline ? "" : 'style="display:none"'}>${layout.team ? `<details class="subhead"><summary>Agent team</summary>${team(c)}</details>` : ""}${layout.usage ? usage(c) : ""}</div></div></div><div class="compose"><form class="box" onsubmit="event.preventDefault();send(${i})"><textarea rows="2" aria-label="Message ${esc(c.name)}" placeholder="Message ${esc(agents[c.a][0])}…" maxlength="2000" oninput="chats[${i}].draft=this.value" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();send(${i})}">${esc(c.draft)}</textarea><div class="row"><select aria-label="Next agent" onchange="assign(${i},+this.value)">${opt(
         agents.map((a) => a[0]),
         c.a,
       )}</select><select aria-label="Next model" onchange="chats[${i}].model=this.value">${["Auto", "Mistral", "Gemini", "Local"].map((m) => `<option ${m === c.model ? "selected" : ""}>${m}</option>`).join("")}</select><button class="primary push" aria-label="Send" ${halted ? "disabled" : ""}>${icon("paper-plane-right")}</button></div></form><div class="row between"><small>Simulation only · No model calls</small>${c.notes.length ? "<small>Saved in this tab</small>" : ""}</div></div></section>`;
@@ -1584,7 +1506,7 @@
       c.notes.push({ text: c.draft, a: c.a, model: c.model });
       c.draft = "";
       draw();
-      let t = main.querySelectorAll("textarea")[i === selected ? 0 : 1];
+      let t = main.querySelector("textarea");
       t?.focus();
       const s = t?.closest(".thread").querySelector(".scroll");
       if (s) s.scrollTop = s.scrollHeight;
@@ -1656,11 +1578,11 @@
         )}</div></div><div class="pile"><div class="row">${badge(focusAgent)}<div class="break"><h2>${esc(agents[focusAgent][0])}</h2><small>${esc(agents[focusAgent][1])}</small></div></div><p class="subhead">${esc(agents[focusAgent][3])}</p>${chatList(assigned, true)}<button class="outline full subhead" onclick="create('chat',focusAgent)">+ New chat</button></div></div>`;
     }
     function workspace() {
-      if (design === 5) return atlas();
+      if (design === 4) return atlas();
       if (design === 0) return studio();
       if (design === 2) return triage();
       if (design === 3) return board();
-      return `<div class="stack">${strip()}${design === 4 ? `<div class="split">${thread(cur())}${chats[second] ? thread(chats[second], true, true) : `<div class="sheet">Create another chat to compare. ${newChat()}</div>`}</div>` : thread(cur())}</div>`;
+      return `<div class="stack">${strip()}${thread(cur())}</div>`;
     }
     function show(title, html) {
       modal.innerHTML = `<div class="row between"><h2 id="modalTitle">${esc(title)}</h2><button class="outline" onclick="modal.close()">Close</button></div>${html}`;
@@ -1755,7 +1677,6 @@
       );
       filter = "All";
       openChat(chats.length - 1);
-      if (second < 0) second = idx(group().find((c) => c !== cur()));
       draw();
     }
     function pageHead(title, desc, action = "") {
@@ -1843,7 +1764,7 @@
           )
           .join(
             "",
-          )}<p class="muted subhead">The project selector, approvals and Stop all stay available. Board cards and the second Duet pane are part of those concepts.</p><button class="primary" onclick="go('Chats')">Back to chats</button>`;
+          )}<p class="muted subhead">The project selector, approvals and Stop all stay available. Board cards remain visible on the board.</p><button class="primary" onclick="go('Chats')">Back to chats</button>`;
       if (tab === "Projects") html += projectList();
       if (tab === "Models")
         html += `<h2>Sample routes</h2>${entry("Auto", "Choose per message in the composer")}${entry("Mistral", "Development")}${entry("Gemini", "Review")}${entry("Local", "Private tasks")}${entry("Paid fallback", "Disabled")}`;
@@ -1885,13 +1806,11 @@
         `<select aria-label="History window" onchange="range=+this.value;day=-1;draw()">${[7, 14, 30].map((n) => `<option value="${n}" ${n === range ? "selected" : ""}>Last ${n} days</option>`).join("")}</select>`,
       );
       if (!data) return top + "<p>No history for this new project.</p>";
-      const rows = data
-        .slice(-range)
-        .map((v, i) => ({
-          Tokens: v,
-          Tasks: Math.ceil(v / 7),
-          Cost: Math.round(v * 2.7) / 100,
-        }));
+      const rows = data.slice(-range).map((v, i) => ({
+        Tokens: v,
+        Tasks: Math.ceil(v / 7),
+        Cost: Math.round(v * 2.7) / 100,
+      }));
       const sum = (key) => rows.reduce((acc, r) => acc + r[key], 0),
         fmt = (k, v) =>
           k === "Cost" ? "€" + v.toFixed(2) : v + (k === "Tokens" ? "k" : "");
@@ -1932,7 +1851,7 @@
     function draw() {
       const y = main.scrollTop;
       document.body.className =
-        "ABCDEF"[design] +
+        "ABCDF"[design] +
         (theme === "Light" || (theme === "Concept" && [1, 2].includes(design))
           ? " light"
           : "") +
@@ -1951,7 +1870,7 @@
         "",
         (location.protocol === "file:" ? "#" : "?") +
           "variant=" +
-          "ABCDEF"[design],
+          "ABCDF"[design],
       );
     }
     function choose(i) {
@@ -1971,7 +1890,6 @@
         list.splice(0, list.length, ...values);
       layout = { ...defaults };
       selected = 0;
-      second = 1;
       filter = "All";
       range = 7;
       metric = "Tokens";
@@ -1987,7 +1905,7 @@
       variants
         .map(
           (v, i) =>
-            `<button data-design="${i}" onclick="choose(${i})"><span class="wideonly">${"ABCDEF"[i]} </span>${v}</button>`,
+            `<button data-design="${i}" onclick="choose(${i})"><span class="wideonly">${"ABCDF"[i]} </span>${v}</button>`,
         )
         .join("") + '<button onclick="reset()">Reset</button>',
     );
@@ -2005,7 +1923,7 @@
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
         e.preventDefault();
-        choose((design + (e.key === "ArrowRight" ? 1 : 5)) % 6);
+        choose((design + (e.key === "ArrowRight" ? 1 : 4)) % 5);
       }
     };
     draw();
