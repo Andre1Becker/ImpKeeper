@@ -1,6 +1,6 @@
 # ADR 0202 — Scoped retrieval with activation-gated extension content
 
-- Status: proposed 2026-12-30 for beta D2 (WP08/WP09); knowledge contract 7, orchestrator contract 53, schema 50 unchanged (no migration)
+- Status: accepted 2026-12-30 for beta D2 (WP08/WP09); implementation `25713d5`, CI run [52650648024](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52650648024) green on all four jobs and fixture evidence in [records-03](../packages/evidence/WP08/records-03.md#slice--scoped-retrieval-with-extension-activation-beta-d2); knowledge contract 7, orchestrator contract 53, schema 50 unchanged (no migration)
 - Decision scope: WP08 beta D2; knowledge contract 7, orchestrator contract 53, extension contract 6 unchanged; no event type, no new crate, no UI.
 
 ## Context

@@ -4,7 +4,7 @@
 
 ## Slice — Scoped retrieval with extension activation (beta D2)
 
-Status: recorded under the standing owner approval for beta D2 (proposal; implementation not yet accepted).
+Status: accepted with fixture evidence 2026-12-30 under the standing owner approval for beta D2; implemented in `25713d5`, remote CI run [52650648024](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52650648024) green on all four jobs (commit-policy, checks, ui, desktop); independent review approved with all findings applied (doc/test-only). Carry-forwards stay open and are listed below.
 
 ### Gap analysis (master `d772236`; `kn` = `crates/impkeeper-knowledge/src`, `stor` = `crates/impkeeper-storage/src`, `orc` = `crates/impkeeper-orchestrator/src`, `ext` = `crates/impkeeper-extensions/src`)
 
@@ -30,7 +30,7 @@ Real third-party execution, Git/registry fetching, MCP network calls, UI or prod
 ### Contracts
 
 - [Project knowledge contracts](../../../contracts/project-knowledge-contracts.md) 6 to 7 (`KNOWLEDGE_CONTRACT_VERSION`): new trusted-host call `search_project_knowledge_with_activated_extension(request, changed_paths, context, key, actor, clock, redactor)` and response `{ retrieval, extension, withheld_reason }`, fixed ordering and fail-closed labels; schema 50 unchanged, no migration. Inline version record, no changelog file.
-- [Orchestrator contracts](../../../contracts/orchestrator-contracts.md) 52 to 53 (`ORCHESTRATOR_CONTRACT_VERSION`) with [changelog](../../../contracts/changelog/orchestrator-contracts.md) row 53 (`pending (filled by the acceptance commit)`): thin wrapper for the new storage call and the knowledge cross-package row at version 7.
+- [Orchestrator contracts](../../../contracts/orchestrator-contracts.md) 52 to 53 (`ORCHESTRATOR_CONTRACT_VERSION`) with [changelog](../../../contracts/changelog/orchestrator-contracts.md) row 53 filled (`25713d5`, CI 52650648024): thin wrapper for the new storage call and the knowledge cross-package row at version 7.
 - Extension contract stays version 6 (no extension API, manifest, schema or resolution rule changes); current-state orchestrator constant 52 to 53 in the runner and telemetry contract tables; no new event type; [ADR 0202](../../../adr/0202-wp08-scoped-retrieval-extension-activation.md).
 
 ### Allowed files
@@ -47,7 +47,7 @@ Real third-party execution, Git/registry fetching, MCP network calls, UI or prod
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services; one independent review.
 
-### Implemented changes and local evidence (worktree, uncommitted on proposal `ef8bf33`)
+### Implemented changes and local evidence (implementation `25713d5` on proposal `ef8bf33`)
 
 | Area | Change |
 |---|---|
@@ -62,7 +62,7 @@ Local evidence (2026-12-30, worktree `/mnt/daten-4/Sourcecode/ImpKeeper-wp08-d2-
 - `cargo test --locked --workspace --no-fail-fast`: 153 suites, 1894 passed, 0 failed, 0 ignored, exit 0 (run before the two `#[allow(clippy::too_many_arguments)]` attributes and before the review test fixes; the later edits touched only the cross-project test, followed by the affected targets above and strict clippy across all targets).
 - `cargo test --locked -p impkeeper-storage`: all test binaries passed, exit 0 (stricter counts are folded into the full workspace run above).
 - `cargo fmt --all --check` exit 0; `git diff --check` exit 0; `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0 (rerun after the review fixes); `cargo test --locked -p impkeeper-core --test docs_links` 1 passed.
-- `scripts/check-commits.sh origin/master..HEAD` runs before the push; `scripts/pre-push.sh --base origin/master` is exercised by CI on the pushed head.
+- `scripts/check-commits.sh origin/master..HEAD` passed before the push; `scripts/pre-push.sh --base origin/master` passed before the implementation push. Implementation CI run 52650648024 on `25713d5` green on all four jobs (commit-policy, checks, ui, desktop); independent review approved with all findings applied (doc/test-only).
 
 ### Result against the items
 
