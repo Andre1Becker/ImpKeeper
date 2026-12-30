@@ -2315,6 +2315,7 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
             "hook_alpha.json",
             "local_skill",
             "lockfile_alpha.json",
+            "lockfile_pinned_third_party.json",
             "mcp_alpha.json",
             "provenance_local.json",
             "registry_entry_alpha.json",
@@ -2334,6 +2335,10 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         (
             "lockfile_alpha.json",
             include_str!("../../../fixtures/extensions/lockfile_alpha.json"),
+        ),
+        (
+            "lockfile_pinned_third_party.json",
+            include_str!("../../../fixtures/extensions/lockfile_pinned_third_party.json"),
         ),
         (
             "skill_alpha.json",
@@ -2432,7 +2437,7 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         match name.as_str() {
             // Installed end to end by `tests/extension_command.rs`.
             "local_skill" => {}
-            "lockfile_alpha.json" => {
+            "lockfile_alpha.json" | "lockfile_pinned_third_party.json" => {
                 impkeeper_orchestrator::parse_lockfile(&text)
                     .unwrap_or_else(|error| panic!("{name}: {error}"));
             }

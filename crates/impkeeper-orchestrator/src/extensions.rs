@@ -984,9 +984,8 @@ fn mcp_failure_label(error: McpError) -> (&'static str, &'static str) {
         McpError::Cancelled => ("cancelled", "mcp_cancelled"),
         McpError::VersionUnsupported => ("failed", "mcp_version_unsupported"),
         McpError::IdentityMismatch => ("failed", "mcp_identity_mismatch"),
-        McpError::SchemaRejected | McpError::InvalidResponse | McpError::Oversize => {
-            ("failed", "mcp_schema_invalid")
-        }
+        McpError::SchemaRejected | McpError::InvalidResponse => ("failed", "mcp_schema_invalid"),
+        McpError::Oversize => ("failed", "mcp_oversize"),
         McpError::UnknownTool => ("failed", "mcp_failed"),
         McpError::TransportUnavailable | McpError::ServingDisabled => {
             ("unavailable", "mcp_unavailable")

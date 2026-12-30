@@ -146,7 +146,7 @@ pub use telemetry::{
 
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `impkeeper_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 6;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 7;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]

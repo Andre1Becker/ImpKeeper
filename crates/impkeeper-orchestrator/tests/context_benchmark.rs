@@ -19,7 +19,7 @@ fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
 #[test]
 fn five_configuration_benchmark_contract_versions_fixtures_and_keysets_are_exact() {
     assert_eq!(impkeeper_core::DB_SCHEMA_VERSION, 50);
-    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 53);
+    assert_eq!(impkeeper_core::ORCHESTRATOR_CONTRACT_VERSION, 54);
     assert_eq!(impkeeper_core::KNOWLEDGE_CONTRACT_VERSION, 7);
     assert_eq!(impkeeper_core::CONTEXT_ENGINE_CONTRACT_VERSION, 7);
     assert_eq!(MIGRATIONS.len(), 50);

@@ -68,7 +68,7 @@ pub const MCP_HEALTH_OUTCOMES: [&str; 6] = [
     "unavailable",
     "denied",
 ];
-pub const MCP_HEALTH_REASONS: [&str; 9] = [
+pub const MCP_HEALTH_REASONS: [&str; 10] = [
     "ok",
     "mcp_failed",
     "mcp_timeout",
@@ -76,6 +76,7 @@ pub const MCP_HEALTH_REASONS: [&str; 9] = [
     "mcp_version_unsupported",
     "mcp_identity_mismatch",
     "mcp_schema_invalid",
+    "mcp_oversize",
     "mcp_unavailable",
     "mcp_denied",
 ];
@@ -88,7 +89,7 @@ pub const MCP_CALL_OUTCOMES: [&str; 7] = [
     "unavailable",
     "denied",
 ];
-pub const MCP_CALL_REASONS: [&str; 10] = [
+pub const MCP_CALL_REASONS: [&str; 11] = [
     "ok",
     "tool_error",
     "mcp_failed",
@@ -97,6 +98,7 @@ pub const MCP_CALL_REASONS: [&str; 10] = [
     "mcp_version_unsupported",
     "mcp_identity_mismatch",
     "mcp_schema_invalid",
+    "mcp_oversize",
     "mcp_unavailable",
     "mcp_denied",
 ];
@@ -575,6 +577,7 @@ pub fn validate_mcp_health_completion(
                     | "mcp_version_unsupported"
                     | "mcp_identity_mismatch"
                     | "mcp_schema_invalid"
+                    | "mcp_oversize"
             ) && !connected
         }
         "timeout" => reason == "mcp_timeout" && !connected,
@@ -612,6 +615,7 @@ pub fn validate_mcp_call_completion(
                     | "mcp_version_unsupported"
                     | "mcp_identity_mismatch"
                     | "mcp_schema_invalid"
+                    | "mcp_oversize"
             ) && !is_error
         }
         "timeout" => reason == "mcp_timeout" && !is_error,

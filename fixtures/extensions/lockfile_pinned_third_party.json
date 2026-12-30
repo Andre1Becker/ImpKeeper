@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "alpha-mcp",
+      "version": "0.1.0",
+      "revision": "rev-alpha-mcp-1",
+      "integrity_digest": "bb28a7ec1a69f1c815a39c3e2f5d10c192e56780347cae0473a3f53c44477ea8",
+      "permission_digest": "b12200b435c66c3ec59772baa56ef8e9fef12e8193b2df6c54842643276e7a6a",
+      "pinned": true,
+      "dependencies": []
+    },
+    {
+      "id": "alpha-review",
+      "version": "1.0.0",
+      "revision": "rev-alpha-1",
+      "integrity_digest": "4d2fc14e7866983873871231b01d6124d6db2721d0805875b4ee328078e5d224",
+      "permission_digest": "da91fb9ddec6b3ced66e22d20cd8eb7ba139d7d60f8ec537e2b95cc5e66fe9dd",
+      "pinned": true,
+      "dependencies": []
+    },
+    {
+      "id": "alpha-runner",
+      "version": "0.1.0",
+      "revision": "rev-alpha-runner-1",
+      "integrity_digest": "e0c27213f68d2a31ffbee5469cf85679b1b4c82e4a4cc1b0dd1ea13496416c03",
+      "permission_digest": "da4de0a22d0f959776d7a06fd2de124328505af760010457467c983e4a790c3a",
+      "pinned": true,
+      "dependencies": []
+    }
+  ]
+}

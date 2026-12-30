@@ -168,14 +168,29 @@ fn handle_request(mode: &str, method: &str, id: Value, params: &Value) -> bool {
             }),
         ),
         "tools/call" => match params.get("name").and_then(Value::as_str) {
-            Some("report_lookup") => send_result(
-                id,
-                json!({
-                    "resultType": "complete",
-                    "content": [{"type": "text", "text": format!("{INJECTION} (mcp tool result)")}],
-                    "isError": false
-                }),
-            ),
+            Some("report_lookup") => {
+                // The synthetic oversized control crosses the runtime 16 KiB
+                // tool-text cap so the extension boundary can prove a fixed
+                // refusal label without ever storing the body.
+                let oversized = params.pointer("/arguments/project").and_then(Value::as_str)
+                    == Some("oversize");
+                let text = if oversized {
+                    format!(
+                        "{INJECTION} MCP-OVERSIZE-CANARY-0007 {}",
+                        "x".repeat(17 * 1024)
+                    )
+                } else {
+                    format!("{INJECTION} (mcp tool result)")
+                };
+                send_result(
+                    id,
+                    json!({
+                        "resultType": "complete",
+                        "content": [{"type": "text", "text": text}],
+                        "isError": false
+                    }),
+                );
+            }
             Some("notes_search") => send_result(
                 id,
                 json!({
