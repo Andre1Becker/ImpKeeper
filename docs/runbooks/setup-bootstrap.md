@@ -56,6 +56,18 @@ A pre-setup installation is adopted with the **same manifest and matching existi
 - Omitting `[privacy]` and `[budget]` records the restrictive defaults and writes no route-scope rows; setup enables no telemetry, registration or external channel and makes no provider call. With no `[provider]` section the result carries `no_route_reason: "no_provider_section"`; a loopback `serve --base-url ...` trio or an existing `--provider-route` remains the task route.
 - Run the manifest once against the state database the service or runner will use, with a separate audit database (`--audit-db` cannot equal the state database). If the database is already activated, `setup status` reports `activated` and a repeat setup is refused as `already_activated`.
 
+## Browser resume with a separate service enrollment token
+
+The live setup view resumes a partial record through the guarded product API writes on a `serve --api-write`. A service's own files are refused as setup inputs: a draft whose `enrollment_token_file` names the running service's `--api-enrollment-token-file` is refused `invalid_path: enrollment_token_file`, so a service started with the setup-issued `owner.token` cannot resume that setup over the API. The supported browser pairing keeps the two files separate:
+
+1. Let the setup manifest name the setup-issued `owner.token` (issued by the `owner_authentication` step or taken over when it already exists).
+2. Issue a separate one-time enrollment token for the browser and start the service with it: `impkeeper enrollment issue --token-file "$RUN/browser.token"` and `impkeeper serve ... --api-enrollment-token-file "$RUN/browser.token" --api-write --api-ui-dir <built web bundle>`.
+3. Open `/?live=1&project=<project slug>`, paste the token from `impkeeper enrollment show --token-file "$RUN/browser.token"` once, and choose `Resume setup`. The wizard prefills `local`, `owner.token`, `vault.bin` and `vault.pass`; recorded mode and file paths cannot be read back over the API, so enter the same values as the manifest (relative paths resolve beside the state database directory). Then review, write each missing step after its confirmation and activate.
+
+The refusal rules, token ownership and permission checks and redaction are unchanged; do not point the draft at the service's own token file. The CLI can always resume the same record instead (`impkeeper setup --manifest ... --db ... --audit-db ...`).
+
+The fixture check `scripts/setup-resume-browser-check.mjs` (run by CI `checks`) exercises this pairing in a real Chromium against a loopback `serve` on a CLI-created partial record.
+
 ## Repository wrappers
 
 The shared helper `scripts/mvp/setup-bootstrap.sh` writes the version 1 manifest (without `[provider]`) and runs `setup`:

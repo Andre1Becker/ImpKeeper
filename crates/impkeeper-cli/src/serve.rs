@@ -6,6 +6,7 @@ use std::sync::Arc;
 use clap::Args;
 use impkeeper_core::clock::{Clock, SystemClock};
 use impkeeper_core::ids::SystemRandom;
+use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::chat::{ChatConfig, ChatModel, ChatService};
 use impkeeper_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRoute};
@@ -19,6 +20,7 @@ use impkeeper_security::enrollment::validate_enrollment_token_text;
 use impkeeper_security::enrollment_store::{
     EnrollmentTokenStore, validate_enrollment_token_store_path,
 };
+use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_security::product_api::{
     ApprovalStoreSource, ProductApprovalSource, ProductControlSource, ProductDataSource,
     StorageProductControl, StorageProductData,
@@ -81,6 +83,11 @@ pub struct ServeArgs {
     /// Operator provider route file selecting the production HTTPS broker route.
     #[arg(long)]
     pub provider_route: Option<PathBuf>,
+    /// Optional per-task impact budget of the served project, as the existing
+    /// `ImpactBudget` JSON object (e.g. {"max_changed_files":20,
+    /// "max_external_effects":10,"max_distinct_targets":5}).
+    #[arg(long)]
+    pub impact_budget: Option<String>,
     /// Inject the documented quota 429 on the Nth live provider request of each tick's runner invocation (1..=64; requires --provider-route).
     #[arg(long)]
     pub inject_quota_at_request: Option<u32>,
@@ -651,6 +658,17 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         return Err("project root is not a directory".into());
     }
     let project_root = std::fs::canonicalize(&args.project_root)?;
+    let impact_budget = match &args.impact_budget {
+        Some(text) => {
+            let budget: ImpactBudget =
+                serde_json::from_str(text).map_err(|_| invalid_api_input("impact_budget"))?;
+            budget
+                .validate()
+                .map_err(|error| invalid_api_input(error.label()))?;
+            Some(budget)
+        }
+        None => None,
+    };
     let worker = report_worker_binary(args.worker.as_ref())?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let provider_config = match (
@@ -864,6 +882,21 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     })?;
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
+    // The configured per-task impact budget of the served project is the
+    // existing WP02 host policy: the runner admits the read tool before its
+    // provider turn and parks over-budget tasks in the `budget` wait.
+    if let Some(budget) = impact_budget {
+        let mut policy = PolicyEngine::new();
+        policy.set_project_policy(
+            args.project.clone(),
+            ProjectPolicy {
+                denied_operations: Vec::new(),
+                preauthorized_r3_operations: Vec::new(),
+                impact_budget: Some(budget),
+            },
+        );
+        orch.set_host_policy(policy);
+    }
     // The write-capable service attaches the durable SQLite-backed approval
     // store over the same migrated database before any request or tick, so
     // pending approvals and owner decisions survive a full service restart.

@@ -123,6 +123,11 @@ jobs:
           (cd ui && npm ci)
           cargo build --locked -p impkeeper-cli --bins
           python3 scripts/check-ui-package.py
+      - name: Install Playwright Chromium for the browser resume check
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+      - name: First-connect browser resume check against loopback serve
+        run: node scripts/setup-resume-browser-check.mjs
       - name: Reproduce migration and event replay
         run: |
           cargo run --locked -p impkeeper-cli -- migrate --db target/ci-foundation.sqlite
