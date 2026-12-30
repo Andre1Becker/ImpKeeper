@@ -26,3 +26,12 @@
 - Files changed: `ui/packages/design-system/src/components/LiveWorkspace.tsx`, `ui/packages/design-system/src/components/useLiveTaskState.ts` (new), `docs/packages/evidence/WP13/evidence-21.md` (new). Tests unchanged.
 - Line counts, before to after: `LiveWorkspace.tsx` 4,326 → 4,100 lines; new `useLiveTaskState.ts` 364 lines; combined live task-state code 4,326 → 4,464 lines. `live-workspace.test.tsx` remains 6,387 lines.
 - Uncommitted for parent review on branch `refactor/q3b-task-state`, base `7c78817`.
+
+## Result — accepted with fixture evidence
+
+- Status: accepted 2026-12-30 under the standing owner approval for quality slice Q3b.
+- Implementation commit `6f8b970`; CI run [52847181415](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52847181415) passed all four jobs (commit-policy, checks, ui, desktop).
+- Review: independent reviewer verdict **approve**, no blocking or major findings; the extraction was verified behavior-equivalent against base `7c78817` (validation messages/order, clearing rules, load/revision guards, selection, window statuses, draft restore/persistence, reset paths, control/steer merge outcomes, close-confirm handler, session lifetime and JSX untouched). Minor note: `TaskMergeOutcome` is exported from the private module but only compared as string literals.
+- Checks: baseline and post-extraction `npm test -- apps/web/tests/live-workspace.test.tsx` exit 0, 110 passed (110), tests unchanged; `npm run lint`, `npm run typecheck`, `npm run build`, `npx prettier --check` on touched UI files exited 0; focused Playwright reconnect/keyboard-submission run 3 passed (3); `graphify update .` exited 0.
+- Size: `LiveWorkspace.tsx` 4,326 → 4,100 lines; new private `useLiveTaskState.ts` 364 lines; combined task-state code 4,464 lines (+138 lines net for the boundary; tests unchanged at 6,387 lines).
+- Residual risks: hook draft effect registers earlier in effect order than before (no behavior difference observed); the pre-existing control/steer list-revision follow-up from Q1b is unchanged by this behavior-preserving move. No Playwright/E2E beyond the three focused checks; no live-service run.

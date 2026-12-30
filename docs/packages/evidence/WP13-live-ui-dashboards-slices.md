@@ -22,3 +22,4 @@
 - [Q1a — preserve newer task drafts on confirmed submission](WP13/evidence-18.md)
 - [Q1b — reject stale task-list responses](WP13/evidence-19.md)
 - [Q3a — sessionFetch response contract safety](WP13/evidence-20.md)
+- [Q3b — isolate LiveWorkspace task state behind a private hook](WP13/evidence-21.md)

@@ -26,7 +26,7 @@
 ## Result — accepted with fixture evidence
 
 - Status: accepted 2026-12-30 under the standing owner approval for quality slice Q3a.
-- Implementation commit `0e2536a`; CI run [52842909625](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52842909625) passed all four jobs (commit-policy, checks, ui, desktop).
+- Implementation commit `0e2536a`; CI run [52842909625](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52842909625) passed all four jobs (commit-policy, checks, ui, desktop). Acceptance commit `7c78817` (docs-only) CI run [52846177428](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52846177428) passed all four jobs.
 - Review: independent reviewer verdict **approve**, no blocking or major findings. Non-blocking notes: the rebuilt `Response` drops the original `statusText` (no consumer reads it) and re-encodes text as UTF-8 (round-trips for UTF-8); the no-cast guard is a source-text regex backed by behavioral tests, and the write test sets an unasserted `x-trace` header so header preservation rests on code inspection; no characterization test drives a null-body status (204/205/304) through the write/401 rebuild path, which the code handles explicitly.
 - Checks: RED before the fix `npm test -- apps/web/tests/live-workspace.test.tsx` exit 1, 1 failed / 109 passed (110); GREEN after the fix exit 0, 110 passed; `npm run lint`, `npm run typecheck`, `npx prettier --check` on both changed UI files exited 0; `graphify update .` exited 0.
 - Checks not run: no Playwright/E2E or live-service run; behavior is covered by the focused Vitest file only. No contract, storage-format or public API change; Q1a/Q1b regression tests stay green.
