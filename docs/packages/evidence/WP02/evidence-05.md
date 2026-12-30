@@ -27,7 +27,7 @@
 ## Result — accepted with fixture evidence
 
 - Status: accepted 2026-12-30 under the standing owner approval for quality slice Q4.
-- Implementation commit `60b5f17`; CI run [52850753963](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52850753963) passed all four jobs (commit-policy, checks, ui, desktop).
+- Implementation commit `60b5f17`; CI run [52850753963](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52850753963) passed all four jobs (commit-policy, checks, ui, desktop). Acceptance commit `fd8a101` (docs-only) CI run [52853066280](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52853066280) passed all four jobs.
 - Review: independent reviewer verdict **approve**, no blocking or major findings. The moved 7-test/5-helper block is token-identical to the base after whitespace/trailing-comma normalization; 29 assertions and 4 audit references preserved; production prefix byte-identical; remaining shared helpers intact; module is private (`remote::tests::origin_session_tests`).
 - Checks: `cargo test --locked -p impkeeper-security remote -- --list` exit 0 before/after with 110 tests and identical unique leaf names (7 moved under `origin_session_tests`, 103 unchanged); `cargo test --locked -p impkeeper-security remote` exit 0 with 110 passed, 0 failed, 143 filtered out (59.68s); `cargo fmt --all -- --check` exit 0; `graphify update .` exit 0.
 - Size: `remote.rs` 20,070 → 19,757 lines; new private test module 311 lines.

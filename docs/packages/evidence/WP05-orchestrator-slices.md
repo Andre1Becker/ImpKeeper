@@ -41,3 +41,4 @@
 - [Runner contract verification and version record](WP05/evidence-36.md)
 - [Runner record: Service LAN TLS product API](WP05/evidence-37.md)
 - [reversible worktree file changes (fixture-backed); historical ETA from completed work (fixture-backed)](WP05/evidence-38.md)
+- [Q5a — isolate claim cancellation into a private runner module](WP05/evidence-39.md)
