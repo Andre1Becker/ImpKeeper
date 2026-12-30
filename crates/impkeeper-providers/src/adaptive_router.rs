@@ -1,9 +1,11 @@
 //! WP11 adaptive route ranking: the deterministic rule baseline (beta D9) and
 //! empirical ranking over the WP10 Model Performance Registry with evidence
 //! thresholds, uncertainty, cold-start fallback and per-class matched strategy
-//! comparison (beta D10, adaptive routing contract 2, ADR 0208/0210). Ranks
-//! only eligible routes from the unchanged WP06 eligibility result; no
-//! provider call, network access, clock, database or registry write.
+//! comparison (beta D10, adaptive routing contract 3, ADR 0208/0210/0211). The
+//! per-task advisory recommendation over this ranking lives in
+//! `adaptive_recommendation`. Ranks only eligible routes from the unchanged
+//! WP06 eligibility result; no provider call, network access, clock, database
+//! or registry write.
 
 use std::cmp::{Ordering, Reverse};
 
@@ -1226,7 +1228,7 @@ mod tests {
             Err(ADAPTIVE_ROUTING_RECORD_LABEL)
         );
         let mut wrong_version = value.clone();
-        wrong_version["contract_version"] = serde_json::json!(3);
+        wrong_version["contract_version"] = serde_json::json!(4);
         assert_eq!(
             AdaptiveRouteRecommendation::parse_json(&wrong_version.to_string()),
             Err(ADAPTIVE_ROUTING_RECORD_LABEL)

@@ -1,12 +1,27 @@
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use impkeeper_core::adaptive_routing::{
     ADAPTIVE_EMPIRICAL_REPORT_LABEL, ADAPTIVE_ESCALATION_DECISION_LABEL,
-    ADAPTIVE_MATCHED_COMPARISON_LABEL, ADAPTIVE_ROUTING_RECORD_LABEL, AdaptiveRouteRecommendation,
-    EmpiricalRankingReport, EscalationEffortDecision, MatchedComparison,
+    ADAPTIVE_MATCHED_COMPARISON_LABEL, ADAPTIVE_ROUTING_RECORD_LABEL,
+    ADAPTIVE_TASK_RECOMMENDATION_LABEL, AdaptiveRouteRecommendation, EmpiricalRankingReport,
+    EscalationEffortDecision, MatchedComparison, TaskAdvisoryRecommendation,
 };
+use impkeeper_core::clock::FixedClock;
+use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::redaction::Redactor;
+use impkeeper_providers::adaptive_recommendation::{
+    ManualSelection, RecommendationRequest, preview_task_recommendation,
+};
+use impkeeper_providers::contract::{Effort, ProviderKind, RouteClass};
+use impkeeper_providers::quota_failover::{QuotaState, RouteCandidate, RouteRequirements};
 use impkeeper_security::scanner::SecretScanner;
+use impkeeper_storage::Database;
 use serde_json::Value;
 
 const CANARY: &str = "fixture-adaptive-routing-canary-wp11";
@@ -58,6 +73,14 @@ const ESCALATIONS: [&str; 4] = [
     "escalation_keep",
 ];
 
+const RECOMMENDATIONS: [&str; 5] = [
+    "recommendation_preview_history",
+    "recommendation_manual_wins",
+    "recommendation_pinned",
+    "recommendation_rule_baseline_unknown_estimate",
+    "recommendation_no_candidate",
+];
+
 fn fixture() -> (Value, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
         .arg("adaptive-routing-fixture")
@@ -105,9 +128,10 @@ fn reasons(value: &Value, model: &str) -> Vec<String> {
 #[test]
 fn fixture_emits_validated_simple_and_complex_rule_rankings() {
     let (document, _) = fixture();
-    assert_eq!(document["contract_version"], 2);
+    assert_eq!(document["contract_version"], 3);
     assert_eq!(document["rule_baseline_version"], 1);
     assert_eq!(document["empirical_version"], 1);
+    assert_eq!(document["recommendation_version"], 1);
     for name in RECORDS {
         let value = record(&document, name);
         AdaptiveRouteRecommendation::parse_json(&value.to_string())
@@ -140,6 +164,11 @@ fn fixture_emits_validated_simple_and_complex_rule_rankings() {
         let value = record(&document, name);
         EscalationEffortDecision::parse_json(&value.to_string())
             .unwrap_or_else(|label| panic!("{name} decision refused with {label}"));
+    }
+    for name in RECOMMENDATIONS {
+        let value = record(&document, name);
+        TaskAdvisoryRecommendation::parse_json(&value.to_string())
+            .unwrap_or_else(|label| panic!("{name} recommendation refused with {label}"));
     }
 
     // Simple workload: automatic prefers higher quality, then lower cost.
@@ -550,6 +579,306 @@ fn fixture_records_fail_closed_on_tampering_and_smuggled_notes() {
         MatchedComparison::parse_json(&comparison.to_string()),
         Err(ADAPTIVE_MATCHED_COMPARISON_LABEL)
     );
+    let mut recommendation = record(&document, "recommendation_preview_history").clone();
+    recommendation
+        .as_object_mut()
+        .expect("object")
+        .insert("note".to_string(), serde_json::json!(CANARY));
+    assert_eq!(
+        TaskAdvisoryRecommendation::parse_json(&recommendation.to_string()),
+        Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+    );
+    let mut score = record(&document, "recommendation_preview_history").clone();
+    score
+        .as_object_mut()
+        .expect("object")
+        .insert("score".to_string(), serde_json::json!(10));
+    assert_eq!(
+        TaskAdvisoryRecommendation::parse_json(&score.to_string()),
+        Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+    );
+}
+
+#[test]
+fn fixture_proves_per_task_recommendation_is_advisory_and_manual_selection_wins() {
+    let (document, _) = fixture();
+    let preview = record(&document, "recommendation_preview_history");
+    assert_eq!(preview["contract_version"], 3);
+    assert_eq!(preview["recommendation_version"], 1);
+    assert_eq!(preview["task_id"], "task-preview-1");
+    assert_eq!(preview["workload_class"], "workflow:coding");
+    assert_eq!(preview["basis"], "mixed");
+    assert_eq!(preview["evidence_class"], "established");
+    assert_eq!(preview["outcome"], "recommended");
+    assert_eq!(preview["selection_source"], "recommendation");
+    assert_eq!(preview["manual_selection_wins"], true);
+    assert!(preview["manual_selection"].is_null());
+    assert_eq!(preview["recommended"]["model"], "model-c");
+    assert_eq!(preview["recommended"]["effort"], "medium");
+    assert_eq!(preview["recommended"]["reason"], "history_evidence");
+    assert_eq!(
+        preview["recommended"]["effort_rationale"],
+        "configured_route_effort"
+    );
+    assert_eq!(models(preview, "alternates"), vec!["model-b", "model-a"]);
+    assert_eq!(preview["alternates"][0]["rank"], 2);
+    assert_eq!(preview["alternates"][1]["rank"], 3);
+    assert_eq!(models(preview, "excluded"), vec!["model-d", "model-e"]);
+    assert_eq!(reasons(preview, "model-d"), vec!["consent_required"]);
+    assert_eq!(reasons(preview, "model-e"), vec!["budget_insufficient"]);
+    assert_eq!(preview["estimated_cost_micros"], 450);
+    assert_eq!(preview["estimated_tokens"], 12_000);
+    assert_eq!(preview["estimate_evidence_class"], "preliminary");
+    // No numeric score, star rating or note field exists (Round 24 Q290).
+    let keys: Vec<&str> = preview
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for forbidden in ["score", "stars", "rating", "note"] {
+        assert!(!keys.contains(&forbidden), "{forbidden}");
+    }
+
+    // A manual selection wins while the advisory pick stays the history-based
+    // model-c; the control and the manual record differ only in the source and
+    // the echoed selection, so removing those two fields makes them identical.
+    let manual = record(&document, "recommendation_manual_wins");
+    assert_eq!(manual["selection_source"], "manual_selection");
+    assert_eq!(manual["manual_selection_wins"], true);
+    assert_eq!(manual["recommended"]["model"], "model-c");
+    assert_eq!(manual["manual_selection"]["provider"], "anthropic");
+    assert_eq!(manual["manual_selection"]["model"], "model-b");
+    assert_eq!(manual["manual_selection"]["effort"], "high");
+    let mut control = preview.clone();
+    let mut with_manual = manual.clone();
+    for value in [&mut control, &mut with_manual] {
+        let object = value.as_object_mut().expect("object");
+        object.remove("selection_source");
+        object.remove("manual_selection");
+    }
+    assert_eq!(with_manual, control);
+
+    // The pinned route wins over a higher-quality route; no alternates.
+    let pinned = record(&document, "recommendation_pinned");
+    assert_eq!(pinned["selection_source"], "pinned");
+    assert_eq!(pinned["recommended"]["model"], "model-mid");
+    assert_eq!(pinned["recommended"]["reason"], "pinned_route");
+    assert!(
+        pinned["alternates"]
+            .as_array()
+            .expect("alternates")
+            .is_empty()
+    );
+    assert_eq!(reasons(pinned, "model-big"), vec!["pinned_mismatch"]);
+
+    // Rule baseline with an unknown estimate keeps nulls, never 0.
+    let rule = record(&document, "recommendation_rule_baseline_unknown_estimate");
+    assert_eq!(rule["basis"], "rule_based");
+    assert_eq!(rule["evidence_class"], "unknown");
+    assert_eq!(rule["recommended"]["model"], "model-b");
+    assert_eq!(rule["recommended"]["reason"], "rule_automatic_preference");
+    assert_eq!(rule["selection_source"], "recommendation");
+    assert!(rule["estimated_cost_micros"].is_null());
+    assert!(rule["estimated_tokens"].is_null());
+    assert_eq!(rule["estimate_evidence_class"], "unknown");
+    assert_eq!(models(rule, "alternates"), vec!["model-c", "model-a"]);
+    assert_eq!(models(rule, "excluded"), vec!["model-d", "model-e"]);
+
+    // No-candidate: safe record, no default route, no manual selection.
+    let none = record(&document, "recommendation_no_candidate");
+    assert_eq!(none["outcome"], "no_candidate");
+    assert!(none["recommended"].is_null());
+    assert!(
+        none["alternates"]
+            .as_array()
+            .expect("alternates")
+            .is_empty()
+    );
+    assert!(none["manual_selection"].is_null());
+    assert_eq!(none["selection_source"], "none");
+    assert_eq!(none["manual_selection_wins"], true);
+    assert_eq!(none["basis"], "rule_based");
+    assert_eq!(none["evidence_class"], "unknown");
+    assert!(none["estimated_cost_micros"].is_null());
+    assert!(none["estimated_tokens"].is_null());
+    assert_eq!(none["estimate_evidence_class"], "unknown");
+    assert_eq!(none["excluded"].as_array().expect("excluded").len(), 5);
+}
+
+fn preview_candidate() -> RouteCandidate {
+    RouteCandidate {
+        provider: ProviderKind::OpenAi,
+        account_id: "acct-a".into(),
+        model: "model-a".into(),
+        model_version: "v1".into(),
+        effort: Some(Effort::Medium),
+        route_class: RouteClass::Official,
+        experimental_opted_in: false,
+        external: true,
+        consented: true,
+        manual_selected: false,
+        supports_tools: true,
+        supports_structured: true,
+        context_tokens: 200_000,
+        quality_tier: 4,
+        subscription: false,
+        available: true,
+        breaker_open: false,
+        persistent_fault: false,
+        quota: QuotaState::reported(100, 0, None),
+        cost_micros: 300,
+        fallback_billed: false,
+        disclosure_refused: false,
+    }
+}
+
+fn table_row_counts(path: &std::path::Path) -> Vec<(String, i64)> {
+    let connection = rusqlite::Connection::open(path).expect("open fixture db");
+    let names: Vec<String> = {
+        let mut statement = connection
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .expect("tables");
+        statement
+            .query_map([], |row| row.get(0))
+            .expect("rows")
+            .map(|row| row.expect("name"))
+            .collect()
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                    row.get(0)
+                })
+                .expect("count");
+            (name, count)
+        })
+        .collect()
+}
+
+#[test]
+fn preview_sends_no_provider_request_and_writes_no_row() {
+    // A loopback listener that would record any connection made by a provider
+    // client; the preview and fixture must never open one.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let (connections, seen) = mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            match listener.accept() {
+                Ok((_stream, _)) => {
+                    if connections.send(()).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // A migrated fixture database with one real task row: the preview creates
+    // no task, lease or grant and writes no row anywhere.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("preview.sqlite");
+    let clock = FixedClock::new(1_767_225_600);
+    let mut random = DeterministicRandom::new(11);
+    let mut db = Database::open_migrated(&db_path, &clock, &mut random).expect("open db");
+    db.create_task("project-a", "task-1", &clock, &Redactor::empty())
+        .expect("seed task");
+    drop(db);
+    let before = table_row_counts(&db_path);
+    assert!(
+        before
+            .iter()
+            .any(|(name, count)| name == "tasks" && *count == 1),
+        "fixture database has a task row"
+    );
+
+    let (_document, text) = fixture();
+    let record = preview_task_recommendation(RecommendationRequest {
+        task_id: "task-preview-zero-effect",
+        candidates: &[preview_candidate()],
+        requirements: &RouteRequirements::default(),
+        workload_class: None,
+        history: None,
+        captured_at: 1_000,
+        strategy_enabled: true,
+        estimate: None,
+        manual_selection: None,
+    })
+    .expect("recommendation");
+    assert_eq!(
+        record.selection_source,
+        impkeeper_core::adaptive_routing::SelectionSource::Recommendation
+    );
+    assert!(!text.is_empty());
+    let after = table_row_counts(&db_path);
+    assert_eq!(after, before, "preview wrote a row");
+
+    // Zero provider connections while the fixture and the preview ran.
+    assert!(
+        seen.recv_timeout(Duration::from_millis(200)).is_err(),
+        "preview opened a provider connection"
+    );
+    // Positive control: the listener does record a connection when one is made.
+    let _stream = TcpStream::connect(addr).expect("control connect");
+    seen.recv_timeout(Duration::from_secs(2))
+        .expect("loopback listener records the positive control");
+}
+
+#[test]
+fn manual_selection_never_bypasses_a_hard_exclusion() {
+    let mut candidate = preview_candidate();
+    candidate.consented = false;
+    let manual = ManualSelection {
+        provider: ProviderKind::OpenAi,
+        model: "model-a".into(),
+        effort: None,
+    };
+    assert_eq!(
+        preview_task_recommendation(RecommendationRequest {
+            task_id: "task-1",
+            candidates: &[candidate.clone()],
+            requirements: &RouteRequirements::default(),
+            workload_class: None,
+            history: None,
+            captured_at: 1_000,
+            strategy_enabled: true,
+            estimate: None,
+            manual_selection: Some(&manual),
+        }),
+        Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+    );
+    // Positive control: the same route with consent ranks and the selection wins.
+    candidate.consented = true;
+    let record = preview_task_recommendation(RecommendationRequest {
+        task_id: "task-1",
+        candidates: &[candidate],
+        requirements: &RouteRequirements::default(),
+        workload_class: None,
+        history: None,
+        captured_at: 1_000,
+        strategy_enabled: true,
+        estimate: None,
+        manual_selection: Some(&manual),
+    })
+    .expect("recommendation");
+    assert_eq!(
+        record.selection_source,
+        impkeeper_core::adaptive_routing::SelectionSource::ManualSelection
+    );
+    assert_eq!(
+        record.manual_selection.as_ref().expect("echo").model,
+        "model-a"
+    );
 }
 
 #[test]
@@ -559,6 +888,7 @@ fn ranking_module_contains_no_provider_network_clock_or_database_symbol() {
         "crates/impkeeper-core/src/adaptive_routing.rs",
         "crates/impkeeper-providers/src/adaptive_router.rs",
         "crates/impkeeper-providers/src/adaptive_escalation.rs",
+        "crates/impkeeper-providers/src/adaptive_recommendation.rs",
         "crates/impkeeper-cli/src/adaptive_routing_fixture.rs",
     ];
     let forbidden = [

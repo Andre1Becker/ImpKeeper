@@ -7,6 +7,7 @@
 
 pub mod adapters;
 pub mod adaptive_escalation;
+pub mod adaptive_recommendation;
 pub mod adaptive_router;
 pub mod backoff;
 pub mod capability;

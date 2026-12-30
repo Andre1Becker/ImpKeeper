@@ -1,9 +1,10 @@
-//! WP11 adaptive routing fixture (beta D9, adaptive routing contract 2, ADR
-//! 0208/0210): deterministic rule ranking, empirical ranking over synthetic
-//! WP10 Model Performance Registry history with evidence classes, uncertainty
-//! and cold-start fallback, Q99 escalation and effort decisions and the
-//! per-class matched strategy comparison. Opens no database, constructs no
-//! provider client and makes no network or provider request.
+//! WP11 adaptive routing fixture (beta D9–D11, adaptive routing contract 3,
+//! ADR 0208/0210/0211): deterministic rule ranking, empirical ranking over
+//! synthetic WP10 Model Performance Registry history with evidence classes,
+//! uncertainty and cold-start fallback, Q99 escalation and effort decisions,
+//! the per-class matched strategy comparison and the per-task advisory
+//! recommendation preview. Opens no database, constructs no provider client
+//! and makes no network or provider request.
 
 use std::error::Error;
 
@@ -11,7 +12,7 @@ use impkeeper_core::adaptive_routing::{
     ADAPTIVE_ROUTING_RECORD_LABEL, AdaptiveRouteRecommendation, EMPIRICAL_SCORING_VERSION,
     ESCALATION_POLICY_VERSION, EmpiricalRankingReport, EscalationEffortDecision, EscalationTrigger,
     MATCHED_COMPARISON_VERSION, MatchedComparison, MatchedObservation, PhaseClass,
-    RULE_BASELINE_VERSION,
+    RECOMMENDATION_VERSION, RULE_BASELINE_VERSION, TaskAdvisoryRecommendation,
 };
 use impkeeper_core::performance_registry::{
     CalibrationStatus, EvidenceClass, MAX_PERFORMANCE_STALE_AGE_SECONDS, PerformanceCalibrationRow,
@@ -22,6 +23,9 @@ use impkeeper_core::telemetry::{
     CostUsageReport, LabelRecordCount, LabelledCount, LabelledText, TELEMETRY_LABEL_ORDER,
 };
 use impkeeper_providers::adaptive_escalation::decide_escalation;
+use impkeeper_providers::adaptive_recommendation::{
+    ManualSelection, RecommendationRequest, TaskEstimate, preview_task_recommendation,
+};
 use impkeeper_providers::adaptive_router::{
     compare_matched_strategies, empirical_report, rank_routes, rank_routes_with_history,
 };
@@ -354,6 +358,35 @@ fn escalation_value(
     Ok(serde_json::to_value(&decision)?)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn recommendation_value(
+    task_id: &str,
+    candidates: &[RouteCandidate],
+    requirements: &RouteRequirements,
+    workload_class: Option<&str>,
+    history: Option<&PerformanceRegistry>,
+    captured_at: i64,
+    strategy_enabled: bool,
+    estimate: Option<&TaskEstimate>,
+    manual_selection: Option<&ManualSelection>,
+) -> Result<Value, Box<dyn Error>> {
+    let record = preview_task_recommendation(RecommendationRequest {
+        task_id,
+        candidates,
+        requirements,
+        workload_class,
+        history,
+        captured_at,
+        strategy_enabled,
+        estimate,
+        manual_selection,
+    })
+    .map_err(|label| label.to_string())?;
+    let line = record.to_json_line().map_err(|label| label.to_string())?;
+    TaskAdvisoryRecommendation::parse_json(&line).map_err(|label| label.to_string())?;
+    Ok(serde_json::to_value(&record)?)
+}
+
 fn matched_observation(
     task_id: &str,
     class: &str,
@@ -487,6 +520,10 @@ pub fn run() -> Result<String, Box<dyn Error>> {
     document.insert(
         "comparison_version".into(),
         json!(MATCHED_COMPARISON_VERSION),
+    );
+    document.insert(
+        "recommendation_version".into(),
+        json!(RECOMMENDATION_VERSION),
     );
     insert(
         &mut document,
@@ -828,6 +865,91 @@ pub fn run() -> Result<String, Box<dyn Error>> {
         &mut document,
         "escalation_keep",
         escalation_value(PhaseClass::Standard, &[], Some(Effort::Low), false, false),
+    )?;
+    let estimate = TaskEstimate {
+        estimated_cost_micros: Some(450),
+        estimated_tokens: Some(12_000),
+        evidence_class: EvidenceClass::Preliminary,
+    };
+    let manual_selection = ManualSelection {
+        provider: ProviderKind::Anthropic,
+        model: "model-b".into(),
+        effort: Some(Effort::High),
+    };
+    insert(
+        &mut document,
+        "recommendation_preview_history",
+        recommendation_value(
+            "task-preview-1",
+            &simple,
+            &simple_requirements(),
+            Some(CODING_CLASS),
+            Some(&established),
+            CAPTURED_AT,
+            true,
+            Some(&estimate),
+            None,
+        ),
+    )?;
+    insert(
+        &mut document,
+        "recommendation_manual_wins",
+        recommendation_value(
+            "task-preview-1",
+            &simple,
+            &simple_requirements(),
+            Some(CODING_CLASS),
+            Some(&established),
+            CAPTURED_AT,
+            true,
+            Some(&estimate),
+            Some(&manual_selection),
+        ),
+    )?;
+    insert(
+        &mut document,
+        "recommendation_pinned",
+        recommendation_value(
+            "task-preview-2",
+            &complex,
+            &pinned_requirements,
+            None,
+            None,
+            CAPTURED_AT,
+            true,
+            None,
+            None,
+        ),
+    )?;
+    insert(
+        &mut document,
+        "recommendation_rule_baseline_unknown_estimate",
+        recommendation_value(
+            "task-preview-3",
+            &simple,
+            &simple_requirements(),
+            None,
+            None,
+            CAPTURED_AT,
+            true,
+            None,
+            None,
+        ),
+    )?;
+    insert(
+        &mut document,
+        "recommendation_no_candidate",
+        recommendation_value(
+            "task-preview-4",
+            &refused,
+            &simple_requirements(),
+            None,
+            None,
+            CAPTURED_AT,
+            true,
+            None,
+            None,
+        ),
     )?;
     Ok(serde_json::to_string(&Value::Object(document))?)
 }

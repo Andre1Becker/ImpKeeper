@@ -1,9 +1,10 @@
 //! WP11 adaptive routing contract (beta D9 rule baseline, beta D10 empirical
-//! ranking, uncertainty, escalation and matched comparison, adaptive routing
-//! contract 2, ADR 0208/0210): record shapes and fail-closed validation of the
-//! route recommendation, the empirical evidence report, the Q99 escalation and
-//! effort decision and the per-class matched strategy comparison. No provider,
-//! network, storage or history write access.
+//! ranking, uncertainty, escalation and matched comparison, beta D11 per-task
+//! advisory recommendation, adaptive routing contract 3, ADR 0208/0210/0211):
+//! record shapes and fail-closed validation of the route recommendation, the
+//! empirical evidence report, the Q99 escalation and effort decision, the
+//! per-class matched strategy comparison and the per-task advisory
+//! recommendation. No provider, network, storage or history write access.
 
 use std::fmt;
 
@@ -25,6 +26,8 @@ pub const EMPIRICAL_SCORING_VERSION: u32 = 1;
 pub const ESCALATION_POLICY_VERSION: u32 = 1;
 /// Version of the per-class matched strategy comparison.
 pub const MATCHED_COMPARISON_VERSION: u32 = 1;
+/// Version of the per-task advisory recommendation record and preview.
+pub const RECOMMENDATION_VERSION: u32 = 1;
 /// Most candidate routes (ranked plus excluded) one recommendation covers.
 pub const MAX_ADAPTIVE_ROUTES: usize = 64;
 /// Most matched tasks one strategy comparison covers.
@@ -39,6 +42,8 @@ pub const ADAPTIVE_EMPIRICAL_REPORT_LABEL: &str = "adaptive_empirical_report";
 pub const ADAPTIVE_ESCALATION_DECISION_LABEL: &str = "adaptive_escalation_decision";
 /// Fixed validation label of the matched strategy comparison record.
 pub const ADAPTIVE_MATCHED_COMPARISON_LABEL: &str = "adaptive_matched_comparison";
+/// Fixed validation label of the per-task advisory recommendation record.
+pub const ADAPTIVE_TASK_RECOMMENDATION_LABEL: &str = "adaptive_task_recommendation";
 /// Placeholder workload class until a recorded Q97 class exists.
 pub const UNKNOWN_WORKLOAD_CLASS: &str = "unknown";
 
@@ -498,6 +503,194 @@ pub struct MatchedComparison {
     pub empirical_strategy: EmpiricalStrategyState,
 }
 
+/// Fixed short reason vocabulary of the per-task advisory recommendation
+/// (Round 24 Q291). Derived from the ranking; never free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendationReason {
+    PinnedRoute,
+    HistoryEvidence,
+    RuleAutomaticPreference,
+    RuleQualityFit,
+    RuleLowerCost,
+}
+
+impl RecommendationReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PinnedRoute => "pinned_route",
+            Self::HistoryEvidence => "history_evidence",
+            Self::RuleAutomaticPreference => "rule_automatic_preference",
+            Self::RuleQualityFit => "rule_quality_fit",
+            Self::RuleLowerCost => "rule_lower_cost",
+        }
+    }
+}
+
+impl fmt::Display for RecommendationReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Which selection wins for a composed task (Round 24 Q293): the advisory
+/// recommendation, an explicit manual selection, the pinned route or none for
+/// a no-candidate result. A manual selection always wins and never bypasses a
+/// hard WP06 exclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionSource {
+    Recommendation,
+    ManualSelection,
+    Pinned,
+    None,
+}
+
+impl SelectionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recommendation => "recommendation",
+            Self::ManualSelection => "manual_selection",
+            Self::Pinned => "pinned",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for SelectionSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Effort rationale of the recommended pick: the route's configured effort
+/// label, or `effort_unknown` when the route carries no effort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortRationale {
+    ConfiguredRouteEffort,
+    EffortUnknown,
+}
+
+impl EffortRationale {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfiguredRouteEffort => "configured_route_effort",
+            Self::EffortUnknown => "effort_unknown",
+        }
+    }
+}
+
+impl fmt::Display for EffortRationale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The single advisory recommended model plus effort (Round 24 Q291).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdvisoryPick {
+    pub provider: String,
+    pub account_id: String,
+    pub model: String,
+    pub model_version: String,
+    pub effort: Option<String>,
+    pub route_class: String,
+    pub reason: RecommendationReason,
+    pub effort_rationale: EffortRationale,
+}
+
+/// Echo of an explicit manual selection supplied to the preview (Round 24
+/// Q293): it wins over the advisory pick but must name an eligible route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualSelectionRecord {
+    pub provider: String,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+/// One ranked alternate beyond the recommended pick (ranking ranks 2..n),
+/// expandable in the composer with its identity, quality, cost and quota
+/// stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdvisoryAlternate {
+    pub rank: u32,
+    pub provider: String,
+    pub account_id: String,
+    pub model: String,
+    pub model_version: String,
+    pub effort: Option<String>,
+    pub route_class: String,
+    pub quality_tier: u8,
+    pub cost_micros: u64,
+    pub quota_stage: ThresholdStage,
+}
+
+/// Per-task advisory recommendation for one composed task (beta D11, Round 24
+/// Q291–Q294, adaptive routing contract 3). Advisory only: no provider
+/// request, task start, grant use, spend or state write is caused by producing
+/// or previewing a record; `manual_selection_wins` is always true and a manual
+/// selection always wins over the advisory pick. No numeric score or star
+/// rating field exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskAdvisoryRecommendation {
+    pub contract_version: u32,
+    pub recommendation_version: u32,
+    pub task_id: String,
+    pub workload_class: String,
+    pub basis: RoutingBasis,
+    pub evidence_class: EvidenceClass,
+    pub route_mode: RouteMode,
+    pub outcome: RankingOutcome,
+    pub selection_source: SelectionSource,
+    pub manual_selection_wins: bool,
+    pub recommended: Option<AdvisoryPick>,
+    pub manual_selection: Option<ManualSelectionRecord>,
+    pub alternates: Vec<AdvisoryAlternate>,
+    pub excluded: Vec<ExcludedRoute>,
+    pub estimated_cost_micros: Option<u64>,
+    pub estimated_tokens: Option<u64>,
+    pub estimate_evidence_class: EvidenceClass,
+}
+
+/// Short reason derived deterministically from the route mode and basis: a
+/// pinned mode names the pin, a usable history basis names evidence, and the
+/// rule baseline names the mode rule. Manual selections do not change the
+/// advisory reason.
+pub fn expected_recommendation_reason(
+    route_mode: RouteMode,
+    basis: RoutingBasis,
+) -> RecommendationReason {
+    if route_mode == RouteMode::Pinned {
+        return RecommendationReason::PinnedRoute;
+    }
+    if matches!(basis, RoutingBasis::HistoryBased | RoutingBasis::Mixed) {
+        return RecommendationReason::HistoryEvidence;
+    }
+    match route_mode {
+        RouteMode::Automatic => RecommendationReason::RuleAutomaticPreference,
+        RouteMode::Quality
+        | RouteMode::Balanced
+        | RouteMode::SubscriptionFirst
+        | RouteMode::LocalFirst => RecommendationReason::RuleQualityFit,
+        RouteMode::Economy | RouteMode::Manual => RecommendationReason::RuleLowerCost,
+        RouteMode::Pinned => RecommendationReason::PinnedRoute,
+    }
+}
+
+/// Effort rationale derived from whether the pick carries an effort label.
+pub fn expected_effort_rationale(effort: Option<&str>) -> EffortRationale {
+    if effort.is_some() {
+        EffortRationale::ConfiguredRouteEffort
+    } else {
+        EffortRationale::EffortUnknown
+    }
+}
+
 /// True when `value` is a bounded route token: 1..=`max_chars` characters
 /// from `[A-Za-z0-9_.:-]`, aligned with the WP06 route token rule.
 pub fn is_adaptive_token(value: &str, max_chars: usize) -> bool {
@@ -545,6 +738,17 @@ fn ranked_identity(route: &RankedRoute) -> Identity<'_> {
 }
 
 fn excluded_identity(route: &ExcludedRoute) -> Identity<'_> {
+    (
+        route.provider.as_str(),
+        route.account_id.as_str(),
+        route.model.as_str(),
+        route.model_version.as_str(),
+        route.effort.as_deref().unwrap_or(""),
+        route.route_class.as_str(),
+    )
+}
+
+fn alternate_identity(route: &AdvisoryAlternate) -> Identity<'_> {
     (
         route.provider.as_str(),
         route.account_id.as_str(),
@@ -1062,6 +1266,177 @@ impl MatchedComparison {
     }
 }
 
+impl TaskAdvisoryRecommendation {
+    /// Fail-closed validation under the fixed label
+    /// `adaptive_task_recommendation`: unknown keys, wrong versions, a refused
+    /// manual-selection win, outcome/source/reason/effort-rationale
+    /// inconsistencies, alternate or excluded shape breaks and
+    /// unknown-estimate breaks are refused.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let invalid = || ADAPTIVE_TASK_RECOMMENDATION_LABEL;
+        if self.contract_version != ADAPTIVE_ROUTING_CONTRACT_VERSION
+            || self.recommendation_version != RECOMMENDATION_VERSION
+            || !is_adaptive_token(&self.task_id, 128)
+            || !valid_workload_class(&self.workload_class)
+            || !self.manual_selection_wins
+            || self.alternates.len() >= MAX_ADAPTIVE_ROUTES
+            || self.excluded.len() > MAX_ADAPTIVE_ROUTES
+        {
+            return Err(invalid());
+        }
+        if let Some(manual) = &self.manual_selection
+            && (!is_adaptive_token(&manual.provider, 64)
+                || !is_adaptive_token(&manual.model, 128)
+                || !manual.effort.as_deref().is_none_or(valid_effort_label))
+        {
+            return Err(invalid());
+        }
+        if self.estimate_evidence_class == EvidenceClass::Unknown {
+            if self.estimated_cost_micros.is_some() || self.estimated_tokens.is_some() {
+                return Err(invalid());
+            }
+        } else if self.estimated_cost_micros.is_none() && self.estimated_tokens.is_none() {
+            return Err(invalid());
+        }
+        match self.outcome {
+            RankingOutcome::Recommended => {
+                let Some(pick) = &self.recommended else {
+                    return Err(invalid());
+                };
+                if matches!(self.basis, RoutingBasis::HistoryBased | RoutingBasis::Mixed)
+                    && !usable_evidence(self.evidence_class)
+                {
+                    return Err(invalid());
+                }
+                let expected_source = if self.manual_selection.is_some() {
+                    SelectionSource::ManualSelection
+                } else if self.route_mode == RouteMode::Pinned {
+                    SelectionSource::Pinned
+                } else {
+                    SelectionSource::Recommendation
+                };
+                if self.selection_source != expected_source
+                    || pick
+                        .effort
+                        .as_deref()
+                        .is_some_and(|effort| !valid_effort_label(effort))
+                    || !valid_identity(
+                        &pick.provider,
+                        &pick.account_id,
+                        &pick.model,
+                        &pick.model_version,
+                        pick.effort.as_deref(),
+                    )
+                    || !valid_route_class(&pick.route_class)
+                    || pick.reason != expected_recommendation_reason(self.route_mode, self.basis)
+                    || pick.effort_rationale != expected_effort_rationale(pick.effort.as_deref())
+                {
+                    return Err(invalid());
+                }
+                let pick_identity = (
+                    pick.provider.as_str(),
+                    pick.account_id.as_str(),
+                    pick.model.as_str(),
+                    pick.model_version.as_str(),
+                    pick.effort.as_deref().unwrap_or(""),
+                    pick.route_class.as_str(),
+                );
+                let mut seen_alternates: Vec<Identity<'_>> = Vec::new();
+                for (index, alternate) in self.alternates.iter().enumerate() {
+                    if alternate.rank != index as u32 + 2
+                        || alternate
+                            .effort
+                            .as_deref()
+                            .is_some_and(|effort| !valid_effort_label(effort))
+                        || !valid_identity(
+                            &alternate.provider,
+                            &alternate.account_id,
+                            &alternate.model,
+                            &alternate.model_version,
+                            alternate.effort.as_deref(),
+                        )
+                        || !valid_route_class(&alternate.route_class)
+                    {
+                        return Err(invalid());
+                    }
+                    let identity = alternate_identity(alternate);
+                    if identity == pick_identity || seen_alternates.contains(&identity) {
+                        return Err(invalid());
+                    }
+                    seen_alternates.push(identity);
+                }
+                let mut previous_excluded: Option<Identity<'_>> = None;
+                for route in &self.excluded {
+                    if !valid_identity(
+                        &route.provider,
+                        &route.account_id,
+                        &route.model,
+                        &route.model_version,
+                        route.effort.as_deref(),
+                    ) || !valid_route_class(&route.route_class)
+                        || !valid_reasons(&route.reasons)
+                    {
+                        return Err(invalid());
+                    }
+                    let identity = excluded_identity(route);
+                    if previous_excluded.is_some_and(|previous| previous >= identity)
+                        || identity == pick_identity
+                        || seen_alternates.contains(&identity)
+                    {
+                        return Err(invalid());
+                    }
+                    previous_excluded = Some(identity);
+                }
+            }
+            RankingOutcome::NoCandidate => {
+                if self.recommended.is_some()
+                    || self.manual_selection.is_some()
+                    || !self.alternates.is_empty()
+                    || self.selection_source != SelectionSource::None
+                    || self.basis != RoutingBasis::RuleBased
+                    || self.evidence_class != EvidenceClass::Unknown
+                {
+                    return Err(invalid());
+                }
+                let mut previous_excluded: Option<Identity<'_>> = None;
+                for route in &self.excluded {
+                    if !valid_identity(
+                        &route.provider,
+                        &route.account_id,
+                        &route.model,
+                        &route.model_version,
+                        route.effort.as_deref(),
+                    ) || !valid_route_class(&route.route_class)
+                        || !valid_reasons(&route.reasons)
+                    {
+                        return Err(invalid());
+                    }
+                    let identity = excluded_identity(route);
+                    if previous_excluded.is_some_and(|previous| previous >= identity) {
+                        return Err(invalid());
+                    }
+                    previous_excluded = Some(identity);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Serializes the recommendation as one compact JSON line after validation.
+    pub fn to_json_line(&self) -> Result<String, &'static str> {
+        self.validate()?;
+        serde_json::to_string(self).map_err(|_| ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+    }
+
+    /// Parses and validates one recommendation fail-closed.
+    pub fn parse_json(text: &str) -> Result<Self, &'static str> {
+        let recommendation: Self =
+            serde_json::from_str(text).map_err(|_| ADAPTIVE_TASK_RECOMMENDATION_LABEL)?;
+        recommendation.validate()?;
+        Ok(recommendation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,7 +1535,7 @@ mod tests {
     fn validation_refuses_shape_and_invariant_breaks_fail_closed() {
         let mut breaks: Vec<AdaptiveRouteRecommendation> = Vec::new();
         let mut wrong_version = record();
-        wrong_version.contract_version = 3;
+        wrong_version.contract_version = 4;
         breaks.push(wrong_version);
         let mut wrong_baseline = record();
         wrong_baseline.rule_baseline_version = 2;
@@ -1678,6 +2053,375 @@ mod tests {
         assert_eq!(
             MatchedComparison::parse_json(&extra.to_string()),
             Err(ADAPTIVE_MATCHED_COMPARISON_LABEL)
+        );
+    }
+
+    fn alternate(rank: u32, model: &str) -> AdvisoryAlternate {
+        AdvisoryAlternate {
+            rank,
+            provider: "openai".into(),
+            account_id: "acct-a".into(),
+            model: model.into(),
+            model_version: "v1".into(),
+            effort: Some("medium".into()),
+            route_class: "official".into(),
+            quality_tier: 4,
+            cost_micros: 300,
+            quota_stage: ThresholdStage::Normal,
+        }
+    }
+
+    fn recommendation() -> TaskAdvisoryRecommendation {
+        TaskAdvisoryRecommendation {
+            contract_version: ADAPTIVE_ROUTING_CONTRACT_VERSION,
+            recommendation_version: RECOMMENDATION_VERSION,
+            task_id: "task-1".into(),
+            workload_class: "workflow:coding".into(),
+            basis: RoutingBasis::RuleBased,
+            evidence_class: EvidenceClass::Unknown,
+            route_mode: RouteMode::Automatic,
+            outcome: RankingOutcome::Recommended,
+            selection_source: SelectionSource::Recommendation,
+            manual_selection_wins: true,
+            recommended: Some(AdvisoryPick {
+                provider: "openai".into(),
+                account_id: "acct-a".into(),
+                model: "model-a".into(),
+                model_version: "v1".into(),
+                effort: Some("medium".into()),
+                route_class: "official".into(),
+                reason: RecommendationReason::RuleAutomaticPreference,
+                effort_rationale: EffortRationale::ConfiguredRouteEffort,
+            }),
+            manual_selection: None,
+            alternates: vec![alternate(2, "model-b")],
+            excluded: vec![ExcludedRoute {
+                provider: "anthropic".into(),
+                account_id: "acct-b".into(),
+                model: "model-c".into(),
+                model_version: "v1".into(),
+                effort: Some("medium".into()),
+                route_class: "official".into(),
+                reasons: vec!["consent_required".into()],
+            }],
+            estimated_cost_micros: None,
+            estimated_tokens: None,
+            estimate_evidence_class: EvidenceClass::Unknown,
+        }
+    }
+
+    #[test]
+    fn task_recommendation_round_trips_with_manual_history_and_estimate_variants() {
+        let base = recommendation();
+        assert!(base.validate().is_ok());
+        let line = base.to_json_line().expect("line");
+        assert_eq!(TaskAdvisoryRecommendation::parse_json(&line), Ok(base));
+
+        // A manual selection wins over a different advisory pick, unchanged.
+        let manual = TaskAdvisoryRecommendation {
+            selection_source: SelectionSource::ManualSelection,
+            manual_selection: Some(ManualSelectionRecord {
+                provider: "openai".into(),
+                model: "model-b".into(),
+                effort: Some("high".into()),
+            }),
+            ..recommendation()
+        };
+        assert!(manual.validate().is_ok());
+        assert_eq!(manual.recommended.as_ref().expect("pick").model, "model-a");
+
+        // History basis names the history evidence reason; absent effort stays
+        // null with effort_unknown and an estimate keeps its caller class.
+        let mut history = recommendation();
+        history.basis = RoutingBasis::HistoryBased;
+        history.evidence_class = EvidenceClass::Established;
+        history.recommended.as_mut().expect("pick").reason = RecommendationReason::HistoryEvidence;
+        history.recommended.as_mut().expect("pick").effort = None;
+        history.recommended.as_mut().expect("pick").effort_rationale =
+            EffortRationale::EffortUnknown;
+        history.estimated_cost_micros = Some(450);
+        history.estimate_evidence_class = EvidenceClass::Preliminary;
+        assert!(history.validate().is_ok());
+
+        let no_candidate = TaskAdvisoryRecommendation {
+            outcome: RankingOutcome::NoCandidate,
+            selection_source: SelectionSource::None,
+            recommended: None,
+            alternates: Vec::new(),
+            ..recommendation()
+        };
+        assert!(no_candidate.validate().is_ok());
+    }
+
+    #[test]
+    fn task_recommendation_reason_and_effort_rationale_follow_route_mode_and_effort() {
+        let modes = [
+            (
+                RouteMode::Automatic,
+                RecommendationReason::RuleAutomaticPreference,
+            ),
+            (RouteMode::Quality, RecommendationReason::RuleQualityFit),
+            (RouteMode::Balanced, RecommendationReason::RuleQualityFit),
+            (
+                RouteMode::SubscriptionFirst,
+                RecommendationReason::RuleQualityFit,
+            ),
+            (RouteMode::LocalFirst, RecommendationReason::RuleQualityFit),
+            (RouteMode::Economy, RecommendationReason::RuleLowerCost),
+            (RouteMode::Manual, RecommendationReason::RuleLowerCost),
+            (RouteMode::Pinned, RecommendationReason::PinnedRoute),
+        ];
+        for (mode, reason) in modes {
+            let mut record = recommendation();
+            record.route_mode = mode;
+            record.selection_source = if mode == RouteMode::Pinned {
+                SelectionSource::Pinned
+            } else {
+                SelectionSource::Recommendation
+            };
+            record.recommended.as_mut().expect("pick").reason = reason;
+            assert!(record.validate().is_ok(), "{mode:?}");
+            // A foreign reason for the mode is refused.
+            let mut wrong = record.clone();
+            wrong.recommended.as_mut().expect("pick").reason =
+                if reason == RecommendationReason::RuleLowerCost {
+                    RecommendationReason::RuleQualityFit
+                } else {
+                    RecommendationReason::RuleLowerCost
+                };
+            assert_eq!(
+                wrong.validate(),
+                Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            expected_recommendation_reason(RouteMode::Pinned, RoutingBasis::HistoryBased),
+            RecommendationReason::PinnedRoute
+        );
+        assert_eq!(
+            expected_recommendation_reason(RouteMode::Automatic, RoutingBasis::Mixed),
+            RecommendationReason::HistoryEvidence
+        );
+        assert_eq!(
+            expected_effort_rationale(Some("medium")),
+            EffortRationale::ConfiguredRouteEffort
+        );
+        assert_eq!(
+            expected_effort_rationale(None),
+            EffortRationale::EffortUnknown
+        );
+    }
+
+    #[test]
+    fn task_recommendation_validation_is_fail_closed() {
+        let mut breaks: Vec<TaskAdvisoryRecommendation> = Vec::new();
+        let mut wrong_contract = recommendation();
+        wrong_contract.contract_version = 4;
+        breaks.push(wrong_contract);
+        let mut wrong_recommendation = recommendation();
+        wrong_recommendation.recommendation_version = 2;
+        breaks.push(wrong_recommendation);
+        let mut bad_task = recommendation();
+        bad_task.task_id = "bad task".into();
+        breaks.push(bad_task);
+        let mut bad_class = recommendation();
+        bad_class.workload_class = "bad class".into();
+        breaks.push(bad_class);
+        let mut refused_win = recommendation();
+        refused_win.manual_selection_wins = false;
+        breaks.push(refused_win);
+        let mut missing_pick = recommendation();
+        missing_pick.recommended = None;
+        breaks.push(missing_pick);
+        let mut source_none = recommendation();
+        source_none.selection_source = SelectionSource::None;
+        breaks.push(source_none);
+        let mut manual_without_echo = recommendation();
+        manual_without_echo.selection_source = SelectionSource::ManualSelection;
+        breaks.push(manual_without_echo);
+        let mut echo_without_source = recommendation();
+        echo_without_source.manual_selection = Some(ManualSelectionRecord {
+            provider: "openai".into(),
+            model: "model-b".into(),
+            effort: None,
+        });
+        breaks.push(echo_without_source);
+        let mut pinned_source = recommendation();
+        pinned_source.selection_source = SelectionSource::Pinned;
+        breaks.push(pinned_source);
+        let mut wrong_reason = recommendation();
+        wrong_reason.recommended.as_mut().expect("pick").reason =
+            RecommendationReason::RuleQualityFit;
+        breaks.push(wrong_reason);
+        let mut wrong_rationale = recommendation();
+        wrong_rationale
+            .recommended
+            .as_mut()
+            .expect("pick")
+            .effort_rationale = EffortRationale::EffortUnknown;
+        breaks.push(wrong_rationale);
+        let mut bad_effort = recommendation();
+        bad_effort.recommended.as_mut().expect("pick").effort = Some("turbo".into());
+        breaks.push(bad_effort);
+        let mut bad_task_token = recommendation();
+        bad_task_token.task_id = "t".repeat(129);
+        breaks.push(bad_task_token);
+        let mut bad_manual_effort = recommendation();
+        bad_manual_effort.selection_source = SelectionSource::ManualSelection;
+        bad_manual_effort.manual_selection = Some(ManualSelectionRecord {
+            provider: "openai".into(),
+            model: "model-b".into(),
+            effort: Some("turbo".into()),
+        });
+        breaks.push(bad_manual_effort);
+        let mut bad_manual_provider = recommendation();
+        bad_manual_provider.selection_source = SelectionSource::ManualSelection;
+        bad_manual_provider.manual_selection = Some(ManualSelectionRecord {
+            provider: "bad provider".into(),
+            model: "model-b".into(),
+            effort: None,
+        });
+        breaks.push(bad_manual_provider);
+        let mut rank_gap = recommendation();
+        rank_gap.alternates[0].rank = 3;
+        breaks.push(rank_gap);
+        let mut duplicate_alternate = recommendation();
+        duplicate_alternate.alternates.push(alternate(3, "model-b"));
+        breaks.push(duplicate_alternate);
+        let mut alternate_pick = recommendation();
+        alternate_pick.alternates[0].model = "model-a".into();
+        breaks.push(alternate_pick);
+        let mut excluded_pick = recommendation();
+        excluded_pick.excluded[0].provider = "openai".into();
+        excluded_pick.excluded[0].account_id = "acct-a".into();
+        excluded_pick.excluded[0].model = "model-a".into();
+        breaks.push(excluded_pick);
+        let mut excluded_alternate = recommendation();
+        excluded_alternate.excluded[0].provider = "openai".into();
+        excluded_alternate.excluded[0].account_id = "acct-a".into();
+        excluded_alternate.excluded[0].model = "model-b".into();
+        breaks.push(excluded_alternate);
+        let mut bad_reasons = recommendation();
+        bad_reasons.excluded[0].reasons = vec!["quota_exhausted".into(), "consent_required".into()];
+        breaks.push(bad_reasons);
+        let mut unknown_with_estimate = recommendation();
+        unknown_with_estimate.estimated_cost_micros = Some(10);
+        breaks.push(unknown_with_estimate);
+        let mut estimate_without_value = recommendation();
+        estimate_without_value.estimate_evidence_class = EvidenceClass::Developing;
+        breaks.push(estimate_without_value);
+        let mut too_many = recommendation();
+        too_many.alternates = (0..MAX_ADAPTIVE_ROUTES as u32 - 1)
+            .map(|index| alternate(index + 2, &format!("alt-{index}")))
+            .collect();
+        assert!(
+            too_many.validate().is_ok(),
+            "63 alternates plus the pick fit"
+        );
+        too_many
+            .alternates
+            .push(alternate(MAX_ADAPTIVE_ROUTES as u32, "alt-overflow"));
+        breaks.push(too_many);
+        let mut no_candidate_pick = recommendation();
+        no_candidate_pick.outcome = RankingOutcome::NoCandidate;
+        no_candidate_pick.selection_source = SelectionSource::None;
+        breaks.push(no_candidate_pick);
+        let mut no_candidate_alternates = recommendation();
+        no_candidate_alternates.outcome = RankingOutcome::NoCandidate;
+        no_candidate_alternates.selection_source = SelectionSource::None;
+        no_candidate_alternates.recommended = None;
+        breaks.push(no_candidate_alternates);
+        let mut no_candidate_source = recommendation();
+        no_candidate_source.outcome = RankingOutcome::NoCandidate;
+        no_candidate_source.recommended = None;
+        no_candidate_source.alternates.clear();
+        breaks.push(no_candidate_source);
+        let mut no_candidate_history = recommendation();
+        no_candidate_history.outcome = RankingOutcome::NoCandidate;
+        no_candidate_history.selection_source = SelectionSource::None;
+        no_candidate_history.recommended = None;
+        no_candidate_history.alternates.clear();
+        no_candidate_history.basis = RoutingBasis::HistoryBased;
+        no_candidate_history.evidence_class = EvidenceClass::Established;
+        breaks.push(no_candidate_history);
+        let mut no_candidate_manual = recommendation();
+        no_candidate_manual.outcome = RankingOutcome::NoCandidate;
+        no_candidate_manual.selection_source = SelectionSource::None;
+        no_candidate_manual.recommended = None;
+        no_candidate_manual.alternates.clear();
+        no_candidate_manual.manual_selection = Some(ManualSelectionRecord {
+            provider: "openai".into(),
+            model: "model-a".into(),
+            effort: None,
+        });
+        breaks.push(no_candidate_manual);
+        let mut weak_history = recommendation();
+        weak_history.basis = RoutingBasis::Mixed;
+        weak_history.evidence_class = EvidenceClass::Preliminary;
+        weak_history.recommended.as_mut().expect("pick").reason =
+            RecommendationReason::HistoryEvidence;
+        breaks.push(weak_history);
+        for broken in breaks {
+            assert_eq!(broken.validate(), Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL));
+        }
+    }
+
+    #[test]
+    fn task_recommendation_parse_refuses_unknown_and_missing_keys() {
+        let value = serde_json::to_value(recommendation()).expect("json");
+        for key in ["score", "stars", "note"] {
+            let mut extra = value.clone();
+            extra
+                .as_object_mut()
+                .expect("object")
+                .insert(key.to_string(), serde_json::json!("canary-value"));
+            assert_eq!(
+                TaskAdvisoryRecommendation::parse_json(&extra.to_string()),
+                Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+            );
+        }
+        let mut nested = value.clone();
+        nested["recommended"]
+            .as_object_mut()
+            .expect("object")
+            .insert("score".to_string(), serde_json::json!(5));
+        assert_eq!(
+            TaskAdvisoryRecommendation::parse_json(&nested.to_string()),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+        for (field, label) in [("reason", "free_text"), ("effort_rationale", "free")] {
+            let mut unknown_pick_label = value.clone();
+            unknown_pick_label["recommended"]
+                .as_object_mut()
+                .expect("object")
+                .insert(field.to_string(), serde_json::json!(label));
+            assert_eq!(
+                TaskAdvisoryRecommendation::parse_json(&unknown_pick_label.to_string()),
+                Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+            );
+        }
+        let mut unknown_source_label = value.clone();
+        unknown_source_label
+            .as_object_mut()
+            .expect("object")
+            .insert("selection_source".to_string(), serde_json::json!("auto"));
+        assert_eq!(
+            TaskAdvisoryRecommendation::parse_json(&unknown_source_label.to_string()),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+        let mut missing = value.clone();
+        missing
+            .as_object_mut()
+            .expect("object")
+            .remove("alternates");
+        assert_eq!(
+            TaskAdvisoryRecommendation::parse_json(&missing.to_string()),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+        assert_eq!(
+            TaskAdvisoryRecommendation::parse_json("{not json"),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
         );
     }
 }

@@ -55,9 +55,10 @@ pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 /// Q190).
 pub const TELEMETRY_CONTRACT_VERSION: u32 = 9;
 /// Version of the WP11 adaptive routing recommendation, empirical ranking,
-/// escalation and matched-comparison contract (beta D9 rule baseline, D10
-/// empirical ranking and escalation).
-pub const ADAPTIVE_ROUTING_CONTRACT_VERSION: u32 = 2;
+/// escalation, matched-comparison and per-task advisory recommendation
+/// contract (beta D9 rule baseline, D10 empirical ranking and escalation, D11
+/// per-task advisory recommendation).
+pub const ADAPTIVE_ROUTING_CONTRACT_VERSION: u32 = 3;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;
