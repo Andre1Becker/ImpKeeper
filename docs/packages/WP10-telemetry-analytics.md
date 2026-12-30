@@ -12,4 +12,5 @@
 - [provider-reported token usage evidence; out-of-order effective-clock telemetry; compression-compatibility signal count (cross-link)](evidence/WP10/records-02.md)
 - [Result — D4 trace WP03–09 evidence, missing evidence and retry reconciliation (partial, fixture-backed)](evidence/WP10/records-03.md)
 - [Model Performance Registry (beta D5, accepted with fixture evidence)](evidence/WP10/records-04.md)
+- [Slice proposal — D6 model/provider/task analytics dimensions and redacted export](evidence/WP10/records-05.md)
 - [Evidence by topic](evidence/WP10-telemetry-analytics-slices.md)

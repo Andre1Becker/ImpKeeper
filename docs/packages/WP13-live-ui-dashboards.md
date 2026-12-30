@@ -11,4 +11,5 @@
 - [Slice proposal — first-run setup views in the live view (beta S6); Slice history; Cross-package slices](evidence/WP13/records-01.md)
 - [Result](evidence/WP13/records-02.md)
 - [Accepted slice — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
+- [Cross-link — WP10 D6 analytics dimensions and redacted export (data side; UI binding deferred to U5)](evidence/WP10/records-05.md)
 - [Evidence by topic](evidence/WP13-live-ui-dashboards-slices.md)
