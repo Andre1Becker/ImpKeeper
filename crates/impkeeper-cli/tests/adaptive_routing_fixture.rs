@@ -2,14 +2,16 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use impkeeper_core::adaptive_routing::{
-    ADAPTIVE_ROUTING_RECORD_LABEL, AdaptiveRouteRecommendation,
+    ADAPTIVE_EMPIRICAL_REPORT_LABEL, ADAPTIVE_ESCALATION_DECISION_LABEL,
+    ADAPTIVE_MATCHED_COMPARISON_LABEL, ADAPTIVE_ROUTING_RECORD_LABEL, AdaptiveRouteRecommendation,
+    EmpiricalRankingReport, EscalationEffortDecision, MatchedComparison,
 };
 use impkeeper_security::scanner::SecretScanner;
 use serde_json::Value;
 
 const CANARY: &str = "fixture-adaptive-routing-canary-wp11";
 
-const RECORDS: [&str; 18] = [
+const RECORDS: [&str; 27] = [
     "simple",
     "complex",
     "pinned",
@@ -28,6 +30,32 @@ const RECORDS: [&str; 18] = [
     "quota_allowed",
     "cold_start",
     "cold_start_reversed",
+    "empirical_history_established",
+    "empirical_sparse",
+    "empirical_stale",
+    "empirical_stale_control",
+    "empirical_stored_stale",
+    "empirical_cold_start",
+    "empirical_disabled",
+    "empirical_consent_refused",
+    "empirical_consent_allowed",
+];
+
+const REPORTS: [&str; 5] = [
+    "empirical_history_established_report",
+    "empirical_sparse_report",
+    "empirical_developing_report",
+    "empirical_stale_report",
+    "empirical_cold_start_report",
+];
+
+const COMPARISONS: [&str; 3] = ["matched_win", "matched_lose", "matched_insufficient"];
+
+const ESCALATIONS: [&str; 4] = [
+    "escalation_failed_check",
+    "escalation_routine",
+    "escalation_missing_capability",
+    "escalation_keep",
 ];
 
 fn fixture() -> (Value, String) {
@@ -77,9 +105,15 @@ fn reasons(value: &Value, model: &str) -> Vec<String> {
 #[test]
 fn fixture_emits_validated_simple_and_complex_rule_rankings() {
     let (document, _) = fixture();
-    assert_eq!(document["contract_version"], 1);
+    assert_eq!(document["contract_version"], 2);
     assert_eq!(document["rule_baseline_version"], 1);
+    assert_eq!(document["empirical_version"], 1);
     for name in RECORDS {
+        let value = record(&document, name);
+        AdaptiveRouteRecommendation::parse_json(&value.to_string())
+            .unwrap_or_else(|label| panic!("{name} record refused with {label}"));
+    }
+    for name in &RECORDS[..18] {
         let value = record(&document, name);
         let parsed = AdaptiveRouteRecommendation::parse_json(&value.to_string())
             .unwrap_or_else(|label| panic!("{name} record refused with {label}"));
@@ -91,6 +125,21 @@ fn fixture_emits_validated_simple_and_complex_rule_rankings() {
             parsed.evidence_class,
             impkeeper_core::performance_registry::EvidenceClass::Unknown
         );
+    }
+    for name in REPORTS {
+        let value = record(&document, name);
+        EmpiricalRankingReport::parse_json(&value.to_string())
+            .unwrap_or_else(|label| panic!("{name} report refused with {label}"));
+    }
+    for name in COMPARISONS {
+        let value = record(&document, name);
+        MatchedComparison::parse_json(&value.to_string())
+            .unwrap_or_else(|label| panic!("{name} comparison refused with {label}"));
+    }
+    for name in ESCALATIONS {
+        let value = record(&document, name);
+        EscalationEffortDecision::parse_json(&value.to_string())
+            .unwrap_or_else(|label| panic!("{name} decision refused with {label}"));
     }
 
     // Simple workload: automatic prefers higher quality, then lower cost.
@@ -279,11 +328,237 @@ fn printed_bytes_carry_no_canary_and_an_injected_note_fails_closed() {
 }
 
 #[test]
+fn fixture_proves_empirical_evidence_classes_sparse_stale_and_cold_start() {
+    let (document, _) = fixture();
+    let rules = record(&document, "simple");
+    let established = record(&document, "empirical_history_established");
+    assert_eq!(established["basis"], "mixed");
+    assert_eq!(established["evidence_class"], "established");
+    assert_eq!(
+        models(established, "ranked"),
+        vec!["model-c", "model-b", "model-a"]
+    );
+    assert_eq!(
+        models(rules, "ranked"),
+        vec!["model-b", "model-c", "model-a"]
+    );
+    let report = record(&document, "empirical_history_established_report");
+    assert_eq!(report["strategy"], "applied");
+    assert_eq!(report["evidence_class"], "established");
+    assert_eq!(report["strategy_enabled"], true);
+    let routes = report["routes"].as_array().expect("routes");
+    assert_eq!(routes.len(), 3);
+    let model_c = routes
+        .iter()
+        .find(|entry| entry["model"] == "model-c")
+        .expect("model-c entry");
+    assert_eq!(model_c["used"], true);
+    assert_eq!(model_c["samples"], 30);
+    assert_eq!(model_c["calibration"], "calibrated");
+    assert!(model_c["success_rate_percent"].is_u64());
+    assert!(model_c["success_rate_lower_percent"].is_u64());
+    assert!(model_c["success_rate_upper_percent"].is_u64());
+    let model_a = routes
+        .iter()
+        .find(|entry| entry["model"] == "model-a")
+        .expect("model-a entry");
+    assert_eq!(model_a["used"], false);
+    assert_eq!(model_a["samples"], 0);
+    assert!(
+        model_a["success_rate_percent"].is_null(),
+        "unknown stays null, never 0"
+    );
+    assert!(model_a["success_rate_lower_percent"].is_null());
+    assert_eq!(model_a["evidence_class"], "unknown");
+
+    let sparse = record(&document, "empirical_sparse");
+    assert_eq!(sparse["basis"], "rule_based");
+    assert_eq!(sparse["evidence_class"], "preliminary");
+    assert_eq!(models(sparse, "ranked"), models(rules, "ranked"));
+    let sparse_report = record(&document, "empirical_sparse_report");
+    assert_eq!(sparse_report["strategy"], "fallback_sparse");
+    assert_eq!(sparse_report["evidence_class"], "preliminary");
+
+    // A developing-only usable record applies the empirical strategy.
+    let developing = record(&document, "empirical_developing");
+    assert_eq!(developing["basis"], "mixed");
+    assert_eq!(developing["evidence_class"], "developing");
+    assert_eq!(
+        models(developing, "ranked"),
+        vec!["model-c", "model-b", "model-a"]
+    );
+    let developing_report = record(&document, "empirical_developing_report");
+    assert_eq!(developing_report["strategy"], "applied");
+    assert_eq!(developing_report["evidence_class"], "developing");
+    let developing_entry = developing_report["routes"]
+        .as_array()
+        .expect("routes")
+        .iter()
+        .find(|entry| entry["model"] == "model-c")
+        .expect("model-c entry");
+    assert_eq!(developing_entry["used"], true);
+    assert_eq!(developing_entry["samples"], 10);
+    assert_eq!(developing_entry["evidence_class"], "developing");
+
+    let stale = record(&document, "empirical_stale");
+    assert_eq!(stale["basis"], "rule_based");
+    assert_eq!(stale["evidence_class"], "stale");
+    assert_eq!(models(stale, "ranked"), models(rules, "ranked"));
+    // The stale report names the stale class and never marks an entry used.
+    let stale_report = record(&document, "empirical_stale_report");
+    assert_eq!(stale_report["strategy"], "fallback_stale");
+    assert_eq!(stale_report["evidence_class"], "stale");
+    let stale_routes = stale_report["routes"].as_array().expect("routes");
+    assert_eq!(stale_routes.len(), 3);
+    assert!(stale_routes.iter().all(|entry| entry["used"] == false));
+    let stale_entry = stale_routes
+        .iter()
+        .find(|entry| entry["model"] == "model-c")
+        .expect("model-c entry");
+    assert_eq!(stale_entry["samples"], 30);
+    assert_eq!(stale_entry["evidence_class"], "stale");
+    let stored_stale = record(&document, "empirical_stored_stale");
+    assert_eq!(stored_stale["evidence_class"], "stale");
+    assert_eq!(models(stored_stale, "ranked"), models(rules, "ranked"));
+    let control = record(&document, "empirical_stale_control");
+    assert_eq!(
+        models(control, "ranked"),
+        vec!["model-c", "model-b", "model-a"]
+    );
+    assert_eq!(control["evidence_class"], "established");
+
+    let cold = record(&document, "empirical_cold_start");
+    assert_eq!(cold["basis"], "rule_based");
+    assert_eq!(cold["evidence_class"], "unknown");
+    assert_eq!(models(cold, "ranked"), models(rules, "ranked"));
+    assert_eq!(cold["recommended"], rules["recommended"]);
+    // The cold-start report reports no history and never marks an entry used.
+    let cold_report = record(&document, "empirical_cold_start_report");
+    assert_eq!(cold_report["strategy"], "fallback_no_history");
+    assert_eq!(cold_report["evidence_class"], "unknown");
+    let cold_routes = cold_report["routes"].as_array().expect("routes");
+    assert_eq!(cold_routes.len(), 3);
+    assert!(cold_routes.iter().all(|entry| entry["used"] == false));
+    assert!(
+        cold_routes
+            .iter()
+            .all(|entry| entry["evidence_class"] == "unknown" && entry["samples"] == 0)
+    );
+
+    // A strong established score never overrides consent; the allowing value ranks.
+    let refused = record(&document, "empirical_consent_refused");
+    assert_eq!(refused["outcome"], "no_candidate");
+    assert!(refused["recommended"].is_null());
+    assert!(refused["ranked"].as_array().expect("ranked").is_empty());
+    assert_eq!(reasons(refused, "model-c"), vec!["consent_required"]);
+    let allowed = record(&document, "empirical_consent_allowed");
+    assert_eq!(allowed["outcome"], "recommended");
+    assert_eq!(allowed["recommended"]["model"], "model-c");
+    assert_eq!(allowed["basis"], "history_based");
+    assert_eq!(allowed["evidence_class"], "established");
+}
+
+#[test]
+fn fixture_proves_matched_comparison_disables_a_loser_and_enables_a_winner() {
+    let (document, _) = fixture();
+    let win = record(&document, "matched_win");
+    assert_eq!(win["verdict"], "empirical_better");
+    assert_eq!(win["empirical_strategy"], "enabled");
+    assert_eq!(win["workload_class"], "workflow:coding");
+    assert_eq!(win["cold_starts"], 1);
+    assert_eq!(win["rules_successes"], 4);
+    assert_eq!(win["empirical_successes"], 5);
+    let lose = record(&document, "matched_lose");
+    assert_eq!(lose["verdict"], "rules_better");
+    assert_eq!(lose["empirical_strategy"], "disabled_losing_rules");
+    assert_eq!(lose["workload_class"], "workflow:research");
+    let insufficient = record(&document, "matched_insufficient");
+    assert_eq!(insufficient["verdict"], "insufficient");
+    assert_eq!(insufficient["empirical_strategy"], "rules_baseline");
+    assert_ne!(win["workload_class"], lose["workload_class"]);
+
+    let rules = record(&document, "simple");
+    let disabled = record(&document, "empirical_disabled");
+    assert_eq!(disabled["basis"], "rule_based");
+    assert_eq!(disabled["evidence_class"], "established");
+    assert_eq!(models(disabled, "ranked"), models(rules, "ranked"));
+    let control = record(&document, "empirical_disabled_control");
+    assert_eq!(control["basis"], "mixed");
+    assert_eq!(control["evidence_class"], "established");
+    assert_eq!(
+        models(control, "ranked"),
+        vec!["model-c", "model-b", "model-a"]
+    );
+}
+
+#[test]
+fn fixture_proves_escalation_and_effort_decisions_record_their_basis() {
+    let (document, _) = fixture();
+    let failed = record(&document, "escalation_failed_check");
+    assert_eq!(failed["action"], "escalate");
+    assert_eq!(failed["basis"], "rule_based");
+    assert_eq!(failed["triggers"], serde_json::json!(["failed_check"]));
+    assert_eq!(failed["next_effort"], "high");
+    assert_eq!(failed["pin_preserved"], true);
+    assert_eq!(failed["handover_cost_charged"], true);
+    assert_eq!(failed["continuity_risk"], "high");
+    let routine = record(&document, "escalation_routine");
+    assert_eq!(routine["action"], "reduce_effort");
+    assert_eq!(routine["next_effort"], "medium");
+    assert_eq!(routine["continuity_risk"], "low");
+    let missing = record(&document, "escalation_missing_capability");
+    assert_eq!(missing["action"], "escalate");
+    assert_eq!(missing["next_effort"], "medium");
+    assert_eq!(missing["continuity_risk"], "medium");
+    let keep = record(&document, "escalation_keep");
+    assert_eq!(keep["action"], "keep");
+    assert_eq!(keep["effort_changed"], false);
+}
+
+#[test]
+fn fixture_records_fail_closed_on_tampering_and_smuggled_notes() {
+    let (document, _) = fixture();
+    let mut report = record(&document, "empirical_history_established_report").clone();
+    report
+        .as_object_mut()
+        .expect("object")
+        .insert("note".to_string(), serde_json::json!(CANARY));
+    assert_eq!(
+        EmpiricalRankingReport::parse_json(&report.to_string()),
+        Err(ADAPTIVE_EMPIRICAL_REPORT_LABEL)
+    );
+    let mut zero_as_known = record(&document, "empirical_history_established_report").clone();
+    let routes = zero_as_known["routes"].as_array_mut().expect("routes");
+    let unknown_entry = routes
+        .iter_mut()
+        .find(|entry| entry["samples"] == 0)
+        .expect("zero-sample entry");
+    unknown_entry["success_rate_percent"] = serde_json::json!(0);
+    assert_eq!(
+        EmpiricalRankingReport::parse_json(&zero_as_known.to_string()),
+        Err(ADAPTIVE_EMPIRICAL_REPORT_LABEL)
+    );
+    let mut decision = record(&document, "escalation_failed_check").clone();
+    decision["pin_preserved"] = serde_json::json!(false);
+    assert_eq!(
+        EscalationEffortDecision::parse_json(&decision.to_string()),
+        Err(ADAPTIVE_ESCALATION_DECISION_LABEL)
+    );
+    let mut comparison = record(&document, "matched_win").clone();
+    comparison["verdict"] = serde_json::json!("rules_better");
+    assert_eq!(
+        MatchedComparison::parse_json(&comparison.to_string()),
+        Err(ADAPTIVE_MATCHED_COMPARISON_LABEL)
+    );
+}
+
+#[test]
 fn ranking_module_contains_no_provider_network_clock_or_database_symbol() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sources = [
         "crates/impkeeper-core/src/adaptive_routing.rs",
         "crates/impkeeper-providers/src/adaptive_router.rs",
+        "crates/impkeeper-providers/src/adaptive_escalation.rs",
         "crates/impkeeper-cli/src/adaptive_routing_fixture.rs",
     ];
     let forbidden = [

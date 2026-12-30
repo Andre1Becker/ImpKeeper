@@ -54,9 +54,10 @@ pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 /// export, CLI/retention and configurable retention policy contract (Round 10
 /// Q190).
 pub const TELEMETRY_CONTRACT_VERSION: u32 = 9;
-/// Version of the WP11 adaptive routing explanation and deterministic rule
-/// baseline contract (beta D9).
-pub const ADAPTIVE_ROUTING_CONTRACT_VERSION: u32 = 1;
+/// Version of the WP11 adaptive routing recommendation, empirical ranking,
+/// escalation and matched-comparison contract (beta D9 rule baseline, D10
+/// empirical ranking and escalation).
+pub const ADAPTIVE_ROUTING_CONTRACT_VERSION: u32 = 2;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;
