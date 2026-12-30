@@ -16,4 +16,5 @@
 - [Slice 15 — guarded setup writes, review and activation over the product API (beta S5)](evidence/WP01/records-06.md)
 - [Slice 16 — remaining read-only doctor coverage (beta S7); Slice history; Result](evidence/WP01/records-07.md)
 - [Slice 17 — doctor report route (beta S6), accepted](evidence/WP01/records-08.md)
+- [Q6 — opt-in local maintainability report](evidence/WP01/records-09.md)
 - [Evidence by topic](evidence/WP01-foundation-slices.md)

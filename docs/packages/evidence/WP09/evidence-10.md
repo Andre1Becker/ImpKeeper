@@ -37,7 +37,7 @@
 ## Result — accepted with fixture evidence
 
 - Status: accepted 2026-12-30 under the standing owner approval for quality slice Q5b.
-- Implementation commit `a03e6ae`; CI run [52857770108](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52857770108) passed all four jobs (commit-policy, checks, ui, desktop).
+- Implementation commit `a03e6ae`; CI run [52857770108](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52857770108) passed all four jobs (commit-policy, checks, ui, desktop). Acceptance commit `8bb441c` (docs-only) CI run [52860059035](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52860059035) passed all four jobs.
 - Review: independent reviewer verdict **approve**, no blocking or major findings. Verified moved family bodies/SQL/ordering/error labels byte-identical apart from rustfmt wrapping and visibility glue, `pub(crate)` paths preserved, no production/SQL/transaction/migration change outside the move, and the 4 deterministic characterization tests are meaningful (results, ordering, project isolation, refusal labels). Minor notes: the implementation-notes visibility wording was corrected in this acceptance commit; a section banner remains over the parent's remaining row helpers (acceptable).
 - Checks: `cargo test --locked -p impkeeper-storage --test extension_reads` exit 0 with 4 passed before and after; `cargo test --locked -p impkeeper-storage --test storage list_extension_overview` exit 0 with 1 passed / 35 filtered before and after; `cargo fmt --all -- --check` exit 0; `cargo check --locked -p impkeeper-storage --all-targets` exit 0 with no warnings; `graphify update .` exit 0.
 - Size: `extensions.rs` 6,393 → 6,198 lines; new private module 225 lines; new characterization test 829 lines.
