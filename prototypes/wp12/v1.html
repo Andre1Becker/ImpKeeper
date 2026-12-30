@@ -1,0 +1,2013 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'none'"
+  />
+  <title>ImpKeeper | V1 workday study</title>
+  <link rel="stylesheet" href="hifi/fonts/phosphor-subset.css" />
+  <style>
+    @font-face {
+      font-family: Geist;
+      src: url(hifi/fonts/geist-latin-wght-normal.woff2);
+    }
+    @font-face {
+      font-family: Mono;
+      src: url(hifi/fonts/geist-mono-latin-wght-normal.woff2);
+    }
+    * {
+      box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+    }
+    body {
+      --paper: #151719;
+      --pane: #101214;
+      --card: #1f2225;
+      --ink: #f2f3f5;
+      --sub: #a7afb8;
+      --line: #33383c;
+      --hot: #ffad7d;
+      --warn: #ff9999;
+      --good: #8bdaba;
+      --inv: #181818;
+      --r: 10px;
+      color-scheme: dark;
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        15px/1.53 Geist,
+        system-ui;
+      height: 100dvh;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      --gap: 23px;
+    }
+    body.light {
+      --paper: #fdfdfc;
+      --pane: #f2f3f5;
+      --card: #f5f6f7;
+      --ink: #202326;
+      --sub: #5f6670;
+      --line: #dce0e3;
+      --hot: #aa4218;
+      --warn: #ad243d;
+      --good: #02734e;
+      --inv: #fff;
+      color-scheme: light;
+    }
+    body.B {
+      --r: 17px;
+      --hot: #ffbf85;
+    }
+    body.B.light {
+      --paper: #fffdf6;
+      --pane: #f5f1e7;
+      --card: #f5f1e7;
+      --hot: #954623;
+      --ink: #352e25;
+      --line: #e4ddce;
+    }
+    body.C {
+      --r: 5px;
+      --hot: #a1c0ff;
+      --gap: 14px;
+    }
+    body.C.light {
+      --hot: #194fc4;
+      --pane: #f1f5fb;
+    }
+    body.D {
+      --paper: #102421;
+      --card: #203b35;
+      --pane: #152e29;
+      --line: #35514a;
+      --hot: #d3ed93;
+      --sub: #adbfbb;
+      --r: 14px;
+    }
+    body.D.light {
+      --paper: #e4ede6;
+      --card: #f9fcf8;
+      --pane: #eef5ef;
+      --line: #c5d5c9;
+      --hot: #23613f;
+      --sub: #476054;
+    }
+    body.E {
+      --hot: #cdb6ff;
+      --paper: #14131b;
+      --pane: #1e1b29;
+      --card: #282437;
+      --line: #393447;
+      --r: 6px;
+    }
+    body.E.light {
+      --paper: #faf9ff;
+      --pane: #f1eff8;
+      --card: #ece9f5;
+      --line: #d9d4e5;
+      --hot: #6037ad;
+    }
+    body.compact {
+      --gap: 12px;
+      font-size: 14px;
+    }
+    button,
+    select,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: transparent;
+      min-width: 0;
+      border-radius: var(--r);
+      padding: 8px 11px;
+    }
+    button,
+    select {
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 510;
+      white-space: nowrap;
+    }
+    button:hover,
+    select:hover,
+    .active,
+    [aria-pressed="true"] {
+      color: var(--hot);
+      background: color-mix(in srgb, var(--hot) 11%, transparent);
+    }
+    button:not(.planet):active {
+      transform: scale(0.98);
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--hot);
+      outline-offset: -2px;
+    }
+    option {
+      background: var(--paper);
+    }
+    .primary,
+    .primary:hover {
+      color: var(--inv);
+      background: var(--hot);
+      font-weight: 640;
+    }
+    .danger {
+      color: var(--warn);
+    }
+    .outline,
+    select {
+      border: 1px solid var(--line);
+    }
+    .ph {
+      font-size: 19px;
+      vertical-align: -3px;
+      margin-right: 5px;
+    }
+    .muted,
+    small,
+    time {
+      color: var(--sub);
+      font-size: 13px;
+    }
+    .hot {
+      color: var(--hot);
+    }
+    .ok {
+      color: var(--good);
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(23px, 2.1vw, 34px);
+      line-height: 1.2;
+      font-weight: 620;
+      letter-spacing: -0.04em;
+      overflow-wrap: anywhere;
+    }
+    h2 {
+      font-size: 18px;
+      font-weight: 610;
+      letter-spacing: -0.03em;
+    }
+    h3 {
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .row,
+    header,
+    nav,
+    footer,
+    .tabs,
+    .who,
+    .line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .push {
+      margin-left: auto;
+    }
+    .between,
+    .line {
+      justify-content: space-between;
+    }
+    .line {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .line:last-child {
+      border: 0;
+    }
+    .line b,
+    .line small {
+      display: block;
+    }
+    .line > div {
+      flex: 1;
+      min-width: 135px;
+    }
+    .tag,
+    code,
+    .num {
+      font:
+        12px/1.6 Mono,
+        monospace;
+    }
+    .tag {
+      color: var(--sub);
+      text-transform: uppercase;
+      letter-spacing: 1.1px;
+    }
+    .num {
+      font-size: 14px;
+    }
+    header {
+      padding: 10px 18px;
+      border-bottom: 1px solid var(--line);
+      background: var(--pane);
+      gap: 12px;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 710;
+      letter-spacing: -0.6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-right: 12px;
+    }
+    .brand img {
+      width: 34px;
+      height: 34px;
+    }
+    header select {
+      max-width: 180px;
+    }
+    nav {
+      gap: 3px;
+    }
+    nav button {
+      padding: 9px 10px;
+    }
+    .run {
+      font-size: 13px;
+    }
+    .lit {
+      color: var(--hot);
+      border: 1px solid currentColor;
+    }
+    .work {
+      display: grid;
+      grid-template-columns: 244px minmax(0, 1fr) 286px;
+      height: 100%;
+    }
+    .work.noSide {
+      grid-template-columns: minmax(0, 1fr) 286px;
+    }
+    .work.noInfo {
+      grid-template-columns: 244px minmax(0, 1fr);
+    }
+    .work.noSide.noInfo {
+      grid-template-columns: 100%;
+    }
+    main,
+    .scroll,
+    .thread,
+    .side,
+    .inspector {
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+    }
+    .side,
+    .inspector {
+      padding: var(--gap) 16px;
+    }
+    .side {
+      background: var(--pane);
+      border-right: 1px solid var(--line);
+    }
+    .inspector {
+      border-left: 1px solid var(--line);
+    }
+    .side .tag,
+    .inspector .tag {
+      margin: 23px 0 10px;
+      display: block;
+    }
+    .side .tag:first-child,
+    .inspector .tag:first-child {
+      margin-top: 0;
+    }
+    .item {
+      display: flex;
+      text-align: left;
+      width: 100%;
+      gap: 10px;
+      align-items: center;
+      white-space: normal;
+      margin: 3px 0;
+      padding: 10px;
+    }
+    .item span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .item small,
+    .item strong {
+      display: block;
+    }
+    .item small small {
+      display: inline;
+    }
+    .item strong {
+      font-weight: 550;
+    }
+    .item time {
+      margin-left: auto;
+      font-size: 11px;
+    }
+    .full {
+      width: 100%;
+    }
+    .ava {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 32px;
+      height: 32px;
+      font-size: 14px;
+      font-weight: 700;
+      background: color-mix(in srgb, var(--tone, var(--hot)) 16%, var(--paper));
+      color: var(--tone, var(--hot));
+      border-radius: 38%;
+    }
+    .project {
+      border-radius: 7px;
+      width: 25px;
+      height: 25px;
+      font: 12px Mono;
+    }
+    .who {
+      gap: 10px;
+    }
+    .who small {
+      display: block;
+    }
+    .thread {
+      display: flex;
+      flex-direction: column;
+      container-type: inline-size;
+    }
+    .headline {
+      padding: var(--gap) clamp(16px, 3vw, 52px);
+      border-bottom: 1px solid var(--line);
+    }
+    .headline small {
+      display: block;
+      margin-bottom: 7px;
+    }
+    .messages,
+    .compose {
+      width: min(100%, 800px);
+      margin-inline: auto;
+      padding: var(--gap) clamp(16px, 3vw, 52px);
+    }
+    .thread > .scroll {
+      flex: 1;
+    }
+    .message {
+      margin: 0 0 var(--gap);
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+    .message p {
+      line-height: 1.7;
+      margin-top: 8px;
+    }
+    .mine {
+      background: var(--card);
+      border-radius: var(--r);
+      padding: 14px 18px;
+      margin-left: auto;
+      max-width: 86%;
+      width: fit-content;
+    }
+    .trace {
+      margin: 14px 0 14px 14px;
+      padding-left: 17px;
+      border-left: 2px solid var(--line);
+      font-size: 13px;
+      color: var(--sub);
+    }
+    .trace div {
+      padding: 4px 0;
+    }
+    .trace .ph {
+      font-size: 16px;
+    }
+    .sheet {
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--r);
+      margin-top: 14px;
+      overflow-wrap: anywhere;
+    }
+    .sheet p {
+      margin: 8px 0;
+      font-size: 14px;
+    }
+    .diff {
+      background: var(--pane);
+      padding: 12px;
+      margin: 12px 0;
+      overflow: auto;
+      border-radius: var(--r);
+      white-space: pre;
+      display: block;
+    }
+    .compose {
+      padding-top: 10px;
+    }
+    .box {
+      border: 1px solid var(--line);
+      border-radius: calc(var(--r) + 4px);
+      padding: 9px;
+      background: var(--card);
+    }
+    textarea {
+      display: block;
+      resize: vertical;
+      width: 100%;
+      min-height: 54px;
+      max-height: 24vh;
+    }
+    textarea::placeholder,
+    input::placeholder {
+      color: var(--sub);
+    }
+    .box select {
+      border: 0;
+      max-width: 48%;
+    }
+    .box .ph {
+      margin: 0;
+    }
+    .box .row {
+      gap: 2px;
+    }
+    .compose .between {
+      margin-top: 6px;
+    }
+    .inspector .item {
+      padding: 8px 0;
+    }
+    .meter {
+      height: 6px;
+      background: var(--line);
+      border-radius: 4px;
+      overflow: hidden;
+      margin: 12px 0;
+    }
+    .meter div {
+      height: 100%;
+      background: var(--hot);
+    }
+    .inspector hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      margin: 22px 0;
+    }
+    .strip {
+      display: flex;
+      overflow: auto;
+      align-items: center;
+      padding: 8px 20px;
+      gap: 8px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    .strip button {
+      max-width: 245px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: none;
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-width: 0;
+    }
+    .stack > .thread,
+    .stack > .work,
+    .stack > .split {
+      flex: 1;
+      min-height: 0;
+    }
+    .B .headline {
+      border: 0;
+      text-align: center;
+      padding-bottom: 8px;
+    }
+    .B .headline h1,
+    .B .page h1 {
+      font:
+        normal clamp(30px, 3.8vw, 56px)/1.1 Georgia,
+        serif;
+      letter-spacing: -0.045em;
+    }
+    .B .messages,
+    .B .compose {
+      max-width: 835px;
+    }
+    .B .message p {
+      font-size: 17px;
+    }
+    .B .mine {
+      margin-left: 0;
+      background: none;
+      border-left: 2px solid var(--hot);
+      border-radius: 0;
+      font:
+        italic 21px/1.5 Georgia,
+        serif;
+    }
+    .B .strip {
+      justify-content: safe center;
+    }
+    .B .box {
+      background: var(--paper);
+      box-shadow: 0 6px 26px #503d2210;
+    }
+    .B .message .ava {
+      border-radius: 50%;
+    }
+    .C .work {
+      grid-template-columns: clamp(270px, 28vw, 410px) minmax(0, 1fr);
+    }
+    .C .work.noSide {
+      grid-template-columns: 100%;
+    }
+    .C .side {
+      padding: 14px;
+    }
+    .C .side .item {
+      padding: 16px 12px;
+      border-bottom: 1px solid var(--line);
+      align-items: flex-start;
+    }
+    .C .side .item small {
+      font-weight: 400;
+      margin: 5px 0;
+    }
+    .C .headline h1 {
+      font-size: 23px;
+    }
+    .C .mine {
+      margin-left: 0;
+      border-left: 3px solid var(--hot);
+    }
+    .C .messages,
+    .C .compose {
+      max-width: none;
+    }
+    .C .message {
+      margin-bottom: 18px;
+    }
+    .C .box {
+      background: var(--paper);
+    }
+    .board {
+      max-width: 1580px;
+      padding: 3vw;
+      margin: auto;
+    }
+    .lanes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 26px;
+      margin-top: 28px;
+    }
+    .lane {
+      border-top: 2px solid var(--line);
+      padding-top: 15px;
+    }
+    .lane:first-child {
+      border-color: var(--hot);
+    }
+    .ticket {
+      display: block;
+      text-align: left;
+      width: 100%;
+      white-space: normal;
+      background: var(--card);
+      padding: 18px;
+      margin-top: 14px;
+      overflow-wrap: anywhere;
+    }
+    .ticket h2 {
+      margin: 15px 0 8px;
+    }
+    .ticket p {
+      font-weight: 400;
+      color: var(--sub);
+      margin-bottom: 20px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .ticket:hover {
+      outline: 1px solid var(--hot);
+      background: var(--card);
+    }
+    .D .thread {
+      height: 100%;
+      max-width: 1020px;
+      margin: auto;
+      background: var(--pane);
+    }
+    .split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      padding: 12px;
+    }
+    .split > .thread {
+      background: var(--pane);
+      border-radius: 12px;
+      border: 1px solid var(--line);
+    }
+    .split .headline,
+    .split .messages,
+    .split .compose {
+      padding: 18px 24px;
+    }
+    .split .headline h1 {
+      font-size: 22px;
+    }
+    .split .headline {
+      border-top: 3px solid var(--hot);
+    }
+    .split .thread + .thread .headline {
+      border-color: var(--good);
+    }
+    .split select {
+      max-width: 100%;
+    }
+    .split .box select {
+      max-width: 42%;
+    }
+    .page {
+      max-width: 1080px;
+      padding: clamp(20px, 4vw, 60px);
+      margin: auto;
+    }
+    .page > p,
+    .board > p {
+      margin: 10px 0;
+      color: var(--sub);
+    }
+    .tabs {
+      margin: 26px 0;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 10px;
+    }
+    .page section {
+      margin: 24px 0;
+    }
+    .page h2 {
+      margin-bottom: 10px;
+    }
+    .page label {
+      cursor: pointer;
+    }
+    input[type="checkbox"] {
+      width: 19px;
+      height: 19px;
+      accent-color: var(--hot);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      margin: 28px 0;
+      gap: 20px;
+    }
+    .metrics b {
+      display: block;
+      font-size: clamp(22px, 3vw, 40px);
+      font-weight: 540;
+      letter-spacing: -0.04em;
+    }
+    .chart {
+      display: flex;
+      align-items: end;
+      gap: 2%;
+      height: 220px;
+      border-bottom: 1px solid var(--line);
+      background: repeating-linear-gradient(
+        to top,
+        transparent 0 54px,
+        var(--line) 54px 55px
+      );
+    }
+    .chart button {
+      min-width: 0;
+      flex: 1;
+      background: color-mix(in srgb, var(--hot) 55%, var(--card));
+      border-radius: 6px 6px 0 0;
+      padding: 0;
+      position: relative;
+    }
+    .chart button:hover,
+    .chart button.active {
+      background: var(--hot);
+    }
+    .chart span {
+      position: absolute;
+      top: -25px;
+      left: 50%;
+      transform: translateX(-50%);
+      font: 12px Mono;
+      color: var(--ink);
+    }
+    .axis {
+      display: flex;
+      margin-top: 8px;
+    }
+    .axis small {
+      flex: 1;
+      text-align: center;
+    }
+    .pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 28px;
+    }
+    .pair section {
+      min-width: 0;
+    }
+    .listInput {
+      width: 100%;
+      border: 1px solid var(--line);
+      margin: 10px 0;
+    }
+    .page .item {
+      max-width: 640px;
+    }
+    dialog {
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--ink);
+      border-radius: 15px;
+      width: min(94vw, 540px);
+      padding: 24px;
+      overflow-wrap: anywhere;
+    }
+    dialog::backdrop {
+      background: #07091299;
+    }
+    dialog .between {
+      margin-bottom: 15px;
+    }
+    dialog label {
+      display: block;
+      margin: 10px 0;
+    }
+    dialog select {
+      width: 100%;
+    }
+    footer {
+      justify-content: center;
+      gap: 6px;
+      padding: 8px;
+      background: var(--pane);
+      border-top: 1px solid var(--line);
+    }
+    footer button {
+      padding: 7px 12px;
+    }
+    footer small {
+      margin-right: 12px;
+    }
+    footer [aria-pressed="true"] {
+      background: var(--ink);
+      color: var(--paper);
+    }
+    .mobile {
+      display: none;
+    }
+    .break {
+      overflow-wrap: anywhere;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .subhead {
+      margin: 16px 0;
+    }
+    .tight {
+      padding: 3px 6px;
+    }
+    @media (max-width: 1150px) {
+      header {
+        gap: 5px;
+        padding: 8px;
+      }
+      .brand span,
+      nav i.ph {
+        display: none;
+      }
+      .work,
+      .work.noInfo {
+        grid-template-columns: 210px minmax(0, 1fr);
+      }
+      .work.noSide {
+        grid-template-columns: 100%;
+      }
+      .inspector {
+        display: none;
+      }
+      .inlineInfo {
+        display: block !important;
+      }
+      .split .compose,
+      .split .headline,
+      .split .messages {
+        padding: 14px;
+      }
+      .lanes {
+        gap: 14px;
+      }
+    }
+    @media (max-width: 850px) {
+      .work,
+      .work.noInfo,
+      .C .work {
+        grid-template-columns: 100%;
+      }
+      .side {
+        display: none;
+      }
+      .mobile {
+        display: inline-block;
+      }
+      nav {
+        order: 5;
+        width: 100%;
+        justify-content: space-evenly;
+        flex-wrap: nowrap;
+        gap: 0;
+      }
+      nav button {
+        font-size: 13px;
+        padding: 7px;
+      }
+      .brand {
+        margin: 0;
+      }
+      .brand img {
+        width: 26px;
+        height: 26px;
+      }
+      header select {
+        max-width: 26vw;
+        padding: 6px;
+        font-size: 13px;
+      }
+      header button {
+        padding: 6px;
+        font-size: 13px;
+      }
+      .run {
+        font-size: 12px;
+      }
+      header .ph {
+        display: none;
+      }
+      .lanes,
+      .pair {
+        grid-template-columns: 100%;
+      }
+      .board {
+        padding: 18px;
+      }
+      .ticket {
+        padding: 14px;
+      }
+      .split {
+        grid-template-columns: 100%;
+        overflow: auto;
+        grid-auto-rows: 75dvh;
+        padding: 6px;
+      }
+      .strip {
+        padding: 4px 8px;
+      }
+      .headline,
+      .messages,
+      .compose {
+        padding: 13px 15px;
+      }
+      .headline small {
+        margin-bottom: 2px;
+      }
+      .box {
+        padding: 5px;
+      }
+      .box select {
+        font-size: 13px;
+        max-width: 41%;
+      }
+      .metrics {
+        gap: 8px;
+      }
+      .metrics b {
+        font-size: 20px;
+      }
+      .chart {
+        height: 155px;
+      }
+      .page {
+        padding: 18px;
+      }
+      .page .line button {
+        white-space: normal;
+      }
+      footer {
+        gap: 3px;
+        padding: 6px 2px;
+      }
+      footer button {
+        padding: 6px 5px;
+        font-size: 12px;
+      }
+      footer small {
+        display: none;
+      }
+      .wideonly {
+        display: none;
+      }
+      .tabs {
+        gap: 2px;
+      }
+      .tabs button {
+        padding: 8px;
+      }
+      .B .headline h1 {
+        font-size: 30px;
+      }
+      .mine {
+        max-width: 96%;
+      }
+      .B .mine {
+        font-size: 18px;
+      }
+      .sheet {
+        padding: 11px;
+      }
+      .line {
+        gap: 5px;
+      }
+      .C .messages {
+        padding: 12px;
+      }
+      .D .thread {
+        height: auto;
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+      }
+    }
+    .F {
+      --paper: #121922;
+      --pane: #192332;
+      --card: #212d3e;
+      --line: #36495a;
+      --hot: #83e0e0;
+      --r: 15px;
+    }
+    .F.light {
+      --paper: #f0f7fa;
+      --pane: #f9fcff;
+      --card: #e0eef4;
+      --line: #bbd1d8;
+      --hot: #096268;
+    }
+    .atlas {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(300px, 30vw, 460px);
+      min-height: 100%;
+    }
+    .map {
+      padding: 28px 4vw;
+      background: radial-gradient(
+        ellipse at center,
+        color-mix(in srgb, var(--hot) 6%, transparent),
+        transparent 72%
+      );
+    }
+    .map p {
+      margin-top: 5px;
+    }
+    .orbit {
+      position: relative;
+      width: min(64%, 52vh);
+      aspect-ratio: 1;
+      border: 1px dashed var(--line);
+      border-radius: 100%;
+      margin: 90px auto;
+    }
+    .hub,
+    .planet {
+      display: grid;
+      justify-items: center;
+      gap: 3px;
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 1;
+    }
+    .hub {
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      width: 128px;
+      height: 128px;
+      background: var(--paper);
+    }
+    .hub img {
+      height: 52px;
+    }
+    .spoke {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      height: 50%;
+      border-left: 1px solid var(--line);
+      transform-origin: bottom;
+      transform: rotate(var(--angle));
+    }
+    .planet {
+      top: 0;
+      transform: translate(-50%, -50%) rotate(calc(-1 * var(--angle)));
+      background: var(--pane);
+      border: 1px solid var(--line);
+      min-width: 122px;
+      max-width: 145px;
+      padding: 13px;
+    }
+    .planet strong {
+      max-width: 110px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    .planet:hover,
+    .planet.active {
+      background: var(--card);
+      border-color: var(--hot);
+    }
+    .pile {
+      padding: 42px 25px;
+      background: var(--pane);
+    }
+    .pile .item {
+      border-top: 1px solid var(--line);
+      padding: 16px 6px;
+    }
+    .F .thread {
+      width: min(100%, 980px);
+      margin: auto;
+    }
+    .headline small small {
+      display: inline;
+    }
+    .headline > div > small {
+      margin-bottom: 0;
+    }
+    .headline h1 {
+      margin-top: 6px;
+    }
+    .headline {
+      padding-block: 15px;
+    }
+    .A .messages {
+      padding-block: 16px;
+    }
+    .sheet {
+      margin-bottom: 8px;
+    }
+    .A .trace {
+      margin-block: 8px;
+    }
+    .A .message {
+      margin-bottom: 15px;
+    }
+    .C .side .item small small {
+      display: inline;
+    }
+    .mobile:has(.strip) {
+      min-width: 0;
+    }
+    .stack > .mobile {
+      max-width: 100%;
+    }
+    @media (max-width: 850px) {
+      .atlas {
+        display: block;
+      }
+      .orbit {
+        width: 205px;
+        margin: 55px auto;
+      }
+      .hub {
+        height: 68px;
+        width: 68px;
+        padding: 8px;
+        font-size: 10px;
+      }
+      .hub img {
+        height: 26px;
+      }
+      .planet {
+        padding: 6px;
+        min-width: 79px;
+        max-width: 96px;
+        font-size: 12px;
+      }
+      .planet small {
+        font-size: 10px;
+      }
+      .planet strong {
+        max-width: 75px;
+      }
+      .planet .ava {
+        display: none;
+      }
+      .pile {
+        padding: 18px;
+      }
+      .map {
+        padding: 15px;
+      }
+      .map h1 {
+        font-size: 21px;
+      }
+      footer {
+        gap: 0;
+      }
+      footer button {
+        padding: 6px 4px;
+        font-size: 11px;
+      }
+    }
+  </style>
+  <header></header>
+  <main></main>
+  <footer aria-label="Prototype directions">
+    <small>Offline study</small>
+  </footer>
+  <dialog aria-labelledby="modalTitle"></dialog>
+  <script>
+    // Five workspaces, one in-memory scenario. No remote actions or generated replies.
+    const $ = (q) => document.querySelector(q),
+      main = $("main"),
+      modal = $("dialog");
+    const esc = (x) =>
+      String(x)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const icon = (x) => `<i class="ph ph-${x}" aria-hidden="true"></i>`;
+    const variants = ["Studio", "Journal", "Inbox", "Board", "Duet", "Atlas"];
+    const agents = [
+      ["Mira", "Coordinator", "Auto", "Plans and delegates"],
+      ["Finn", "Developer", "Mistral", "Edits code after review"],
+      ["Ada", "Reviewer", "Gemini", "Reads changes and tests"],
+      ["Sol", "Researcher", "Local", "Searches project notes"],
+      ["Ivo", "Operator", "Local", "Checks devices and services"],
+    ];
+    const projects = [
+      [
+        "Tidepool",
+        "Sensor dashboard",
+        "Use seconds for cache durations. Never commit without review.",
+      ],
+      [
+        "Home lab",
+        "Local devices",
+        "Quiet hours start at 22:00. Changes need approval.",
+      ],
+      [
+        "Fieldnotes",
+        "Travel journal",
+        "Keep original photo metadata. Drafts stay local.",
+      ],
+    ];
+    const chats = [];
+    function seed(
+      p,
+      a,
+      name,
+      state,
+      time,
+      question,
+      answer,
+      steps,
+      edit = null,
+    ) {
+      chats.push({
+        p,
+        a,
+        name,
+        state,
+        time,
+        question,
+        answer,
+        steps,
+        edit,
+        draft: "",
+        notes: [],
+        model: agents[a][2],
+        context: 13 + chats.length * 4,
+      });
+    }
+    seed(
+      0,
+      0,
+      "Cache lifetime",
+      "Review",
+      "14:08",
+      "Keep readings for five minutes instead of one. Check what happens when the sensor goes offline.",
+      "The dashboard polls every 15 seconds. Only the cache lifetime needs to change. If the sensor goes offline, the last reading stays visible for five minutes, marked as stale.",
+      [
+        "Sol found the cache policy in project notes",
+        "Finn prepared a one-line patch",
+        "Ada checked the offline case",
+      ],
+      ["src/config.js", "const TTL = 60;", "const TTL = 300;"],
+    );
+    seed(
+      0,
+      2,
+      "Release checklist",
+      "Running",
+      "14:02",
+      "Review the release branch. What still needs work?",
+      "The migration and rollback checks passed. I’m checking keyboard navigation in the time range picker now.",
+      [
+        "Loaded the release checklist",
+        "Compared schema versions",
+        "Checking keyboard navigation",
+      ],
+    );
+    seed(
+      0,
+      1,
+      "Compact charts",
+      "Done",
+      "12:48",
+      "Can we fit a week of readings on a phone?",
+      "Yes. The narrow layout uses daily ticks and keeps the full date in each accessible label. No data points are removed.",
+      ["Tested at 360 and 390 pixels", "Recorded layout notes"],
+    );
+    seed(
+      1,
+      4,
+      "Kitchen lights",
+      "Review",
+      "13:57",
+      "Turn the kitchen lights down after 10 pm. Keep the hallway as it is.",
+      "The kitchen has a separate evening scene. I can lower that scene to 25% without changing the hallway or the morning schedule.",
+      ["Read the room list", "Prepared a scene change"],
+      ["Kitchen / Evening", "Brightness: 65%", "Brightness: 25%"],
+    );
+    seed(
+      1,
+      3,
+      "Energy report",
+      "Done",
+      "11:30",
+      "Which device used the most power overnight?",
+      "The water heater accounted for most of the overnight load. The workshop stayed near its idle baseline.",
+      ["Compared the last seven nights", "Excluded missing meter intervals"],
+    );
+    seed(
+      1,
+      4,
+      "Backup rotation",
+      "Running",
+      "10:22",
+      "Check the latest backups without restoring them.",
+      "The local snapshots are readable. The archive comparison is still running. No files have been restored.",
+      ["Read snapshot index", "Comparing archive sizes"],
+    );
+    seed(
+      2,
+      3,
+      "Coastal route",
+      "Running",
+      "13:38",
+      "Find a two-day walk in the travel notes. Avoid busy roads.",
+      "The headland route fits. I found a quiet path to the lighthouse and am checking the return leg against the ferry timetable.",
+      ["Found four trail notes", "Checking ferry connections"],
+    );
+    seed(
+      2,
+      0,
+      "Photo captions",
+      "Done",
+      "09:05",
+      "Give me a short caption for the harbour photo.",
+      "First ferry out of the mist.",
+      ["Read the photo notes"],
+    );
+    seed(
+      2,
+      2,
+      "Draft review",
+      "Done",
+      "Mon",
+      "Which part of my essay repeats itself?",
+      "The second and fourth paragraphs both introduce the old signal station. Keep the later description and cut the earlier one.",
+      ["Reviewed the draft"],
+    );
+    seed(
+      0,
+      4,
+      "Nightly snapshots",
+      "Running",
+      "12:15",
+      "Compare the last two staging snapshots.",
+      "The sensor registry is unchanged. I am comparing the location index and looking for missing readings.",
+      ["Opened staging snapshots", "Comparing timestamps"],
+    );
+    seed(
+      0,
+      3,
+      "Sensor naming",
+      "Done",
+      "11:04",
+      "Which aliases point to the roof sensor?",
+      "Roof north and Weather station 2 are the same device. The import notes use its older name.",
+      ["Read the device catalogue"],
+    );
+    seed(
+      0,
+      1,
+      "Missing readings",
+      "Paused",
+      "10:25",
+      "Add a gap when the sensor misses a sample.",
+      "I paused before editing the chart. The existing interpolation hides missing values.",
+      ["Located interpolation", "Paused by owner"],
+    );
+    seed(
+      0,
+      0,
+      "Onboarding copy",
+      "Done",
+      "Mon",
+      "Shorten the empty screen text.",
+      "Connect a sensor to see your first reading.",
+      ["Proposed new copy"],
+    );
+    const original = JSON.stringify({ agents, projects, chats });
+    const defaults = {
+      projects: true,
+      chats: true,
+      team: true,
+      activity: true,
+      usage: true,
+      times: true,
+      compact: false,
+    };
+    let layout = { ...defaults },
+      page = "Chats",
+      tab = "Layout",
+      selected = 0,
+      second = 1,
+      design = Math.max(
+        0,
+        "ABCDEF".indexOf(
+          new URLSearchParams(location.hash.slice(1) || location.search).get(
+            "variant",
+          ) || "A",
+        ),
+      ),
+      theme = "Concept",
+      boardOpen = false,
+      halted = false,
+      range = 7,
+      day = -1,
+      filter = "All",
+      metric = "Tokens",
+      tool = "Knowledge";
+    const cur = () => chats[selected],
+      pid = () => cur().p,
+      project = () => projects[pid()],
+      pending = () => chats.filter((c) => c.state === "Review"),
+      group = () => chats.filter((c) => c.p === pid()),
+      idx = (c) => chats.indexOf(c);
+    const badge = (i, project = false) =>
+      `<span aria-hidden="true" class="ava ${project ? "project" : ""}" style="--tone:${["var(--hot)", "var(--good)", "var(--ink)"][i % 3]}">${esc((project ? projects : agents)[i][0].slice(0, 1).toUpperCase())}</span>`;
+    const state = (c) =>
+      `<small class="${c.state === "Review" ? "hot" : c.state === "Running" ? "ok" : ""}">${c.state}</small>`;
+    const opt = (values, n) =>
+      values
+        .map(
+          (v, i) =>
+            `<option value="${i}" ${i === n ? "selected" : ""}>${esc(v)}</option>`,
+        )
+        .join("");
+    const act = (ok) => (ok ? "active" : "");
+    const newChat = () =>
+      `<button class="outline" onclick="create('chat')">+ New chat</button>`;
+    const names = ["Chats", "Agents", "Tools", "Stats", "Settings"];
+    function header() {
+      const waiting = pending().length;
+      $("header").innerHTML =
+        `<div class="brand"><img alt="ImpKeeper" src="../../Assets/brand/app-icon/impkeeper-app-icon-small.svg"><span>ImpKeeper</span></div><select aria-label="Active project" onchange="switchProject(+this.value)">${opt(
+          projects.map((p) => p[0]),
+          pid(),
+        )}</select><nav>${names.map((n, i) => `<button class="${act(page === n)}" onclick="go('${n}')">${icon(["chat-circle-dots", "graph", "stack", "pulse", "sliders-horizontal"][i])}${n}</button>`).join("")}</nav><span class="push run" role="status">${halted ? "Stopped" : chats.filter((c) => c.state === "Running").length + " running"}</span><button class="${waiting ? "lit" : ""}" onclick="inbox()">${waiting} <span class="wideonly">approvals</span><span class="mobile">review</span></button><button class="danger" onclick="stopAll()" ${halted ? "disabled" : ""}>Stop all</button><small class="mobile">Demo</small>`;
+    }
+    function go(n) {
+      page = n;
+      boardOpen = false;
+      draw();
+    }
+    function openChat(i) {
+      if (i !== selected) {
+        const old = selected;
+        selected = i;
+        if (chats[second]?.p !== pid() || second === i)
+          second =
+            chats[old].p === pid()
+              ? old
+              : idx(group().find((c) => c !== cur()));
+      }
+      page = "Chats";
+      boardOpen = design === 3 || design === 5;
+      modal.close();
+      draw();
+    }
+    function switchProject(p) {
+      focusAgent = -1;
+      selected = chats.findIndex((c) => c.p === p);
+      second = idx(group()[1]);
+      boardOpen = false;
+      day = -1;
+      filter = "All";
+      draw();
+    }
+    function projectList() {
+      return (
+        projects
+          .map(
+            ([n], i) =>
+              `<button class="item ${act(i === pid())}" onclick="modal.close();switchProject(${i})">${badge(i, true)}<span>${esc(n)}</span><time>${chats.filter((c) => c.p === i).length}</time></button>`,
+          )
+          .join("") + `<button onclick="create('project')">+ Project</button>`
+      );
+    }
+    function chatList(list = group(), rich = false) {
+      return (
+        list
+          .map(
+            (c) =>
+              `<button class="item ${act(cur() === c)}" onclick="openChat(${idx(c)})">${rich ? badge(c.a) : ""}<span><strong>${esc(c.name)}</strong><small>${esc(agents[c.a][0])} / ${state(c)}</small>${rich ? `<small>${esc((c.answer || "No messages yet").slice(0, 76))}…</small>` : ""}</span>${layout.times ? `<time>${c.time}</time>` : ""}</button>`,
+          )
+          .join("") || "<p>No matching chats.</p>"
+      );
+    }
+    function browse() {
+      show("Projects & chats", projectList() + "<hr>" + newChat() + chatList());
+    }
+    function strip() {
+      return `<div class="strip"><button onclick="browse()">${icon("sidebar")}Browse</button>${newChat()}${
+        layout.chats
+          ? group()
+              .map(
+                (c) =>
+                  `<button class="${act(c === cur())}" onclick="openChat(${idx(c)})">${esc(c.name)} ${c.state === "Review" ? "•" : ""}</button>`,
+              )
+              .join("")
+          : ""
+      }</div>`;
+    }
+    function usage(c) {
+      return `<div class="row between"><small>Context window</small><span class="num">${c.context}%</span></div><div class="meter"><div style="width:${c.context}%"></div></div><small>${c.context}k / 100k tokens</small>`;
+    }
+    function team(c) {
+      const ids = c.p === 0 && c === chats[0] ? [c.a, 3, 1, 2] : [c.a];
+      return [...new Set(ids)]
+        .map(
+          (i) =>
+            `<button class="item" onclick="profile(${i},${idx(c)})">${badge(i)}<span><strong>${esc(agents[i][0])}</strong><small>${esc(agents[i][1])}</small></span><time>${i === c.a ? "Lead" : "Helper"}</time></button>`,
+        )
+        .join("");
+    }
+    function info(c) {
+      return `${layout.team ? `<span class="tag">Agent team</span>${team(c)}` : ""}${layout.usage ? `<hr>${usage(c)}<button class="full outline subhead" onclick="go('Stats')">Project stats</button>` : ""}`;
+    }
+    function trace(c) {
+      return layout.activity && c.steps.length
+        ? `<div class="trace">${c.steps.map((s, i) => `<div>${icon(i === c.steps.length - 1 && c.state === "Running" ? "clock" : "check-circle")}${esc(s)}</div>`).join("")}</div>`
+        : "";
+    }
+    function change(c, controls = false) {
+      return `<div class="sheet"><div class="row between"><b>${esc(c.edit[0])}</b>${state(c)}</div><code class="diff"><span class="danger">− ${esc(c.edit[1])}</span>\n<span class="ok">+ ${esc(c.edit[2])}</span></code>${c.state === "Review" ? (controls ? `<p>Apply just this change to ${esc(projects[c.p][0])}? This is an offline simulation.</p><div class="row"><button class="primary" onclick="decide(${idx(c)},true)">Allow once</button><button class="outline" onclick="decide(${idx(c)},false)">Deny</button></div>` : `<button class="primary" onclick="review(${idx(c)})">Review change ${icon("arrow-right")}</button>`) : c.state === "Done" ? "Applied in simulation" : "Not applied"}</div>`;
+    }
+    function thread(c, inline = true, peer = false) {
+      const i = idx(c);
+      return `<section class="thread" aria-label="${esc(c.name)}"><div class="headline"><div class="row between"><small>${esc(projects[c.p][0])} / ${state(c)} ${layout.times ? " / " + c.time : ""}</small><div class="row">${
+        peer
+          ? `<select aria-label="Compare chat" onchange="second=+this.value;draw()">${group()
+              .filter((k) => k !== cur())
+              .map(
+                (k) =>
+                  `<option value="${idx(k)}" ${k === c ? "selected" : ""}>${esc(k.name)}</option>`,
+              )
+              .join("")}</select>`
+          : ""
+      }${["Running", "Paused"].includes(c.state) ? `<button class="outline tight" onclick="pause(${i})">${c.state === "Paused" ? "Resume" : "Pause"}</button>` : ""}</div></div><h1>${esc(c.name)}</h1></div><div class="scroll"><div class="messages">${c.question ? `<div class="message mine">${esc(c.question)}</div><div class="message"><div class="who">${badge(c.author ?? c.a)}<b>${esc(agents[c.author ?? c.a][0])}</b><small>${esc(agents[c.author ?? c.a][1])}</small></div>${trace(c)}<p>${esc(c.answer)}</p></div>` : '<p class="muted">Start a conversation. This demo keeps messages in this tab only.</p>'}${c.edit ? change(c) : ""}${c.notes.map((n) => `<div class="message mine"><small>To ${esc(agents[n.a][0])} / ${esc(n.model)}</small><p>${esc(n.text)}</p></div>`).join("")}<div class="inlineInfo" ${inline ? "" : 'style="display:none"'}>${layout.team ? `<details class="subhead"><summary>Agent team</summary>${team(c)}</details>` : ""}${layout.usage ? usage(c) : ""}</div></div></div><div class="compose"><form class="box" onsubmit="event.preventDefault();send(${i})"><textarea rows="2" aria-label="Message ${esc(c.name)}" placeholder="Message ${esc(agents[c.a][0])}…" maxlength="2000" oninput="chats[${i}].draft=this.value" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();send(${i})}">${esc(c.draft)}</textarea><div class="row"><select aria-label="Next agent" onchange="assign(${i},+this.value)">${opt(
+        agents.map((a) => a[0]),
+        c.a,
+      )}</select><select aria-label="Next model" onchange="chats[${i}].model=this.value">${["Auto", "Mistral", "Gemini", "Local"].map((m) => `<option ${m === c.model ? "selected" : ""}>${m}</option>`).join("")}</select><button class="primary push" aria-label="Send" ${halted ? "disabled" : ""}>${icon("paper-plane-right")}</button></div></form><div class="row between"><small>Simulation only · No model calls</small>${c.notes.length ? "<small>Saved in this tab</small>" : ""}</div></div></section>`;
+    }
+    function send(i) {
+      let c = chats[i];
+      if (!c.draft.trim() || halted) return;
+      c.notes.push({ text: c.draft, a: c.a, model: c.model });
+      c.draft = "";
+      draw();
+      let t = main.querySelectorAll("textarea")[i === selected ? 0 : 1];
+      t?.focus();
+      const s = t?.closest(".thread").querySelector(".scroll");
+      if (s) s.scrollTop = s.scrollHeight;
+    }
+    function assign(i, a) {
+      let c = chats[i];
+      c.author ??= c.a;
+      c.a = a;
+      c.model = agents[a][2];
+      modal.close();
+      draw();
+    }
+    function pause(i) {
+      if (!halted) {
+        const c = chats[i];
+        c.state = c.state === "Paused" ? "Running" : "Paused";
+        draw();
+      }
+    }
+    function studio() {
+      const side = layout.chats || layout.projects,
+        right = layout.team || layout.usage;
+      return `<div class="stack"><div class="${side ? "mobile" : ""}">${strip()}</div><div class="work ${side ? "" : "noSide"} ${right ? "" : "noInfo"}">${side ? `<aside class="side">${layout.projects ? '<span class="tag">Projects</span>' + projectList() : ""}<span class="tag">${esc(project()[0])}</span>${newChat()}${layout.chats ? chatList() : '<button onclick="browse()">Browse</button>'}</aside>` : ""}${thread(cur(), false)}${right ? `<aside class="inspector">${info(cur())}<button class="outline full" onclick="go('Settings')">${icon("sliders-horizontal")}Layout</button></aside>` : ""}</div></div>`;
+    }
+    function triage() {
+      const ordered = [
+        "Review",
+        "Running",
+        "Paused",
+        "Ready",
+        "Done",
+        "Denied",
+        "Stopped",
+      ];
+      const list = group()
+        .filter((c) => filter === "All" || c.state === filter)
+        .sort((a, b) => ordered.indexOf(a.state) - ordered.indexOf(b.state));
+      return `<div class="stack"><div class="${layout.chats ? "mobile" : ""}">${strip()}</div><div class="work ${layout.chats ? "" : "noSide"}">${layout.chats ? `<aside class="side"><div class="row between"><h2>Inbox</h2>${newChat()}</div><div class="row subhead">${["All", "Review", "Running"].map((f) => `<button class="${act(f === filter)}" onclick="filter='${f}';draw()">${f}</button>`).join("")}</div>${chatList(list, true)}</aside>` : ""}${thread(cur())}</div></div>`;
+    }
+    function board() {
+      if (boardOpen)
+        return `<div class="stack"><div class="strip"><button onclick="go('Chats')">← Back to board</button>${newChat()}</div>${thread(cur())}</div>`;
+      return `<div class="board"><div class="row between"><h1>${esc(project()[0])}</h1>${newChat()}</div><p>${esc(project()[1])}</p><div class="lanes">${[
+        ["Needs you", ["Review", "Paused"]],
+        ["In progress", ["Running", "Ready"]],
+        ["Closed", ["Done", "Denied", "Stopped"]],
+      ]
+        .map(([label, states]) => {
+          let cs = group().filter((c) => states.includes(c.state));
+          return `<div class="lane"><div class="row between"><h2>${label}</h2><span class="num">${cs.length}</span></div>${cs.map((c) => `<button class="ticket" onclick="openChat(${idx(c)})"><div class="row between">${state(c)}${layout.times ? `<time>${c.time}</time>` : ""}</div><h2>${esc(c.name)}</h2><p>${esc(c.answer || "Start a conversation")}</p>${layout.team ? `<div class="who">${badge(c.a)}${esc(agents[c.a][0])}</div>` : ""}${layout.activity ? `<div class="trace">${esc(c.steps.at(-1) || "No activity")}</div>` : ""}</button>`).join("") || '<p class="muted subhead">Nothing here.</p>'}</div>`;
+        })
+        .join("")}</div></div>`;
+    }
+    let focusAgent = -1;
+    function atlas() {
+      if (boardOpen)
+        return `<div class="stack"><div class="strip"><button onclick="go('Chats')">← Back to Atlas</button>${newChat()}</div>${thread(cur())}</div>`;
+      const ids = [...new Set(group().map((c) => c.a))];
+      if (!ids.includes(focusAgent)) focusAgent = cur().a;
+      const assigned = group().filter((c) => c.a === focusAgent);
+      return `<div class="atlas"><div class="map"><h1>${esc(project()[0])}</h1><p class="muted">Choose an agent to explore their conversations.</p><div class="orbit"><div class="hub"><img alt="" src="../../Assets/brand/app-icon/impkeeper-app-icon-small.svg"><b>${group().length} chats</b></div>${ids
+        .map((i, j) => {
+          let angle = (j * 360) / ids.length;
+          let n = group().filter((c) => c.a === i);
+          return `<div class="spoke" style="--angle:${angle}deg"><button class="planet ${act(i === focusAgent)}" onclick="focusAgent=${i};draw()">${badge(i)}<strong>${esc(agents[i][0])}</strong><small>${n.length} ${n.length === 1 ? "chat" : "chats"}${n.some((c) => c.state === "Review") ? " / Review" : ""}</small></button></div>`;
+        })
+        .join(
+          "",
+        )}</div></div><div class="pile"><div class="row">${badge(focusAgent)}<div class="break"><h2>${esc(agents[focusAgent][0])}</h2><small>${esc(agents[focusAgent][1])}</small></div></div><p class="subhead">${esc(agents[focusAgent][3])}</p>${chatList(assigned, true)}<button class="outline full subhead" onclick="create('chat',focusAgent)">+ New chat</button></div></div>`;
+    }
+    function workspace() {
+      if (design === 5) return atlas();
+      if (design === 0) return studio();
+      if (design === 2) return triage();
+      if (design === 3) return board();
+      return `<div class="stack">${strip()}${design === 4 ? `<div class="split">${thread(cur())}${chats[second] ? thread(chats[second], true, true) : `<div class="sheet">Create another chat to compare. ${newChat()}</div>`}</div>` : thread(cur())}</div>`;
+    }
+    function show(title, html) {
+      modal.innerHTML = `<div class="row between"><h2 id="modalTitle">${esc(title)}</h2><button class="outline" onclick="modal.close()">Close</button></div>${html}`;
+      if (!modal.open) modal.showModal();
+    }
+    function inbox() {
+      show(
+        "Approval inbox",
+        pending()
+          .map(
+            (c) =>
+              `<button class="item" onclick="review(${idx(c)})">${badge(c.p, true)}<span>${esc(projects[c.p][0])}<small>${esc(c.name)} / ${esc(c.edit[0])}</small></span></button>`,
+          )
+          .join("") || "No pending requests.",
+      );
+    }
+    function review(i) {
+      let c = chats[i];
+      if (c.state === "Review")
+        show(projects[c.p][0] + " / " + c.name, change(c, true));
+    }
+    function decide(i, allow) {
+      let c = chats[i];
+      if (halted || c.state !== "Review") return;
+      c.state = allow ? "Done" : "Denied";
+      c.steps.push(allow ? "Applied after approval (demo)" : "Change denied");
+      modal.close();
+      draw();
+    }
+    function stopAll() {
+      show(
+        "Stop all projects?",
+        `<p>Stop running and paused work and cancel all pending approvals in this simulation. Reset restores the sample session.</p><button class="danger outline subhead" onclick="halt()">Stop all projects</button>`,
+      );
+    }
+    function halt() {
+      halted = true;
+      chats.forEach((c) => {
+        if (["Review", "Paused", "Running"].includes(c.state))
+          c.state = "Stopped";
+      });
+      modal.close();
+      draw();
+    }
+    function profile(i, c = selected) {
+      const a = agents[i];
+      show(
+        a[0],
+        `<p>${esc(a[1])} / ${esc(a[2])}</p><p class="muted subhead">${esc(a[3])}</p><p class="break">${esc(projects[chats[c].p][0])} / ${esc(chats[c].name)}</p><button class="primary subhead" onclick="assign(${c},${i});openChat(${c})">Use for next message</button><button onclick="create('chat',${i})">New chat</button>`,
+      );
+    }
+    function create(kind, a = cur().a) {
+      show(
+        "New " + kind,
+        `<form onsubmit="event.preventDefault();saveNew('${kind}',this)"><label>Name<input name="label" required maxlength="45" class="listInput" autocomplete="off"></label>${
+          kind === "agent"
+            ? '<label>Role<input class="listInput" name="role" maxlength="35" required></label>'
+            : `<label>Agent<select name="agent">${opt(
+                agents.map((a) => a[0]),
+                a,
+              )}</select></label>`
+        }<p class="muted">This tab only. No account or service is created.</p><button class="primary subhead">Create ${kind}</button></form>`,
+      );
+      modal.querySelector("input").focus();
+    }
+    function saveNew(kind, f) {
+      const name = f.elements.label.value.trim();
+      if (!name) return;
+      if (kind === "agent") {
+        if (!f.role.value.trim()) return;
+        agents.push([
+          name,
+          f.role.value.trim(),
+          "Auto",
+          "Custom profile for this demo",
+        ]);
+        modal.close();
+        go("Agents");
+        return;
+      }
+      if (kind === "project")
+        projects.push([name, "New local project", "No project notes yet."]);
+      seed(
+        kind === "project" ? projects.length - 1 : pid(),
+        +f.agent.value,
+        kind === "project" ? "First chat" : name,
+        "Ready",
+        "Now",
+        "",
+        "",
+        [],
+      );
+      filter = "All";
+      openChat(chats.length - 1);
+      if (second < 0) second = idx(group().find((c) => c !== cur()));
+      draw();
+    }
+    function pageHead(title, desc, action = "") {
+      return `<div class="row between"><h1>${esc(title)}</h1>${action}</div><p>${esc(desc)}</p>`;
+    }
+    function tabs(labels, current, fn) {
+      return `<div class="tabs">${labels.map((t) => `<button class="${act(current === t)}" onclick="${fn}='${t}';draw()">${t}</button>`).join("")}</div>`;
+    }
+    function people() {
+      return (
+        pageHead(
+          "Agents",
+          project()[0] + " / Choose who handles the next message.",
+          `<button class="primary" onclick="create('agent')">+ New agent</button>`,
+        ) +
+        agents
+          .map(
+            ([name, role, model, desc], i) =>
+              `<div class="line">${badge(i)}<div class="break"><b>${esc(name)} / ${esc(role)}</b><small>${esc(desc)}</small></div><span class="num">${model}</span><button class="outline" onclick="profile(${i})">Profile</button><button onclick="create('chat',${i})">+ Chat</button></div>`,
+          )
+          .join("") +
+        `<h2 class="subhead">Assigned chats</h2>${chatList()}`
+      );
+    }
+    function entry(k, v) {
+      return `<div class="line"><b class="break">${esc(k)}</b><span class="muted break">${esc(v)}</span></div>`;
+    }
+    function tools() {
+      const data = {
+        Knowledge: [
+          [project()[0], project()[2]],
+          ["Search scope", "Current project only"],
+        ],
+        Scheduler: [
+          ["Scheduled jobs", "None enabled"],
+          ["Event triggers", "Off"],
+        ],
+        Extensions: [
+          ["Local files", "Read only"],
+          ["Browser", "Disabled"],
+          ["MCP servers", "None connected"],
+        ],
+        Security: [
+          ["Credentials", "Vault locked"],
+          ["Local edits", "Approval required"],
+          ["Paid fallback", "Off"],
+        ],
+        Optimization: [
+          ["Mode", "Suggest only"],
+          ["Pending proposals", "None"],
+        ],
+      };
+      return (
+        pageHead("Tools", project()[0] + " / Read-only sample inventory") +
+        tabs(Object.keys(data), tool, "tool") +
+        data[tool].map((x) => entry(...x)).join("") +
+        `<h2 class="subhead">Recent activity</h2>${
+          group()
+            .flatMap((c) => c.steps.slice(-1).map((s) => entry(c.name, s)))
+            .join("") || "No activity yet."
+        }`
+      );
+    }
+    const toggles = {
+      projects: ["Project list", "Show project shortcuts in Studio"],
+      chats: ["Chat list", "Show conversation shortcuts"],
+      team: ["Agent team", "Show roles and collaborators"],
+      activity: ["Activity", "Display tool steps in conversations"],
+      usage: ["Context usage", "Show available context"],
+      times: ["Timestamps", "Show message and list times"],
+      compact: ["Compact spacing", "Reduce space between items"],
+    };
+    function settings() {
+      const labels = ["Layout", "Projects", "Models", "Privacy", "Shortcuts"];
+      let html =
+        pageHead("Settings", "Changes apply to this demo tab only.") +
+        tabs(labels, tab, "tab");
+      if (tab === "Layout")
+        html += `<div class="row between"><h2>Workspace</h2><button class="outline" onclick="layout={...defaults};theme='Concept';draw()">Restore layout</button></div><div class="line"><b>Appearance</b><select aria-label="Appearance" onchange="theme=this.value;draw()">${["Concept", "Light", "Dark"].map((t) => `<option ${t === theme ? "selected" : ""}>${t}</option>`).join("")}</select></div>${Object.entries(
+          toggles,
+        )
+          .map(
+            ([k, [label, desc]]) =>
+              `<label class="line"><div><b>${label}</b><small>${desc}</small></div><input type="checkbox" data-key="${k}" ${layout[k] ? "checked" : ""} onchange="layout['${k}']=this.checked;draw()"></label>`,
+          )
+          .join(
+            "",
+          )}<p class="muted subhead">The project selector, approvals and Stop all stay available. Board cards and the second Duet pane are part of those concepts.</p><button class="primary" onclick="go('Chats')">Back to chats</button>`;
+      if (tab === "Projects") html += projectList();
+      if (tab === "Models")
+        html += `<h2>Sample routes</h2>${entry("Auto", "Choose per message in the composer")}${entry("Mistral", "Development")}${entry("Gemini", "Review")}${entry("Local", "Private tasks")}${entry("Paid fallback", "Disabled")}`;
+      if (tab === "Privacy")
+        html +=
+          entry("Project context", "Isolated") +
+          entry("Vault", "Locked") +
+          entry("External calls", "None") +
+          entry("Storage", "Tab memory only");
+      if (tab === "Shortcuts")
+        html +=
+          entry("Switch concept", "Left / Right") +
+          entry("Browse chats", "Ctrl / Cmd + K") +
+          entry("Send", "Enter") +
+          entry("New line", "Shift + Enter") +
+          entry("Close dialog", "Esc");
+      return html;
+    }
+    // Completed historical windows, independent of the current demo session.
+    const historyRows = [
+      [
+        16, 32, 14, 39, 23, 41, 28, 21, 49, 32, 18, 53, 34, 41, 25, 57, 38, 47,
+        26, 13, 35, 49, 28, 61, 44, 32, 54, 37, 73, 48,
+      ],
+      [
+        9, 17, 26, 13, 12, 8, 21, 26, 14, 18, 32, 14, 27, 17, 13, 29, 14, 17,
+        24, 16, 19, 21, 24, 16, 31, 9, 13, 22, 17, 21,
+      ],
+      [
+        14, 8, 13, 32, 9, 18, 13, 8, 15, 12, 21, 14, 15, 6, 13, 7, 26, 13, 18,
+        21, 7, 19, 16, 32, 18, 26, 24, 41, 14, 17,
+      ],
+    ];
+    function stats() {
+      const data = historyRows[pid()];
+      let top = pageHead(
+        "Stats",
+        project()[0] + " / Simulated history through 29 Dec 2026, UTC",
+        `<select aria-label="History window" onchange="range=+this.value;day=-1;draw()">${[7, 14, 30].map((n) => `<option value="${n}" ${n === range ? "selected" : ""}>Last ${n} days</option>`).join("")}</select>`,
+      );
+      if (!data) return top + "<p>No history for this new project.</p>";
+      const rows = data
+        .slice(-range)
+        .map((v, i) => ({
+          Tokens: v,
+          Tasks: Math.ceil(v / 7),
+          Cost: Math.round(v * 2.7) / 100,
+        }));
+      const sum = (key) => rows.reduce((acc, r) => acc + r[key], 0),
+        fmt = (k, v) =>
+          k === "Cost" ? "€" + v.toFixed(2) : v + (k === "Tokens" ? "k" : "");
+      const max = Math.max(...rows.map((r) => r[metric]));
+      const d = day < 0 ? range - 1 : day;
+      const date = (i) =>
+        new Date(Date.UTC(2026, 11, 30 - range + i)).toLocaleDateString(
+          "en-GB",
+          { day: "numeric", month: "short", timeZone: "UTC" },
+        );
+      return (
+        top +
+        `<div class="metrics">${["Tokens", "Tasks", "Cost"].map((k) => `<button class="${act(metric === k)}" onclick="metric='${k}';draw()">${k}<b>${fmt(k, sum(k))}</b></button>`).join("")}</div><h2>Daily ${metric.toLowerCase()}</h2><div class="chart">${rows.map((r, i) => `<button class="${act(i === d)}" aria-label="${date(i)}: ${fmt(metric, r[metric])}" title="${date(i)}: ${fmt(metric, r[metric])}" style="height:${(r[metric] / max) * 78}%" onclick="day=${i};draw()">${range === 7 ? `<span>${fmt(metric, r[metric])}</span>` : ""}</button>`).join("")}</div><div class="row between"><small>${date(0)}</small><small>${date(range - 1)}</small></div><div class="pair"><section><h2>${date(d)}</h2>${Object.entries(
+          rows[d],
+        )
+          .map(([k, v]) => entry(k, fmt(k, v)))
+          .join("")}</section><section><h2>Tokens by route</h2>${[
+          "Local",
+          "Mistral",
+          "Gemini",
+        ]
+          .map((m, i) => {
+            let n = rows.reduce(
+              (a, r, j) =>
+                a + ((j + 30 - range + pid()) % 3 === i ? r.Tokens : 0),
+              0,
+            );
+            return (
+              entry(m, n + "k") +
+              `<div class="meter"><div style="width:${(100 * n) / sum("Tokens")}%"></div></div>`
+            );
+          })
+          .join(
+            "",
+          )}</section></div><small>Illustrative values only. Cost is an estimate, not a bill. Current demo actions are excluded.</small>`
+      );
+    }
+    function draw() {
+      const y = main.scrollTop;
+      document.body.className =
+        "ABCDEF"[design] +
+        (theme === "Light" || (theme === "Concept" && [1, 2].includes(design))
+          ? " light"
+          : "") +
+        (layout.compact ? " compact" : "");
+      header();
+      main.innerHTML =
+        page === "Chats"
+          ? workspace()
+          : `<div class="page">${{ Settings: settings, Stats: stats, Agents: people, Tools: tools }[page]()}</div>`;
+      main.scrollTop = page === "Settings" ? y : 0;
+      document
+        .querySelectorAll("footer [data-design]")
+        .forEach((b, i) => b.setAttribute("aria-pressed", design === i));
+      history.replaceState(
+        null,
+        "",
+        (location.protocol === "file:" ? "#" : "?") +
+          "variant=" +
+          "ABCDEF"[design],
+      );
+    }
+    function choose(i) {
+      focusAgent = cur().a;
+      design = i;
+      boardOpen = false;
+      draw();
+    }
+    function reset() {
+      focusAgent = -1;
+      const o = JSON.parse(original);
+      for (const [list, values] of [
+        [agents, o.agents],
+        [projects, o.projects],
+        [chats, o.chats],
+      ])
+        list.splice(0, list.length, ...values);
+      layout = { ...defaults };
+      selected = 0;
+      second = 1;
+      filter = "All";
+      range = 7;
+      metric = "Tokens";
+      day = -1;
+      theme = "Concept";
+      tool = "Knowledge";
+      tab = "Layout";
+      halted = false;
+      go("Chats");
+    }
+    $("footer").insertAdjacentHTML(
+      "beforeend",
+      variants
+        .map(
+          (v, i) =>
+            `<button data-design="${i}" onclick="choose(${i})"><span class="wideonly">${"ABCDEF"[i]} </span>${v}</button>`,
+        )
+        .join("") + '<button onclick="reset()">Reset</button>',
+    );
+    document.onkeydown = (e) => {
+      if (
+        modal.open ||
+        e.target.matches("input,textarea,select,[contenteditable]")
+      )
+        return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        browse();
+        return;
+      }
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        e.preventDefault();
+        choose((design + (e.key === "ArrowRight" ? 1 : 5)) % 6);
+      }
+    };
+    draw();
+  </script>
+</html>
