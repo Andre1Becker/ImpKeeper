@@ -4,7 +4,7 @@
 
 ## Slice — Pinned third-party extension isolation (beta D3)
 
-Status: recorded under the standing owner approval for beta D3 (proposal; implementation not yet accepted).
+Status: accepted with fixture evidence 2026-12-30 under the standing owner approval for beta D3; implemented in `d569ea7`, remote CI run [52661662061](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52661662061) green on all four jobs (commit-policy, checks, ui, desktop); independent review approved with all findings applied (doc/test-only). Carry-forwards stay open and are listed below.
 
 ### Gap analysis (master `a050309`; `stor` = `crates/impkeeper-storage/src`, `orc` = `crates/impkeeper-orchestrator/src`, `ext` = `crates/impkeeper-extensions/src`, `rt` = `crates/impkeeper-runtime/src`, `cli` = `crates/impkeeper-cli/src`, `fixtures` = `fixtures/extensions`)
 
@@ -30,7 +30,7 @@ Real third-party code or package downloads, Git/registry fetching, SDKs, real re
 ### Contracts
 
 - [Extension contracts](../../../contracts/extension-contracts.md) 6 to 7 (`EXTENSION_CONTRACT_VERSION`): fixed `mcp_oversize` reason for health and call MCP outcomes, 16 KiB tool-output cap recorded; inline version record, no changelog file; schema 50 unchanged, no migration, no new event type.
-- [Orchestrator contracts](../../../contracts/orchestrator-contracts.md) 53 to 54 (`ORCHESTRATOR_CONTRACT_VERSION`) with [changelog](../../../contracts/changelog/orchestrator-contracts.md) row 54 (`Implementing commit` stays `pending (filled by the acceptance commit)`): `mcp_failure_label` maps `McpError::Oversize` to `failed`/`mcp_oversize`; cross-package extension row at version 7; current-state orchestrator/extension constants updated in the runner and telemetry contract tables.
+- [Orchestrator contracts](../../../contracts/orchestrator-contracts.md) 53 to 54 (`ORCHESTRATOR_CONTRACT_VERSION`) with [changelog](../../../contracts/changelog/orchestrator-contracts.md) row 54 (`Implementing commit` filled with implementation `d569ea7` and CI run 52661662061): `mcp_failure_label` maps `McpError::Oversize` to `failed`/`mcp_oversize`; cross-package extension row at version 7; current-state orchestrator/extension constants updated in the runner and telemetry contract tables.
 - MCP and runtime contracts stay at their current versions (the 16 KiB bound, transports and message caps are unchanged).
 
 ### Allowed files
@@ -56,14 +56,14 @@ One implementation session (cap 4 agent-hours); fixtures only, no live provider 
 | Fixture MCP server (`cli/src/bin/mcp_fixture_server.rs`) | `report_lookup` with `arguments.project = "oversize"` returns more than 16 KiB of text containing `MCP-OVERSIZE-CANARY-0007`, while other arguments keep the short injection result. |
 | End-to-end test (`cli/tests/extension_pinned_isolation.rs`) | Two tests. (1) `pinned_extension_install_grant_revoke_and_bounded_mcp_output`: pinned lockfile cache + lock revision 1 + offline reproduction to three `installed_disabled` installs; activation refusals without approval/review, wrong-digest review refusal, reserved `disabled` refusals (`extension_install_disabled`/`extension_not_active`), worker/MCP/skill activation before-load/call refusals; explicit WP02 review + activation approvals and wrong-digest/missing approval refusals; pinned skill load positive control; broker credential grant/revoke (`denied`/`credential_denied` no spawn → grant → `ok` started/stopped digest+size → revoked grant `denied`); lazy stdio MCP server registration, health (`tools_count` 2), accepted call bounded `<= 16 KiB`, oversized call `failed`/`mcp_oversize` with empty digest and size 0 after the server logged the `tools/call`; revocation stops skill load, worker runs and MCP calls with no new run/call rows and an unchanged server log/tool-call counter; beta isolation; audit decisions; canary scan of extension rows, DB/WAL bytes and server log. (2) `pinned_lockfile_rollback_integrity_and_revoked_refusal`: rollback to revision 1 appends revision 3 equal to revision 1 and installs the pinned packages `installed_disabled` with no review/activation; revoked-project rollback refuses `extension_rollback_revoked` with no writes; tampered cache rendition refuses `extension_integrity_mismatch` with no new revision/install; tampered package snapshot refuses `extension_integrity_mismatch`. |
 
-Local evidence (2026-12-30, worktree `/mnt/daten-4/Sourcecode/ImpKeeper-wp09-d3-pinned-extension`, fixtures only, no live provider call, implementation uncommitted pending review):
+Local evidence (2026-12-30, worktree `/mnt/daten-4/Sourcecode/ImpKeeper-wp09-d3-pinned-extension`, fixtures only, no live provider call, implementation commit `d569ea7`):
 
-- `cargo test --locked -p impkeeper-cli --test extension_pinned_isolation`: 2 passed, 0 failed, 0 ignored, exit 0.
-- `cargo test --locked -p impkeeper-orchestrator --test extension_registry --test extension_lockfile --test extension_worker --test extension_workflow --test extension_provenance --test extension_approval_verification --test knowledge_extension_activation --test context_benchmark --test handover_continuity --test knowledge_index`: 23 + 12 + 17 + 7 + 4 + 1 + 5 + 2 + 6 + 17 = 94 passed, 0 failed, 0 ignored, exit 0.
-- `cargo test --locked -p impkeeper-extensions`: 5 + 2 + 19 + 9 + 9 + 6 = 50 passed, 0 failed, 0 ignored, exit 0.
+- `cargo test --locked -p impkeeper-cli --test extension_pinned_isolation`: 2 passed, 0 failed, 0 ignored, exit 0 (pre-review and rerun after the review doc fixes).
+- `cargo test --locked -p impkeeper-orchestrator --test extension_registry --test extension_lockfile --test extension_worker --test extension_workflow --test extension_provenance --test extension_approval_verification --test knowledge_extension_activation --test context_benchmark --test handover_continuity --test knowledge_index`: 23 + 12 + 17 + 7 + 4 + 1 + 5 + 2 + 6 + 17 = 94 passed, 0 failed, 0 ignored, exit 0 (pre-review run); after the review doc fixes `--test extension_registry --test extension_lockfile --test extension_worker`: 23 + 12 + 17 = 52 passed, 0 failed, 0 ignored, exit 0.
+- `cargo test --locked -p impkeeper-extensions`: 5 + 2 + 19 + 9 + 9 + 6 = 50 passed, 0 failed, 0 ignored, exit 0 (rerun after the review doc fixes).
 - `cargo test --locked -p impkeeper-cli --test extension_worker --test mcp_fixture --test task_dispatch`: 2 + 11 + 9 = 22 passed, 0 failed, 0 ignored, exit 0; `cargo test --locked -p impkeeper-cli --test orchestrator_fixture extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic` 1 passed and `extension_worker_fixture_proves_worker_and_mcp_gates` 1 passed.
-- `cargo test --locked --workspace --no-fail-fast`: 154 suites, 1896 passed, 0 failed, 0 ignored, exit 0.
-- `cargo fmt --all --check` exit 0; `git diff --check` exit 0; `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0; `cargo test --locked -p impkeeper-core --test docs_links` 1 passed (rerun after the final telemetry contract literal update).
+- `cargo test --locked --workspace --no-fail-fast`: 154 suites, 1896 passed, 0 failed, 0 ignored, exit 0 (before the review doc fixes; those touched only docs).
+- `cargo fmt --all --check` exit 0; `git diff --check` exit 0; `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0; `cargo test --locked -p impkeeper-core --test docs_links` 1 passed (all rerun after the review doc fixes and before the implementation push). `scripts/check-commits.sh origin/master..HEAD` passed before each push. Implementation CI run 52661662061 on `d569ea7` green on all four jobs (commit-policy, checks, ui, desktop). Independent review approved with five minor doc-wording findings, all applied without code change.
 
 ### Result against the items
 
@@ -83,4 +83,3 @@ Local evidence (2026-12-30, worktree `/mnt/daten-4/Sourcecode/ImpKeeper-wp09-d3-
 | MCP extension credential grants | Open: the MCP register/health/call request shapes carry no credential names (the manifest schema allows a `credentials` names array on every extension type, but only the fixture `mcp_alpha.json` declares `credentials: []`) and `prepare_extension_mcp_call` (`storage/extensions.rs:5873`) reads no broker grant; brokered Streamable HTTP auth remains host-supplied `HttpPost` (existing MCP fixture tests). A future contract field would be needed if MCP extensions declare credentials. |
 | Real third-party code, Git/registry fetching, SDKs, live MCP servers and real credentials | Open, outside D3. |
 | D4, WP09/WP04 closure and Gate D | Open; D3 evidence is fixture-backed only. |
-| Review gate commands | `scripts/pre-push.sh --base origin/master` and strict clippy/full-suite are run by the review/gate session after findings are applied; proposal CI is not waited on in Phase 2. |

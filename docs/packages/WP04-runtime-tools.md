@@ -10,5 +10,5 @@
 - [Acceptance tests](details/WP04-checks.md)
 - [Slice history; Result](evidence/WP04/records-01.md)
 - [Task-bound tool dispatch (beta B3, partial)](evidence/WP04/records-02.md)
-- [Pinned extension isolation and bounded MCP output (beta D3)](evidence/WP09/records-04.md)
+- [Pinned extension isolation and bounded MCP output (beta D3, accepted with fixture evidence)](evidence/WP09/records-04.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

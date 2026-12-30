@@ -11,6 +11,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP09 sl
 - [Accepted slice — hooks, agent templates and declarative workflows](evidence-04.md#accepted-slice--hooks-agent-templates-and-declarative-workflows)
 - [Accepted slice — executable workers and MCP integration](evidence-05.md#accepted-slice--executable-workers-and-mcp-integration)
 - [Accepted slice — lockfile, pins, integrity, updates and rollback](evidence-06.md#accepted-slice--lockfile-pins-integrity-updates-and-rollback)
+- [Accepted slice — pinned third-party extension isolation (beta D3)](records-04.md#slice--pinned-third-party-extension-isolation-beta-d3)
 
 ## Result
 
@@ -22,3 +23,4 @@ Per-slice results are in the [slice evidence](evidence-06.md#result):
 - [Workflow result — 2026-12-19 (accepted under the standing owner approval)](evidence-08.md#workflow-result--2026-12-19-accepted-under-the-standing-owner-approval)
 - [Provenance result — 2026-12-19 (local fixture and gate evidence; owner accepted, CI verified)](evidence-08.md#provenance-result--2026-12-19-local-fixture-and-gate-evidence-owner-accepted-ci-verified)
 - [Approval verification result — 2026-12-21 (accepted under the standing owner approval)](evidence-09.md#approval-verification-result--2026-12-21-accepted-under-the-standing-owner-approval)
+- [Pinned extension isolation result — 2026-12-30 (accepted under the standing owner approval)](records-04.md#slice--pinned-third-party-extension-isolation-beta-d3)
