@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: D9 (deterministic rule-based route ranking; D8 `V` row skipped). H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Next implementation: D9 (deterministic rule-based route ranking; D8 `V` row skipped), proposal recorded 2026-12-30. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|

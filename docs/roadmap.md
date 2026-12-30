@@ -23,7 +23,7 @@ Open work is in the linked briefs. WP03 and WP04 completion covers fixture scope
 | [WP08 Knowledge and memory](packages/WP08-knowledge-memory.md) | In progress |
 | [WP09 Extension manager](packages/WP09-extension-manager.md) | In progress |
 | [WP10 Telemetry and analytics](packages/WP10-telemetry-analytics.md) | In progress |
-| [WP11 Adaptive router](packages/WP11-adaptive-router.md) | Planned |
+| [WP11 Adaptive router](packages/WP11-adaptive-router.md) | In progress |
 | [WP12 Interface](packages/WP12-interface.md) | In progress |
 | [WP13 Live UI and dashboards](packages/WP13-live-ui-dashboards.md) | In progress |
 | [WP14 Self-optimization](packages/WP14-self-optimization.md) | Planned |

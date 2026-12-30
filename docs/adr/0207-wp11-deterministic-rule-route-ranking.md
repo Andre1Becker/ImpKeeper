@@ -1,0 +1,39 @@
+# ADR 0207 — WP11 deterministic rule-based route ranking (adaptive routing contract 1)
+
+- Status: proposed 2026-12-30 for beta D9 (WP11); adaptive routing contract 1; fixture-backed, no live evidence
+- Decision scope: WP11 beta D9; new [adaptive routing contract](../contracts/adaptive-routing-contracts.md) version 1 (`ADAPTIVE_ROUTING_CONTRACT_VERSION = 1`, `RULE_BASELINE_VERSION = 1`). No SQLite schema change (schema 51), no migration, no event type, no writer change, no product API, interface or UI change; the [quota/failover contract](../contracts/quota-failover-contracts.md) (`QUOTA_FAILOVER_CONTRACT_VERSION = 9`) and every other contract stay unchanged.
+- Related: [adaptive routing contracts](../contracts/adaptive-routing-contracts.md), [WP11 brief](../packages/WP11-adaptive-router.md), [beta routing](../work-plan/beta-routing.md), [ADR 0086](0086-adaptive-intelligence-boundary.md), [ADR 0045](0045-wp06-failover-integration.md), [ADR 0046](0046-wp06-route-policy-scopes.md), [round 3 Q26/Q35/Q36](../round-3-decisions.md), [round 7 Q97/Q98/Q101](../round-7-decisions.md)
+
+## Context
+
+Beta D9 asks WP11 to rank eligible routes by deterministic rules, show exclusion reasons and safe no-candidate handling, and never override pins, consent, privacy or budgets. WP11 scope item 1 names the fixture-backed contract and the rule-only ranking over the WP06 eligibility result; empirical scoring, escalation and the composer recommendation are later slices.
+
+WP06 already filters candidates and selects at most one route: `evaluate_routes(candidates, requirements)` in `crates/impkeeper-providers/src/quota_failover.rs:483` applies the 17 hard exclusion labels from `candidate_reasons` (`:333`) and picks the best eligible route per `RouteMode` with `better` (`:416`), keeping the first candidate on equal keys (stable input-order tie-break, `docs/contracts/quota-failover-contracts.md:93`). It returns the selected route and per-candidate `eligible`/`reasons`, and records nothing about ranked alternates, a versioned rule set, a tie-break independent of input order, the Q26 cold-start capacity order, a basis label or an evidence class. The first WP11 slice starts with no ranking over the eligibility result and no adaptive routing contract (`docs/contracts/` has no `adaptive-routing-contracts.md`; no `ADAPTIVE_ROUTING_CONTRACT_VERSION` exists).
+
+Beta row D8 is a `V` evidence/decision row ("Freeze benchmark tasks, quality floors, regression tolerances and baseline measurements before tuning") and stays open. The phase header clause "Use reviewed C contracts while external checks are pending." is the entry condition while the pending C5/C7/C8 `V` rows stay open; no frozen benchmark tasks, quality floors, regression tolerances or baseline measurements are invented here.
+
+## Decision
+
+- Add `docs/contracts/adaptive-routing-contracts.md` version 1 (`ADAPTIVE_ROUTING_CONTRACT_VERSION = 1`) and the module `impkeeper-providers::adaptive_router` with the rule-only baseline (`RULE_BASELINE_VERSION = 1`). No storage row, migration, event or writer: the recommendation is computed, validated and printed in memory.
+- Reuse the unchanged WP06 eligibility result as the hard-filter stage: `rank_routes(candidates, requirements, workload_class)` calls `evaluate_routes` first, so pin, consent, privacy, disclosure, quota and budget exclusions run before any ranking and every excluded route carries its WP06 fixed exclusion label in the WP06 fixed order and is never ranked.
+- Rank only eligible routes with the mode rule of the WP06 evaluator (`automatic`: lower threshold stage, higher quality tier, lower cost; `quality`/`balanced`: higher quality tier, lower cost; `economy`: lower cost, higher quality tier; `subscription_first`: subscription then quality then cost; `local_first`: non-external then quality then cost; `manual`/`pinned`: lower cost), then refine equal keys by the Q26 capacity order (subscription, local, paid API) and by canonical route identity `(provider, account_id, model, model_version, effort, route_class)`. Identical candidate sets in any input order therefore produce identical ranked output, and a hard pin is never displaced.
+- Emit the fail-closed explanation record `AdaptiveRouteRecommendation` (exact keys `contract_version`, `rule_baseline_version`, `workload_class`, `basis`, `evidence_class`, `route_mode`, `outcome`, `recommended`, `ranked`, `excluded`): `outcome` is `recommended` or `no_candidate`, `recommended` repeats `ranked[0]` (or is `null`), `ranked` carries contiguous ranks from 1 with `capacity_order` and `quota_stage`, `excluded` is sorted by route identity with the fixed reason labels, `basis` is `rule_based`, `evidence_class` is the Q101 `unknown` class (no history samples exist) and `workload_class` is the placeholder `unknown`. Validation label `adaptive_routing_record`; unknown keys, wrong versions, an outcome/rank/reason mismatch and more than `MAX_ADAPTIVE_ROUTES = 64` candidates fail closed.
+- Cold start: the rule baseline is the cold-start path; the Q26 capacity order is its deterministic final tie-break, so an empty registry and a full registry rank the same way in version 1.
+- Expose read-only CLI fixture `impkeeper adaptive-routing-fixture` with matched simple and complex workloads, registered in CI: deterministic ranking, exclusion reasons, pin/consent/privacy/budget/quota non-override positive controls, no-candidate handling, cold-start capacity order and fail-closed record validation. No provider, network or database access exists in the module or the fixture.
+
+## Consequences
+
+- Existing WP06 callers keep their behaviour: `evaluate_routes` and `RouteDecision` are unchanged; adaptive ranking only refines equal-key ties and adds the ranked list, basis and evidence class.
+- No contract bump and no migration sweep: only the new contract constant and the new module/fixture are added, so the schema-51 and quota/failover-9 literals stay untouched.
+- `basis` values `history_based` and `mixed` and evidence classes other than `unknown` are reserved vocabulary refused at version 1 until D10 reads the WP10 Model Performance Registry; the workload class stays the `unknown` placeholder until a recorded Q97 class exists.
+- The D9 row's matched simple and complex fixture workloads are delivered as ranking inputs and expected ordered results; benchmarking success rate, cost, tokens and duration against a frozen baseline is not delivered because the D8 freeze stays open and no live provider, paid benchmark or credentials are used. That benchmark and baseline measurement stay open for D8/D10.
+- No numeric score or star rating is added; alternates are an ordered list with fixed labels (Round 24 Q290).
+- WP11 moves to in progress; C5/C7/C8 live evidence, D8, D10, D11, WP11 closure and Gate D stay open.
+
+## Alternatives rejected
+
+- Extending `evaluate_routes` to return a ranked list: it would change accepted WP06 contract shapes and every caller for a WP11 concern; a separate ranking layer over the eligibility result keeps WP06 reachable and bumps no contract version.
+- Keeping the stable input-order tie-break as the final order: identical candidate sets in different input orders could recommend different routes; the Q26 capacity order plus canonical route identity makes the ranking permutation-invariant.
+- A numeric score or star rating over routes: Round 24 Q290 forbids a new rating store or score display; the rule baseline is an ordered list with fixed labels, basis and evidence class.
+- Persisting the recommendation in a new table or event: no durable shape is needed for the rule baseline; WP06 `route_selection_explanations` stays WP06-owned and the WP12/WP13 consumer belongs to a later slice.
+- Reading WP10 registry history for ranking now: D10 owns empirical ranking, D8 is open and this slice's scope excludes history scoring and any System 1 call.

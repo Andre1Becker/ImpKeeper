@@ -10,6 +10,7 @@ Public contracts between ImpKeeper packages. The format is decided in [ADR 0116]
 Contracts already in this format:
 
 - [Conversations](conversation-contracts.md).
+- [Adaptive routing](adaptive-routing-contracts.md) (WP11 rule-based route ranking).
 - [First-run setup](setup-contracts.md).
 - [Project and agent profile registry](registry-contracts.md) ([changelog](changelog/registry-contracts.md)).
 - [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
