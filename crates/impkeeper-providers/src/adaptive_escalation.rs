@@ -1,5 +1,5 @@
 //! WP11 Q99 escalation and effort-reduction decision (beta D10, adaptive
-//! routing contract 2, ADR 0209). Deterministic library and decision-record
+//! routing contract 2, ADR 0210). Deterministic library and decision-record
 //! level only: a decision never sends a provider request, handover or task
 //! transition and never silently breaks a pin.
 

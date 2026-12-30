@@ -1,6 +1,6 @@
 //! WP11 adaptive routing contract (beta D9 rule baseline, beta D10 empirical
 //! ranking, uncertainty, escalation and matched comparison, adaptive routing
-//! contract 2, ADR 0208/0209): record shapes and fail-closed validation of the
+//! contract 2, ADR 0208/0210): record shapes and fail-closed validation of the
 //! route recommendation, the empirical evidence report, the Q99 escalation and
 //! effort decision and the per-class matched strategy comparison. No provider,
 //! network, storage or history write access.

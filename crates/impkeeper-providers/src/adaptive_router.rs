@@ -1,7 +1,7 @@
 //! WP11 adaptive route ranking: the deterministic rule baseline (beta D9) and
 //! empirical ranking over the WP10 Model Performance Registry with evidence
 //! thresholds, uncertainty, cold-start fallback and per-class matched strategy
-//! comparison (beta D10, adaptive routing contract 2, ADR 0208/0209). Ranks
+//! comparison (beta D10, adaptive routing contract 2, ADR 0208/0210). Ranks
 //! only eligible routes from the unchanged WP06 eligibility result; no
 //! provider call, network access, clock, database or registry write.
 

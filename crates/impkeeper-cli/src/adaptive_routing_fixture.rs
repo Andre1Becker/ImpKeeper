@@ -1,5 +1,5 @@
 //! WP11 adaptive routing fixture (beta D9, adaptive routing contract 2, ADR
-//! 0208/0209): deterministic rule ranking, empirical ranking over synthetic
+//! 0208/0210): deterministic rule ranking, empirical ranking over synthetic
 //! WP10 Model Performance Registry history with evidence classes, uncertainty
 //! and cold-start fallback, Q99 escalation and effort decisions and the
 //! per-class matched strategy comparison. Opens no database, constructs no
