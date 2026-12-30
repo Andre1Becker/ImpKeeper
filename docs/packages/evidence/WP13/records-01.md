@@ -81,6 +81,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 - [Accepted slice — product API task submission and stop, cancel and resume controls](evidence-15.md#accepted-slice--product-api-task-submission-and-stop-cancel-and-resume-controls)
 - [Accepted slice — Versioned product API contract and durable task/event stream binding](evidence-16.md#accepted-slice--versioned-product-api-contract-and-durable-taskevent-stream-binding)
 - [Accepted slice — first-run setup views in the live view (beta S6)](#slice-proposal--first-run-setup-views-in-the-live-view-beta-s6): accepted with fixture and mocked-browser evidence; local 572 unit tests in 34 files, 120 Chromium end-to-end tests (system Chromium), flake policy 120 critical / 0 quarantined, Prettier, lint, typecheck and build clean, `docs_links` 1 passed, no Rust changes; [CI run 52439117583](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52439117583).
+- [Accepted slice — real-browser first-connect resume against a loopback service (beta S6 follow-up)](records-04.md#result): accepted with real loopback `serve` and Chromium evidence on a CLI-created partial record; the `checks` job runs the 52-check script; no production UI or Rust change; [CI run 52792201744](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52792201744).
 
 ## Cross-package slices
 

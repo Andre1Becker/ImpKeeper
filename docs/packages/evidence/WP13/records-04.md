@@ -35,3 +35,13 @@ Real loopback `serve` with fixture data and the built web bundle; partial CLI re
 ### Budget
 
 One implementation session; fixtures only, no live provider calls, no paid services.
+
+## Result
+
+Accepted under the standing owner approval. Implementation `19c4446`, PR 50, [CI run 52792201744](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52792201744), all four jobs passed; the `checks` job ran the new `First-connect browser resume check against loopback serve` step. The pairing is documented in [setup-bootstrap.md](../../../runbooks/setup-bootstrap.md#browser-resume-with-a-separate-service-enrollment-token).
+
+`scripts/setup-resume-browser-check.mjs` starts a real loopback `impkeeper serve --api-write --api-ui-dir` on a CLI-created partial record (deployment mode and owner authentication recorded before a blocked vault audit insert, with the issued `owner.token`) and drives the built bundle in real Chromium. The service uses its own separate `browser.token` from `impkeeper enrollment issue`; the resume draft names the setup-issued `owner.token`. No UI or Rust production code changed; the service-own-file refusal, token ownership, permission checks and redaction are unchanged.
+
+Local run: 52 checks passed (system Chromium, exit 0), including no write before review and confirmation, resume at Vault, step writes and activation each sent once, no credential text echoed, UI/API/CLI step parity (`awaiting_activation` vs CLI `partial`), doctor report rendering, an empty-to-`started`/`allowed` activation audit chain verified with `impkeeper audit-verify`, and no secret in service output or the audit database. `docs_links` passed; the full workspace suite and the CI `ui` job keep the existing S6 tests green.
+
+Limits: the run exercises the success path on a `local`/manual-vault fixture only; stale-step and activation refusals stay covered by the existing mocked e2e and API tests, not by this browser run. No provider call; the doctor report renders its fixture state.
