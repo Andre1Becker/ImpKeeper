@@ -19244,6 +19244,46 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
     clock.at(NOW + 110);
     orch.database_mut()
         .create_task("other-project", "foreign-task", &clock, &empty)?;
+    // Route rows: an earlier-window explanation (SQL-seeded; the route
+    // explanation writer refuses an empty stack) and a primary-window failover
+    // decision through the orchestrator writer.
+    {
+        let seed = rusqlite::Connection::open(&db_path)?;
+        seed.execute(
+            "INSERT INTO route_selection_explanations
+                (project_id, task_id, seq, stack_json, effective_json, selected_provider,
+                 selected_model, selected_effort, evaluations_json, note, recorded_at)
+             VALUES (?1, ?2, 1, '[]', '{\"route_mode\":\"balanced\"}', ?3, ?4, NULL, '[]',
+                     'fixture route note', ?5)",
+            rusqlite::params![
+                PROJECT,
+                "earlier-task",
+                "fixture-provider",
+                "earlier-model",
+                NOW + 5
+            ],
+        )?;
+    }
+    clock.at(NOW + 120);
+    orch.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "current-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Balanced,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("fixture-provider"),
+            selected_model: Some("fixture-model"),
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "fixture failover",
+        },
+        &clock,
+        &empty,
+    )?;
 
     let request = AnalyticsRequest {
         project_id: PROJECT.to_string(),
@@ -19278,6 +19318,18 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
         && model.categories[AnalyticsCategory::Skills as usize]
             .metrics
             .is_empty();
+    let models = model.categories[AnalyticsCategory::Models as usize]
+        .breakdown
+        .iter()
+        .map(|row| (row.key.as_str(), row.value))
+        .collect::<Vec<_>>();
+    let providers = model.categories[AnalyticsCategory::Providers as usize]
+        .breakdown
+        .iter()
+        .map(|row| (row.key.as_str(), row.value))
+        .collect::<Vec<_>>();
+    let breakdown_ok = models == [("earlier-model", Some(1)), ("fixture-model", Some(1))]
+        && providers == [("fixture-provider", Some(2))];
     let input = model.categories[AnalyticsCategory::Financial as usize]
         .metrics
         .iter()
@@ -19302,6 +19354,32 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
         value: "completed".to_string(),
     }];
     let completed = orch.project_analytics_read_model(&filtered_completed)?;
+    let mut filtered_model = request.clone();
+    filtered_model.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::Model,
+        value: "fixture-model".to_string(),
+    }];
+    let by_model = orch.project_analytics_read_model(&filtered_model)?;
+    let mut filtered_task = request.clone();
+    filtered_task.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::Task,
+        value: "current-task".to_string(),
+    }];
+    let by_task = orch.project_analytics_read_model(&filtered_task)?;
+    let task_keys = |m: &impkeeper_core::telemetry::AnalyticsReadModel| -> Vec<String> {
+        m.categories[AnalyticsCategory::Tasks as usize]
+            .breakdown
+            .iter()
+            .map(|row| row.key.clone())
+            .collect()
+    };
+    let model_input = |m: &impkeeper_core::telemetry::AnalyticsReadModel| {
+        m.categories[AnalyticsCategory::Financial as usize]
+            .metrics
+            .iter()
+            .find(|metric| metric.id == AnalyticsMetricId::InputTokens)
+            .map(|metric| (metric.totals.clone(), metric.comparison.clone()))
+    };
     let filter_ok = queued.categories == model.categories
         && completed.categories.iter().all(|row| {
             row.breakdown.is_empty()
@@ -19309,17 +19387,34 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
                     metric.totals == [LabelledCount::calculated(0)]
                         && metric.comparison == [LabelledCount::calculated(0)]
                 })
-        });
+        })
+        && breakdown_ok
+        && task_keys(&by_model) == vec!["current-task".to_string()]
+        && task_keys(&by_task) == vec!["current-task".to_string()]
+        && model_input(&by_model) == Some((input.totals.clone(), Vec::new()))
+        && by_task.categories[AnalyticsCategory::Models as usize]
+            .breakdown
+            .iter()
+            .map(|row| (row.key.as_str(), row.value))
+            .collect::<Vec<_>>()
+            == [("fixture-model", Some(1))];
 
     let mut unsupported = request.clone();
     unsupported.filters = vec![AnalyticsFilter {
-        dimension: AnalyticsFilterDimension::Provider,
+        dimension: AnalyticsFilterDimension::Agent,
         value: "fixture".to_string(),
+    }];
+    let mut malformed = request.clone();
+    malformed.filters = vec![AnalyticsFilter {
+        dimension: AnalyticsFilterDimension::Model,
+        value: "bad/model".to_string(),
     }];
     let mut inverted = request.clone();
     inverted.window.end_at = inverted.window.start_at;
     let refusals_ok = canary_refused
         && error_label(orch.project_analytics_read_model(&unsupported))
+            == "telemetry_analytics_filter"
+        && error_label(orch.project_analytics_read_model(&malformed))
             == "telemetry_analytics_filter"
         && error_label(orch.project_analytics_read_model(&inverted)) == "telemetry_analytics";
 

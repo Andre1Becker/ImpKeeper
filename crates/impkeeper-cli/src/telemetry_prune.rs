@@ -1,5 +1,5 @@
 //! WP10 fixture-backed bounded retention/deletion CLI command
-//! (`impkeeper telemetry-prune`, telemetry contract 7). Dry-run by default;
+//! (`impkeeper telemetry-prune`, telemetry contract 8). Dry-run by default;
 //! only `--confirm` deletes at most `MAX_TELEMETRY_PRUNE_ROWS` older events of
 //! the named task through the existing task-scoped event retention floor and
 //! appends exactly one metadata-only `telemetry_prune` audit row first. The
@@ -31,7 +31,7 @@ pub struct TelemetryPruneArgs {
     /// Project that owns the task.
     #[arg(long)]
     pub project: String,
-    /// Task id to prune (required by telemetry contract 7).
+    /// Task id to prune (required by telemetry contract 8).
     #[arg(long)]
     pub task: Option<String>,
     /// Explicit positive Unix-second bound; events created before it are eligible.

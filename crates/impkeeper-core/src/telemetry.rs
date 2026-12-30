@@ -1,4 +1,4 @@
-//! WP10 telemetry contract 7: project analytics read model, derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 8: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
 //! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
@@ -1445,8 +1445,9 @@ impl AnalyticsMetricId {
     }
 }
 
-/// Fixed filter dimension vocabulary in order. Contract 4 supports only
-/// `task_status`; every other dimension is refused.
+/// Fixed filter dimension vocabulary in order. Contract 8 supports
+/// `task_status`, `provider`, `model` and `task`; `agent`, `tool` and
+/// `extension` are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalyticsFilterDimension {
@@ -1456,6 +1457,7 @@ pub enum AnalyticsFilterDimension {
     Tool,
     Extension,
     TaskStatus,
+    Task,
 }
 
 impl AnalyticsFilterDimension {
@@ -1467,6 +1469,7 @@ impl AnalyticsFilterDimension {
             Self::Tool => "tool",
             Self::Extension => "extension",
             Self::TaskStatus => "task_status",
+            Self::Task => "task",
         }
     }
 }
@@ -1482,6 +1485,7 @@ impl FromStr for AnalyticsFilterDimension {
             Self::Tool,
             Self::Extension,
             Self::TaskStatus,
+            Self::Task,
         ]
         .into_iter()
         .find(|dimension| dimension.as_str() == value)
@@ -1570,9 +1574,16 @@ fn validate_analytics_scope(
     {
         return Err(INVALID);
     }
-    if filters.iter().any(|filter| {
-        filter.dimension != AnalyticsFilterDimension::TaskStatus
-            || TaskStatus::from_str(&filter.value).is_err()
+    if filters.iter().any(|filter| match filter.dimension {
+        AnalyticsFilterDimension::TaskStatus => TaskStatus::from_str(&filter.value).is_err(),
+        AnalyticsFilterDimension::Provider
+        | AnalyticsFilterDimension::Model
+        | AnalyticsFilterDimension::Task => {
+            !valid_telemetry_token(&filter.value, MAX_TELEMETRY_CORRELATION_CHARS)
+        }
+        AnalyticsFilterDimension::Agent
+        | AnalyticsFilterDimension::Tool
+        | AnalyticsFilterDimension::Extension => true,
     }) {
         return Err("telemetry_analytics_filter");
     }
@@ -2798,8 +2809,28 @@ mod tests {
         for filter in [
             status_filter("nonsense"),
             AnalyticsFilter {
-                dimension: AnalyticsFilterDimension::Provider,
+                dimension: AnalyticsFilterDimension::Agent,
                 value: "openai".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Tool,
+                value: "openai".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Extension,
+                value: "openai".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Provider,
+                value: "vendor/provider".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Model,
+                value: "@model".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Task,
+                value: "task/one".into(),
             },
         ] {
             assert_eq!(
@@ -2807,6 +2838,58 @@ mod tests {
                 "telemetry_analytics_filter"
             );
         }
+        for filter in [
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Provider,
+                value: "fixture-provider".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Model,
+                value: "fixture-model:1".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Task,
+                value: "task-one".into(),
+            },
+            status_filter("completed"),
+        ] {
+            let mut model = analytics_model();
+            model.filters = vec![filter];
+            assert_eq!(model.validate(), Ok(()));
+        }
+        let mut ordered = analytics_model();
+        ordered.filters = vec![
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Provider,
+                value: "fixture-provider".into(),
+            },
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Model,
+                value: "fixture-model".into(),
+            },
+            status_filter("completed"),
+            AnalyticsFilter {
+                dimension: AnalyticsFilterDimension::Task,
+                value: "task-one".into(),
+            },
+        ];
+        assert_eq!(ordered.validate(), Ok(()));
+        for direction in [
+            "provider",
+            "model",
+            "agent",
+            "tool",
+            "extension",
+            "task_status",
+            "task",
+        ] {
+            let dimension: AnalyticsFilterDimension = direction.parse().expect("dimension");
+            assert_eq!(dimension.as_str(), direction);
+        }
+        assert_eq!(
+            "bogus".parse::<AnalyticsFilterDimension>(),
+            Err("telemetry_analytics_filter")
+        );
     }
 
     #[test]

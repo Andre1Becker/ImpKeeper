@@ -17,8 +17,8 @@ use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{TaskStatus, WaitReason};
 use impkeeper_core::telemetry::{
     ANALYTICS_CATEGORY_ORDER, AnalyticsBreakdownRow, AnalyticsCategory, AnalyticsCategoryRow,
-    AnalyticsMetric, AnalyticsMetricId, AnalyticsReadModel, AnalyticsRequest, AnalyticsWindow,
-    MAX_ANALYTICS_BREAKDOWN_ROWS,
+    AnalyticsFilterDimension, AnalyticsMetric, AnalyticsMetricId, AnalyticsReadModel,
+    AnalyticsRequest, AnalyticsWindow, MAX_ANALYTICS_BREAKDOWN_ROWS,
 };
 use impkeeper_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
@@ -1847,6 +1847,121 @@ struct AnalyticsTask {
     statuses: Vec<(i64, TaskStatus)>,
     costs: Vec<(i64, CostEvidencePayload)>,
     rotations: Vec<(i64, RotationReason)>,
+    routes: Vec<RawRouteRow>,
+}
+
+/// Validated route-selection or failover row used for model/provider
+/// attribution. `source_rank` is 0 for `route_selection_explanations` and 1
+/// for `failover_decisions`, matching the effective-effort order.
+#[derive(Debug, Clone)]
+struct RawRouteRow {
+    recorded_at: i64,
+    source_rank: u8,
+    seq: i64,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RouteAttribution {
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+fn validate_route_row(
+    seq: i64,
+    provider: Option<&str>,
+    model: Option<&str>,
+    recorded_at: i64,
+) -> Result<(), StorageError> {
+    if seq <= 0 || recorded_at < 0 {
+        return payload_error();
+    }
+    for token in [provider, model].into_iter().flatten() {
+        if !valid_telemetry_token(token, MAX_TELEMETRY_CORRELATION_CHARS) {
+            return payload_error();
+        }
+    }
+    Ok(())
+}
+
+fn load_analytics_routes(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawRouteRow>, StorageError> {
+    let mut routes = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT seq, selected_provider, selected_model, recorded_at
+         FROM route_selection_explanations
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (seq, provider, model, recorded_at) = row?;
+        validate_route_row(seq, provider.as_deref(), model.as_deref(), recorded_at)?;
+        routes.push(RawRouteRow {
+            recorded_at,
+            source_rank: 0,
+            seq,
+            provider,
+            model,
+        });
+    }
+    let mut stmt = conn.prepare(
+        "SELECT seq, selected_provider, selected_model, recorded_at
+         FROM failover_decisions
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (seq, provider, model, recorded_at) = row?;
+        validate_route_row(seq, provider.as_deref(), model.as_deref(), recorded_at)?;
+        routes.push(RawRouteRow {
+            recorded_at,
+            source_rank: 1,
+            seq,
+            provider,
+            model,
+        });
+    }
+    Ok(routes)
+}
+
+fn route_attribution_at(routes: &[RawRouteRow], at: i64) -> RouteAttribution {
+    let mut best: Option<(&RawRouteRow, (i64, u8, i64))> = None;
+    for row in routes {
+        if row.recorded_at > at {
+            continue;
+        }
+        let key = (row.recorded_at, row.source_rank, row.seq);
+        if best.is_none_or(|(_, current)| key > current) {
+            best = Some((row, key));
+        }
+    }
+    match best {
+        Some((row, _)) => RouteAttribution {
+            provider: row.provider.clone(),
+            model: row.model.clone(),
+        },
+        None => RouteAttribution::default(),
+    }
 }
 
 fn load_analytics_task(
@@ -1860,6 +1975,7 @@ fn load_analytics_task(
     let events = load_events(conn, project_id, &task_id)?;
     let attempts = load_attempts(conn, project_id, &task_id)?;
     let step_outcomes = load_step_outcomes(conn, project_id, &task_id)?;
+    let routes = load_analytics_routes(conn, project_id, &task_id)?;
     let mut statuses = Vec::new();
     let mut costs = Vec::new();
     let mut rotations = Vec::new();
@@ -1902,6 +2018,7 @@ fn load_analytics_task(
         statuses,
         costs,
         rotations,
+        routes,
     })
 }
 
@@ -2045,6 +2162,19 @@ fn build_analytics(
         .comparison
         .map(|window| accumulate_window(tasks, window))
         .transpose()?;
+    // Model and provider breakdowns: selected tasks attributed at the primary
+    // window end.
+    let mut model_tasks: BTreeMap<String, u64> = BTreeMap::new();
+    let mut provider_tasks: BTreeMap<String, u64> = BTreeMap::new();
+    for task in tasks {
+        let attribution = route_attribution_at(&task.routes, request.window.end_at);
+        if let Some(model) = attribution.model {
+            checked_add(model_tasks.entry(model).or_default(), 1)?;
+        }
+        if let Some(provider) = attribution.provider {
+            checked_add(provider_tasks.entry(provider).or_default(), 1)?;
+        }
+    }
     // Currencies of both windows: a comparison never crosses currencies.
     let currencies: BTreeSet<&str> = std::iter::once(&current)
         .chain(earlier.as_ref())
@@ -2072,6 +2202,8 @@ fn build_analytics(
         }
         let breakdown = match category {
             AnalyticsCategory::Tasks => calculated_rows(&current.task_events),
+            AnalyticsCategory::Models => calculated_rows(&model_tasks),
+            AnalyticsCategory::Providers => calculated_rows(&provider_tasks),
             AnalyticsCategory::Context => calculated_rows(&current.rotation_reasons),
             AnalyticsCategory::Financial => breakdown_rows(
                 current
@@ -2179,7 +2311,7 @@ impl Database {
     }
 
     /// Project analytics read model over the retained rows of one project's
-    /// tasks (telemetry contract 7). Reads one consistent snapshot; writes
+    /// tasks (telemetry contract 8). Reads one consistent snapshot; writes
     /// nothing and invokes no provider.
     pub fn project_analytics_read_model(
         &self,
@@ -2203,12 +2335,22 @@ impl Database {
                 .rev()
                 .find(|(at, _)| *at <= request.window.end_at)
                 .map(|(_, status)| status.as_str());
-            if request.filters.is_empty()
-                || request
-                    .filters
-                    .iter()
-                    .any(|filter| status == Some(filter.value.as_str()))
-            {
+            let attribution = route_attribution_at(&task.routes, request.window.end_at);
+            let matches = request.filters.is_empty()
+                || request.filters.iter().any(|filter| match filter.dimension {
+                    AnalyticsFilterDimension::TaskStatus => status == Some(filter.value.as_str()),
+                    AnalyticsFilterDimension::Provider => {
+                        attribution.provider.as_deref() == Some(filter.value.as_str())
+                    }
+                    AnalyticsFilterDimension::Model => {
+                        attribution.model.as_deref() == Some(filter.value.as_str())
+                    }
+                    AnalyticsFilterDimension::Task => task.task_id == filter.value,
+                    AnalyticsFilterDimension::Agent
+                    | AnalyticsFilterDimension::Tool
+                    | AnalyticsFilterDimension::Extension => false,
+                });
+            if matches {
                 tasks.push(task);
             }
         }

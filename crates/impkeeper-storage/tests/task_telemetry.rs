@@ -487,7 +487,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 7);
+    assert_eq!(trace.contract_version, 8);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1080,7 +1080,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 7);
+    assert_eq!(report.contract_version, 8);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1357,7 +1357,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 7);
+    assert_eq!(export.contract_version, 8);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2830,7 +2830,7 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(table_count(&db_path, "events"), events);
     assert_eq!(table_count(&db_path, "audit_log"), audit);
     assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
-    assert_eq!(model.contract_version, 7);
+    assert_eq!(model.contract_version, 8);
     assert_eq!(model.validate(), Ok(()));
     let text = serde_json::to_string(&model).expect("json");
     assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
@@ -2901,9 +2901,15 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
         breakdown_of(&model, Category::Context),
         vec![("manual", Some(1))]
     );
+    assert_eq!(
+        breakdown_of(&model, Category::Models),
+        vec![("claude-fixture", Some(1))]
+    );
+    assert_eq!(
+        breakdown_of(&model, Category::Providers),
+        vec![("anthropic", Some(1))]
+    );
     for category in [
-        Category::Models,
-        Category::Providers,
         Category::Agents,
         Category::Skills,
         Category::Optimization,
@@ -3007,6 +3013,365 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     .expect("tamper");
     assert_eq!(
         storage_label(db.project_analytics_read_model(&request)),
+        "telemetry_payload"
+    );
+}
+
+#[test]
+fn analytics_model_provider_task_filters_comparison_and_route_tampering() {
+    use AnalyticsCategory as Category;
+    use AnalyticsMetricId as Id;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("analytics-dimensions.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+
+    // Earlier window [T, T+100): task-beta, task-alpha, task-beta2, task-beta3.
+    // Primary window [T+100, T+200): task-gamma, task-delta, task-epsilon.
+    for (task, at) in [
+        ("task-beta", T + 10),
+        ("task-alpha", T + 15),
+        ("task-beta2", T + 30),
+        ("task-beta3", T + 40),
+        ("task-gamma", T + 120),
+        ("task-delta", T + 130),
+        ("task-epsilon", T + 140),
+    ] {
+        clock.at(at);
+        db.create_task(PROJECT, task, &clock, &empty).expect("task");
+    }
+    clock.at(T + 145);
+    db.create_task(OTHER, "foreign-task", &clock, &empty)
+        .expect("foreign task");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open seed");
+        let insert_route = |task: &str, seq: i64, provider: &str, model: &str, at: i64| {
+            conn.execute(
+                "INSERT INTO route_selection_explanations
+                    (project_id, task_id, seq, stack_json, effective_json, selected_provider,
+                     selected_model, selected_effort, evaluations_json, note, recorded_at)
+                 VALUES (?1, ?2, ?3, '{}', '{\"route_mode\":\"balanced\"}', ?4, ?5, NULL, '[]', 'fixture', ?6)",
+                rusqlite::params![PROJECT, task, seq, provider, model, at],
+            )
+            .expect("seed route explanation");
+        };
+        insert_route("task-beta", 1, "alpha-prov", "model-a", T + 10);
+        // task-beta changes model inside the primary window; its earlier event
+        // was recorded while it was attributed to model-a.
+        insert_route("task-beta", 2, "alpha-prov", "model-c", T + 120);
+        insert_route("task-alpha", 1, "alpha-prov", "model-a", T + 15);
+        insert_route("task-beta2", 1, "alpha-prov", "model-a", T + 30);
+        insert_route("task-beta3", 1, "alpha-prov", "model-a", T + 40);
+        insert_route("task-gamma", 1, "alpha-prov", "model-a", T + 120);
+        // task-delta has an explanation and a failover decision at the same
+        // timestamp: the failover decision wins the attribution.
+        insert_route("task-delta", 1, "alpha-prov", "model-a", T + 130);
+    }
+    let failover = |db: &mut Database,
+                    project: &str,
+                    task: &str,
+                    at: i64,
+                    provider: Option<&str>,
+                    model: Option<&str>| {
+        clock.at(at);
+        db.record_failover_decision(
+            FailoverDecisionDraft {
+                project_id: project,
+                task_id: task,
+                failure_class: FailureClass::Quota,
+                route_mode: RouteMode::Balanced,
+                policy: ProjectPolicy::Standard,
+                selected_provider: provider,
+                selected_model: model,
+                selected_effort: None,
+                threshold_stage: ThresholdStage::Exhausted,
+                paid_fallback_authorized: false,
+                paid_fallback_billed: false,
+                exclusions: &[],
+                note: "fixture failover",
+            },
+            &clock,
+            &empty,
+        )
+        .expect("failover decision");
+    };
+    failover(
+        &mut db,
+        PROJECT,
+        "task-alpha",
+        T + 150,
+        Some("beta-prov"),
+        Some("model-b"),
+    );
+    failover(
+        &mut db,
+        PROJECT,
+        "task-delta",
+        T + 130,
+        Some("beta-prov"),
+        Some("model-b"),
+    );
+    failover(&mut db, PROJECT, "task-epsilon", T + 140, None, None);
+    failover(
+        &mut db,
+        OTHER,
+        "foreign-task",
+        T + 145,
+        Some("foreign-prov"),
+        Some("model-foreign"),
+    );
+
+    let request = |filters: Vec<AnalyticsFilter>| AnalyticsRequest {
+        project_id: PROJECT.to_string(),
+        captured_at: T + 300,
+        window: AnalyticsWindow {
+            start_at: T + 100,
+            end_at: T + 200,
+        },
+        comparison: Some(AnalyticsWindow {
+            start_at: T,
+            end_at: T + 100,
+        }),
+        filters,
+    };
+    let rows = || -> i64 {
+        rusqlite::Connection::open(&db_path)
+            .expect("open count")
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM events) + (SELECT COUNT(*) FROM audit_log)
+                        + (SELECT COUNT(*) FROM route_selection_explanations)
+                        + (SELECT COUNT(*) FROM failover_decisions)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count rows")
+    };
+    let rows_before = rows();
+    let unfiltered = db
+        .project_analytics_read_model(&request(Vec::new()))
+        .expect("model");
+    assert_eq!(rows(), rows_before, "read writes no row");
+    assert_eq!(unfiltered.contract_version, 8);
+    assert_eq!(unfiltered.validate(), Ok(()));
+
+    // Hand-computed: primary events are three task_created (gamma, delta,
+    // epsilon) and three failover_decision_recorded (alpha, delta, epsilon) =
+    // 6; comparison events are four task_created rows (beta, alpha, beta2,
+    // beta3) = 4. The foreign project never contributes.
+    assert_eq!(
+        metric_of(&unfiltered, Category::Overview, Id::Records),
+        Some((calculated(6), calculated(4)))
+    );
+    assert_eq!(
+        breakdown_of(&unfiltered, Category::Models),
+        vec![
+            ("model-a", Some(3)),
+            ("model-b", Some(2)),
+            ("model-c", Some(1)),
+        ]
+    );
+    assert_eq!(
+        breakdown_of(&unfiltered, Category::Providers),
+        vec![("alpha-prov", Some(4)), ("beta-prov", Some(2))]
+    );
+    let text = serde_json::to_string(&unfiltered).expect("json");
+    assert!(
+        !text.contains("foreign-task")
+            && !text.contains("foreign-prov")
+            && !text.contains("model-foreign")
+    );
+
+    let filter = |dimension: AnalyticsFilterDimension, value: &str| AnalyticsFilter {
+        dimension,
+        value: value.to_string(),
+    };
+    // Model filter at the primary end excludes task-beta (it changed to
+    // model-c at T+120) even though its earlier event was recorded under
+    // model-a: comparison counts only the selected task set's earlier events
+    // (beta2 and beta3 = 2, not 3).
+    let model_a = db
+        .project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Model,
+            "model-a",
+        )]))
+        .expect("model-a");
+    assert_eq!(
+        metric_of(&model_a, Category::Overview, Id::Records),
+        Some((calculated(1), calculated(2)))
+    );
+    assert_eq!(
+        breakdown_of(&model_a, Category::Tasks),
+        vec![("task-gamma", Some(1))]
+    );
+    assert_eq!(
+        breakdown_of(&model_a, Category::Models),
+        vec![("model-a", Some(3))]
+    );
+    assert_eq!(
+        breakdown_of(&model_a, Category::Providers),
+        vec![("alpha-prov", Some(3))]
+    );
+
+    // Provider filter keeps task-beta (its provider stays alpha-prov) but not
+    // task-alpha (it moved to beta-prov): three earlier events and one
+    // primary event, models model-a 3 and model-c 1.
+    let provider = db
+        .project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Provider,
+            "alpha-prov",
+        )]))
+        .expect("provider");
+    assert_eq!(
+        metric_of(&provider, Category::Overview, Id::Records),
+        Some((calculated(1), calculated(3)))
+    );
+    assert_eq!(
+        breakdown_of(&provider, Category::Models),
+        vec![("model-a", Some(3)), ("model-c", Some(1))]
+    );
+
+    // Task filter: one task, its primary count is 0 and its comparison count
+    // is its earlier event; the model breakdown still reports its primary-end
+    // attribution (model-c).
+    let task_beta = db
+        .project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Task,
+            "task-beta",
+        )]))
+        .expect("task-beta");
+    assert_eq!(
+        metric_of(&task_beta, Category::Overview, Id::Records),
+        Some((calculated(0), calculated(1)))
+    );
+    assert!(breakdown_of(&task_beta, Category::Tasks).is_empty());
+    assert_eq!(
+        breakdown_of(&task_beta, Category::Models),
+        vec![("model-c", Some(1))]
+    );
+
+    // model-b: task-alpha (failover at T+150) and task-delta (failover wins
+    // the equal-timestamp tie at T+130); primary 3, comparison 1.
+    let model_b = db
+        .project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Model,
+            "model-b",
+        )]))
+        .expect("model-b");
+    assert_eq!(
+        metric_of(&model_b, Category::Overview, Id::Records),
+        Some((calculated(3), calculated(1)))
+    );
+    assert_eq!(
+        breakdown_of(&model_b, Category::Tasks),
+        vec![("task-alpha", Some(1)), ("task-delta", Some(2))]
+    );
+    assert_eq!(
+        breakdown_of(&model_b, Category::Providers),
+        vec![("beta-prov", Some(2))]
+    );
+
+    // Several rows are alternatives: model=model-a or task=task-beta selects
+    // both sets and counts their earlier events together (3).
+    let combined = db
+        .project_analytics_read_model(&request(vec![
+            filter(AnalyticsFilterDimension::Model, "model-a"),
+            filter(AnalyticsFilterDimension::Task, "task-beta"),
+        ]))
+        .expect("combined");
+    assert_eq!(
+        metric_of(&combined, Category::Overview, Id::Records),
+        Some((calculated(1), calculated(3)))
+    );
+    assert_eq!(
+        breakdown_of(&combined, Category::Models),
+        vec![("model-a", Some(3)), ("model-c", Some(1))]
+    );
+
+    // An unmatched status filter selects no task and writes no breakdown row.
+    let completed = db
+        .project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::TaskStatus,
+            "completed",
+        )]))
+        .expect("completed");
+    assert!(breakdown_of(&completed, Category::Tasks).is_empty());
+    assert!(breakdown_of(&completed, Category::Models).is_empty());
+
+    // Refusals fail closed: unsupported dimensions and malformed values.
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Agent,
+            "agent-a",
+        )]))),
+        "telemetry_analytics_filter"
+    );
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Model,
+            "vendor/model",
+        )]))),
+        "telemetry_analytics_filter"
+    );
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(vec![
+            filter(AnalyticsFilterDimension::Task, "task-beta"),
+            filter(AnalyticsFilterDimension::Model, "model-a"),
+        ]))),
+        "telemetry_analytics"
+    );
+
+    // A malformed stored route row fails closed with no partial model.
+    let conn = rusqlite::Connection::open(&db_path).expect("open tamper");
+    conn.execute(
+        "UPDATE route_selection_explanations SET selected_model = 'bad model!'
+         WHERE task_id = 'task-beta2'",
+        [],
+    )
+    .expect("tamper model");
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(Vec::new()))),
+        "telemetry_payload"
+    );
+    conn.execute(
+        "UPDATE route_selection_explanations SET selected_model = 'model-a',
+             recorded_at = -1 WHERE task_id = 'task-beta2'",
+        [],
+    )
+    .expect("tamper timestamp");
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(Vec::new()))),
+        "telemetry_payload"
+    );
+    conn.execute(
+        "UPDATE route_selection_explanations SET selected_model = 'model-a',
+             recorded_at = ?1 WHERE task_id = 'task-beta2'",
+        [T + 30],
+    )
+    .expect("restore route row");
+    assert!(
+        db.project_analytics_read_model(&request(Vec::new()))
+            .is_ok()
+    );
+    // A malformed failover row fails the unfiltered and a filtered request
+    // over the tampered task alike, with no partial model.
+    conn.execute(
+        "UPDATE failover_decisions SET selected_provider = 'bad provider!'
+         WHERE task_id = 'task-alpha'",
+        [],
+    )
+    .expect("tamper failover provider");
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(Vec::new()))),
+        "telemetry_payload"
+    );
+    assert_eq!(
+        storage_label(db.project_analytics_read_model(&request(vec![filter(
+            AnalyticsFilterDimension::Task,
+            "task-alpha",
+        )]))),
         "telemetry_payload"
     );
 }
@@ -3643,7 +4008,7 @@ fn trace_evidence_flags_retry_reconciliation_and_labels_are_derived_read_only() 
         ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
     };
     let report = db.task_usage_report(PROJECT, TASK).expect("final report");
-    assert_eq!(report.contract_version, 7);
+    assert_eq!(report.contract_version, 8);
     assert_eq!(report.task_outcome.label, TelemetryLabel::Measured);
     assert_eq!(report.task_outcome.value.as_deref(), Some("completed"));
     assert_eq!(report.attempts.value, Some(3));

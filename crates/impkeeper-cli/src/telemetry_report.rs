@@ -1,5 +1,5 @@
 //! WP10 fixture-backed telemetry CLI read and redacted export command
-//! (`impkeeper usage-report`, telemetry contract 7). Every mode opens an
+//! (`impkeeper usage-report`, telemetry contract 8). Every mode opens an
 //! existing SQLite database read-only, never creates or migrates one, writes
 //! nothing to the database and makes no network or provider call. The only
 //! write is the explicit `--export` file after all validation and redaction
@@ -82,14 +82,14 @@ pub(crate) fn open_existing_read_only(path: &PathBuf) -> Result<Database, &'stat
     Database::open_read_only(path).map_err(|_| "telemetry_database")
 }
 
-fn canary_count_gate(canaries: &[String]) -> Result<(), &'static str> {
+pub(crate) fn canary_count_gate(canaries: &[String]) -> Result<(), &'static str> {
     if canaries.len() > MAX_TELEMETRY_CANARIES {
         return Err("telemetry_limit");
     }
     Ok(())
 }
 
-fn canary_gates(canaries: &[String]) -> Result<(Redactor, SecretScanner), &'static str> {
+pub(crate) fn canary_gates(canaries: &[String]) -> Result<(Redactor, SecretScanner), &'static str> {
     for canary in canaries {
         if canary.is_empty()
             || canary.chars().count() > MAX_TELEMETRY_CANARY_CHARS
@@ -349,7 +349,7 @@ fn render_trace_entry(entry: &TaskTraceEntry) -> String {
     )
 }
 
-fn write_export(path: &PathBuf, bytes: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn write_export(path: &PathBuf, bytes: &[u8]) -> Result<(), &'static str> {
     debug_assert!(!bytes.contains(&b'\n'));
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
@@ -452,7 +452,7 @@ fn emit_report<T: serde::Serialize>(
     Ok(())
 }
 
-fn guard_stdout(
+pub(crate) fn guard_stdout(
     text: &str,
     json: bool,
     redactor: &Redactor,

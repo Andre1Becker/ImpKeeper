@@ -1,5 +1,5 @@
 //! WP10 project Model Performance Registry command (`impkeeper
-//! performance-registry`, telemetry contract 7). Opens an existing SQLite
+//! performance-registry`, telemetry contract 8). Opens an existing SQLite
 //! database read-only, never creates or migrates one, writes nothing and makes
 //! no network or provider call.
 

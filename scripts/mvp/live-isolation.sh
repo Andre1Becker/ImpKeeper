@@ -388,7 +388,7 @@ try:
         and export_bytes
         and b"\n" not in export_bytes
         and export_doc.get("export_format") == "json"
-        and export_doc.get("contract_version") == 7
+        and export_doc.get("contract_version") == 8
         and export_doc.get("project_id") == "project-a"
         and export_doc.get("task_id") == task_id
         and not has_canary(export_bytes)

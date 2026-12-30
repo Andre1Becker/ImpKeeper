@@ -367,7 +367,7 @@ fn registry_records_derive_from_stored_rows_with_evidence_classes_and_calibratio
         .expect("registry");
     assert_eq!(rows(), rows_before, "read writes no row");
     assert!(registry.validate().is_ok());
-    assert_eq!(registry.contract_version, 7);
+    assert_eq!(registry.contract_version, 8);
     assert_eq!(registry.records.len(), 4);
     assert!(!registry.truncated);
 

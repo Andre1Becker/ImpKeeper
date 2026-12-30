@@ -1,5 +1,5 @@
 //! WP10 fixture-backed per-project telemetry retention policy command
-//! (`impkeeper retention-policy`, telemetry contract 7). Explicit operator
+//! (`impkeeper retention-policy`, telemetry contract 8). Explicit operator
 //! actions only: `--set`, `--clear` or `--show`; it never creates or migrates a
 //! database, never deletes events and never runs on a schedule or in the
 //! background. Policy set/clear append one metadata-only `policy_change` audit

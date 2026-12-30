@@ -1,4 +1,4 @@
-//! WP10 Model Performance Registry read model (beta D5, telemetry contract 7,
+//! WP10 Model Performance Registry read model (beta D5, telemetry contract 8,
 //! ADR 0204): a derived, project-scoped, read-only projection of workload-class
 //! performance records over retained task rows. It writes nothing, reads no
 //! prompt, goal, output or reasoning content and invokes no provider.

@@ -90,7 +90,7 @@ fn orchestrator_telemetry_wrappers_are_read_only_and_labelled() {
 
     let before_task = orch.database().get_task(PROJECT, TASK).expect("task");
     let trace = orch.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 7);
+    assert_eq!(trace.contract_version, 8);
     assert!(!trace.entries.is_empty());
     assert!(
         trace
@@ -134,7 +134,7 @@ fn orchestrator_telemetry_wrappers_are_read_only_and_labelled() {
             held_out_start: NOW + 25,
         })
         .expect("registry");
-    assert_eq!(registry.contract_version, 7);
+    assert_eq!(registry.contract_version, 8);
     assert_eq!(registry.records.len(), 1);
     let record = &registry.records[0];
     assert_eq!(record.workload_class, "general");
