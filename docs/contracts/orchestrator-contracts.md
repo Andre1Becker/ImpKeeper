@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 52`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 53`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 50 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 52, 2026-12-29, [ADR 0201](../adr/0201-wp08-experience-memory.md): experience verification and decay wrappers plus knowledge contract 6 and schema 50 |
+| Latest change | Version 53, 2026-12-30, [ADR 0202](../adr/0202-wp08-scoped-retrieval-extension-activation.md): scoped retrieval with activation-gated extension content wrapper plus knowledge contract 7 (schema 50 unchanged) |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -28,6 +28,8 @@ Version 40 adds a per-task impact budget with three bounded maxima (changed file
 Version 41 adds the trusted-host release check from [ADR 0166](../adr/0166-wp02-emergency-release-grant-check.md).
 
 Version 52 adds the thin WP08 experience wrappers `Orchestrator::resolve_experience_verification` and `Orchestrator::apply_experience_decay` over `impkeeper-storage::knowledge` under the [project knowledge contract](project-knowledge-contracts.md) version 6 and [ADR 0201](../adr/0201-wp08-experience-memory.md), with migration `0050_knowledge_experience.sql` (schema 50) and the experience retrieval skip counters returned by the existing search wrappers; storage labels and validation order stay owned by the project knowledge contract.
+
+Version 53 adds the thin WP08/WP09 wrapper `Orchestrator::search_project_knowledge_with_activated_extension` over `impkeeper-storage::extensions` under the [project knowledge contract](project-knowledge-contracts.md) version 7 and [ADR 0202](../adr/0202-wp08-scoped-retrieval-extension-activation.md): it runs the WP08 scope-before-search retrieval first and then loads WP09 extension instruction content only for an active, project/task-matching activation, withholding content with `withheld_reason = "extension_not_active"` on inactive, deactivated, revoked, disabled, non-activatable or advisory-revoked installs. Schema 50 is unchanged (no migration, no new event type) and the [extension contract](extension-contracts.md) stays at version 6.
 
 ## Schema and lifecycle
 
@@ -282,7 +284,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 | [ETA](eta-contracts.md) | `ETA_CONTRACT_VERSION = 2` | 14, 48 | ETA recomputation inside the lifecycle transitions |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | 15–19, 35, 38 | `impkeeper-orchestrator::failover`, `impkeeper-orchestrator::route_policy`, `impkeeper-orchestrator::health`, `impkeeper-orchestrator::telemetry` over `impkeeper-storage::failover`, `impkeeper-storage::route_policy`, `impkeeper-storage::health`, `impkeeper-storage::telemetry` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 20–24, 35 | `impkeeper-orchestrator::context` over `impkeeper-storage::context_engine`, `impkeeper-storage::context_handover`, `impkeeper-storage::context_profiles`, `impkeeper-storage::context_inspector` |
-| [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 6` | 25–29, 52 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry` |
+| [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 7` | 25–29, 52, 53 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry`, `impkeeper-storage::extensions` (activation-gated instruction load) |
 | [Extensions](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 30–34, 36 | `impkeeper-orchestrator::extensions` over `impkeeper-storage::extensions`, `impkeeper-storage::extensions_hooks`, `impkeeper-storage::extensions_workflows`, `impkeeper-storage::extensions_provenance` |
 
 ### Session handover and ETA
@@ -305,6 +307,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 
 - Upgrading to schema 23 sets `memory_kind = fact` on existing knowledge records; upgrading to schema 50 preserves every existing record and adds nullable experience columns.
 - `Orchestrator::resolve_experience_verification` and `Orchestrator::apply_experience_decay` wrap the storage experience calls; experience skip counters are fields of the existing search response.
+- `Orchestrator::search_project_knowledge_with_activated_extension` wraps the storage call that runs scope-before-search retrieval and then loads extension instructions only for an active in-scope activation; revoked, inactive or quarantined extensions return zero content with `withheld_reason = "extension_not_active"`.
 - Fixtures: `fixtures/knowledge/memory_lifecycle.json`, `fixtures/knowledge/retention_boundary.json`, `fixtures/knowledge/telemetry_boundary.json`.
 
 ### Extensions

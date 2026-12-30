@@ -11,4 +11,5 @@
 - [Carried forward from the operator extension commands](evidence/WP09/records-01.md)
 - [Closure readiness review](evidence/WP09/records-02.md)
 - [Slice history; Result](evidence/WP09/records-03.md)
+- [Scoped retrieval with extension activation (beta D2)](evidence/WP08/records-03.md)
 - [Evidence by topic](evidence/WP09-extension-manager-slices.md)
