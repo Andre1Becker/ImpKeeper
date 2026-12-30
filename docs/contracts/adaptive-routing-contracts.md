@@ -6,7 +6,7 @@
 | Rule baseline version | `RULE_BASELINE_VERSION = 1` |
 | SQLite schema | 51 unchanged, no migration, no new table |
 | Owner | [WP11 adaptive router](../packages/WP11-adaptive-router.md) |
-| Latest change | version 1, 2026-12-30, under the standing owner approval for beta D9: deterministic rule baseline ([ADR 0207](../adr/0207-wp11-deterministic-rule-route-ranking.md)); implemented `bd08c0f`, accepted with fixture evidence 2026-12-30, implementation CI run 52770624707; acceptance commit `3f69c8c` CI run 52773912864 passed on all four jobs (commit-policy, checks, ui, desktop); [slice evidence](../packages/evidence/WP11/records-01.md#result-accepted-with-fixture-evidence) |
+| Latest change | version 1, 2026-12-30, under the standing owner approval for beta D9: deterministic rule baseline ([ADR 0208](../adr/0208-wp11-deterministic-rule-route-ranking.md)); implemented `bd08c0f`, accepted with fixture evidence 2026-12-30, implementation CI run 52770624707; acceptance commit `3f69c8c` CI run 52773912864 passed on all four jobs (commit-policy, checks, ui, desktop); [slice evidence](../packages/evidence/WP11/records-01.md#result-accepted-with-fixture-evidence) |
 | Version history | version 1 (2026-12-30) is the current and only version; recorded inline here, this contract has no changelog file |
 
 ## Scope

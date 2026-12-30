@@ -1,5 +1,5 @@
 //! WP11 adaptive routing contract (beta D9, adaptive routing contract 1,
-//! ADR 0207): the deterministic rule-based route ranking record over the
+//! ADR 0208): the deterministic rule-based route ranking record over the
 //! WP06 eligibility result. Record shapes and fail-closed validation; no
 //! provider, network, storage or history access.
 

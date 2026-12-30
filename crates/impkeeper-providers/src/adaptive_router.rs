@@ -1,5 +1,5 @@
 //! WP11 deterministic rule-based route ranking (beta D9, adaptive routing
-//! contract 1, ADR 0207). Ranks only eligible routes from the unchanged WP06
+//! contract 1, ADR 0208). Ranks only eligible routes from the unchanged WP06
 //! eligibility result; no provider call, network access, clock, database or
 //! history.
 

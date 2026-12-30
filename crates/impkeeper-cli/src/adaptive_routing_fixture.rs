@@ -1,5 +1,5 @@
 //! WP11 adaptive routing rule-baseline fixture (beta D9, adaptive routing
-//! contract 1, ADR 0207). Deterministic rule ranking over the WP06
+//! contract 1, ADR 0208). Deterministic rule ranking over the WP06
 //! eligibility result with matched simple and complex workloads, exclusion
 //! reasons, pin/consent/privacy/budget controls, no-candidate and cold-start
 //! cases. Opens no database, constructs no provider client and makes no
