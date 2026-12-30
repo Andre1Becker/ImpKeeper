@@ -1,8 +1,10 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: In progress. Open remainder: Live Workbench binding remainder (diffs in the live view);  live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP12/evidence-01.md#status-history).
+- Status: In progress. Open remainder: Live Workbench binding remainder (diffs in the live view);  live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; Signature layout implementation, configurable panels and contextual surfacing (Rounds 28 and 34); closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP12/evidence-01.md#status-history).
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
+
+- **Default template: [Signature](details/WP12-signature.md)** (Round 34 Q359). Closely reproduce the Agent OS mockup’s layout, hierarchy, navigation, spacing and visual identity in the shared web and desktop shell. This is a layout requirement, not a palette change.
 
 ## Package files
 

@@ -32,7 +32,7 @@ Open work is in the linked briefs. WP03 and WP04 completion covers fixture scope
 | [WP17 Activity office and achievements](packages/WP17-activity-office-achievements.md) | In progress |
 | [WP18 Conversations](packages/WP18-conversations.md) | In progress |
 
-WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
+[Signature](packages/details/WP12-signature.md) is the selected default template and layout reference for WP12/WP13; implementation remains open. WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
 
 [Phases, decisions and risks](roadmap-details.md)
 

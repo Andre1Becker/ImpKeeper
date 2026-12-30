@@ -2,7 +2,7 @@
 
 **Plan purpose:** this plan holds the scope sequence, acceptance checks, MVP scenario and delivery gates. Current package status, phases and gates are tracked in the [roadmap](roadmap.md); detailed slice history, test counts and CI runs are in the [roadmap history archive](archive/roadmap-history.md), the [work plan history archive](archive/work-plan-history.md) and the [package briefs](packages/README.md). Topic acceptance checks live in the files under [`work-plan/`](work-plan/) linked below. See [Round 1](round-1-decisions.md) for scope and [Round 2](round-2-decisions.md) for the architecture direction and Apache-2.0 license. This plan sequences the [project brief](agent-harness-project-brief.md); its full acceptance criteria still apply as amended by the round decisions. Nothing here authorizes implementation, live account use or spending.
 
-For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md).
+For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md) as amended by [Round 34](round-34-decisions.md) (Signature default and layout).
 
 [Gate exits](#delivery-sequence) · [Slice selection](#slice-selection-and-parallel-work) · [Package status](roadmap.md#package-status)
 

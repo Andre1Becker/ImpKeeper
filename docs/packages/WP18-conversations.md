@@ -4,6 +4,8 @@
 - Dependencies: WP01 setup and `project new`/`profile new` contract ([Round 25](../round-25-decisions.md)); WP02 policy, approvals and audit; WP03 provider routes; WP04 runtime and tools; WP05 orchestrator; WP12 shell; WP13 product API and event stream
 - Reviewer: independent review per slice; owner acceptance under the standing approval
 
+- Presentation dependency for WP12 integration: follow [Signature](details/WP12-signature.md) in Studio and Journal, preserving the same conversation, draft and scope. No change to the completed chat contract.
+
 ## Package files
 
 - [Objective, scope and budget](details/WP18-scope.md)

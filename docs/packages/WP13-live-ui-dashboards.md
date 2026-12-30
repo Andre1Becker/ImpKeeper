@@ -4,6 +4,8 @@
 - Dependencies: WP01 event envelope, event types and signed replay cursor; WP02 remote boundary (per-device sessions, CSRF/Origin, allowed projects, TLS/local-socket modes, audit and redaction); WP05 task lifecycle, checkpoints, steering, approvals and recovery; WP06 quota/cost telemetry, provider limits and failover records; WP07 context/cache inspector contract and rotation records; WP08 knowledge read-model view contract; WP09 extension registry and telemetry boundaries; WP12 shared design system, shell structure, view contract and fixture-replay client; WP10 analytics and WP11 scoring for the analytics and optimization dashboards; WP14 for optimization proposals; WP16 consumes this package's versioned product API/event-stream contract (Round 14 Q219, Round 15 Q225). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security/data-integrity review before event-stream, approval and control slices are accepted; independent accessibility review before live UI slices are accepted.
 
+- **Default template: [Signature](details/WP12-signature.md)** (Round 34 Q359). Bind live data and controls within the Agent OS mockup’s layout. Match Home, Inbox, Mission Control, Stats and the Studio inspector; do not introduce a separate live dashboard shell.
+
 ## Package files
 
 - [Objective, scope and budget](details/WP13-scope.md)

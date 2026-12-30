@@ -4,6 +4,8 @@
 
 ## Acceptance tests
 
+- Round 34 Q359 (planned): Check a fresh profile and reset against [Signature](WP12-signature.md). Compare Home, Studio, Journal, Board, Atlas and Settings on desktop and narrow web. Verify panel preferences survive navigation and that hiding optional panels never hides safety controls.
+
 Run every row in each concept, starting from the same fixture ([work plan, WP12](../../work-plan.md), Round 9 Q136–Q153, Q160–Q165).
 
 | Scenario | Observable check |

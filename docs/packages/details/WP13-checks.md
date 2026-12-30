@@ -4,6 +4,8 @@
 
 ## Acceptance tests
 
+- Round 34 Q359 (planned): Compare live Inbox, Mission Control, Stats and the Studio inspector with [Signature](WP12-signature.md). Exercise pending, unavailable, disconnected and recovered states in place. Preserve approval identity, focus and scope; never substitute sample values.
+
 Every row is exercised on recorded fixtures unless labelled build or live; fixture, build and manual evidence stay separate, and nothing here is a result yet.
 
 | Criterion | Observable check |
