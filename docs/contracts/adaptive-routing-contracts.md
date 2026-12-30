@@ -2,21 +2,22 @@
 
 | Field | Value |
 |---|---|
-| Contract constant | `ADAPTIVE_ROUTING_CONTRACT_VERSION = 2` |
+| Contract constant | `ADAPTIVE_ROUTING_CONTRACT_VERSION = 3` |
 | Rule baseline version | `RULE_BASELINE_VERSION = 1` |
 | Empirical scoring version | `EMPIRICAL_SCORING_VERSION = 1` |
 | Escalation policy version | `ESCALATION_POLICY_VERSION = 1` |
 | Matched comparison version | `MATCHED_COMPARISON_VERSION = 1` |
+| Recommendation version | `RECOMMENDATION_VERSION = 1` |
 | SQLite schema | 51 unchanged, no migration, no new table |
 | Owner | [WP11 adaptive router](../packages/WP11-adaptive-router.md) |
-| Latest change | version 2, 2026-12-30, under the standing owner approval for beta D10: empirical ranking over the WP10 Model Performance Registry with evidence classes, uncertainty and cold-start fallback, escalation and effort-reduction decision record, matched strategy comparison and disabling of losing strategies ([ADR 0210](../adr/0210-wp11-empirical-ranking-escalation.md)); implemented `0c968e5`, accepted with fixture evidence 2026-12-30, implementation CI run 52796095339; acceptance commit `83ad09e` CI run 52799635021 passed on all four jobs (commit-policy, checks, ui, desktop); [slice evidence](../packages/evidence/WP11/records-02.md#result-accepted-with-fixture-evidence) |
-| Version history | version 2 (2026-12-30) adds empirical ranking, uncertainty, escalation and effort reduction and matched comparison ([ADR 0210](../adr/0210-wp11-empirical-ranking-escalation.md)); version 1 (2026-12-30) added the deterministic rule baseline ([ADR 0208](../adr/0208-wp11-deterministic-rule-route-ranking.md)). Recorded inline here, this contract has no changelog file |
+| Latest change | version 3, 2026-12-30, proposed under the standing owner approval for beta D11: per-task advisory recommendation record and preview with short reason, effort rationale, ranked alternates with exclusion reasons, basis label and evidence class, manual selection wins and no request or write by preview ([ADR 0211](../adr/0211-wp11-per-task-advisory-recommendation.md)); implementation pending; [slice proposal](../packages/evidence/WP11/records-03.md#slice-proposal--d11-per-task-advisory-recommendation-with-rationale-and-effort) |
+| Version history | version 3 (2026-12-30) adds the per-task advisory recommendation record and preview ([ADR 0211](../adr/0211-wp11-per-task-advisory-recommendation.md)); version 2 (2026-12-30) added empirical ranking, uncertainty, escalation and effort reduction and matched comparison ([ADR 0210](../adr/0210-wp11-empirical-ranking-escalation.md)); version 1 (2026-12-30) added the deterministic rule baseline ([ADR 0208](../adr/0208-wp11-deterministic-rule-route-ranking.md)). Recorded inline here, this contract has no changelog file |
 
 ## Scope
 
-The WP11 adaptive router recommendation over the eligible routes that the WP06 quota/failover eligibility result already accepted: the versioned deterministic rule baseline, empirical ranking over WP10 Model Performance Registry records per workload class with evidence classes, sparse and stale handling, uncertainty and cold-start fallback, the Q99 escalation and effort-reduction decision record, and the matched comparison of the rules and empirical strategies that disables a losing strategy per workload class. No storage row, event, provider call or network access exists in this contract; every record is computed, validated and printed in memory.
+The WP11 adaptive router recommendation over the eligible routes that the WP06 quota/failover eligibility result already accepted: the versioned deterministic rule baseline, empirical ranking over WP10 Model Performance Registry records per workload class with evidence classes, sparse and stale handling, uncertainty and cold-start fallback, the Q99 escalation and effort-reduction decision record, the matched comparison of the rules and empirical strategies that disables a losing strategy per workload class, and the per-task advisory recommendation record and preview for one composed task with a short reason, effort rationale, ranked alternates with exclusion reasons, basis label and Q101 evidence class. No storage row, event, provider call or network access exists in this contract; every record is computed, validated and printed in memory.
 
-Out of this version: the per-task composer recommendation and its UI (D11/U6), System 1 assistance (Q295), durable strategy state or recommendation rows, the matched benchmark against a frozen baseline (D8 freeze stays open), quota/budget/failover enforcement itself, calibration of thresholds against live outcomes and live evidence.
+Out of this version: the composer UI rendering and product API binding of the recommendation (D11/U6), System 1 assistance (Q295), durable strategy state, recommendation rows or events, effort tuning from the Q99 escalation decision at task preview, the matched benchmark against a frozen baseline (D8 freeze stays open), quota/budget/failover enforcement itself, calibration of thresholds against live outcomes and live evidence.
 
 ## Ranking input and output
 
@@ -24,7 +25,7 @@ Input is one `rank_routes(candidates, requirements, workload_class)` call (rules
 
 The ranking calls the unchanged WP06 `evaluate_routes` first, so activation, pin, consent, policy, disclosure, capability, availability, breaker, persistent-fault, paid-fallback, budget and quota exclusions are applied before any ranking rule and are never overridden by one, neither by a strong empirical score. Each excluded route keeps its WP06 fixed exclusion label in the WP06 fixed order and is returned separately; only eligible routes are ranked.
 
-Output is one `AdaptiveRouteRecommendation` record (see [Explanation record](#explanation-record)). No provider client, transport, network or model-call reference exists in the ranking, escalation or fixture module (proven by a source-scan test, not by a counted transport), so a ranking, escalation or comparison call makes zero provider requests by construction.
+Output is one `AdaptiveRouteRecommendation` record (see [Explanation record](#explanation-record)); the version-3 per-task preview adds the `TaskAdvisoryRecommendation` record (see [Per-task advisory recommendation](#per-task-advisory-recommendation-q291q294-version-3)) over it. No provider client, transport, network or model-call reference exists in the ranking, escalation, recommendation or fixture module (proven by a source-scan test, not by a counted transport), so a ranking, escalation, comparison or preview call makes zero provider requests by construction.
 
 ## Deterministic rule baseline (version 1)
 
@@ -73,7 +74,7 @@ With `strategy_enabled = false` the ordering is the rule baseline and the basis 
 
 | Key | Content |
 |---|---|
-| `contract_version` | `2` |
+| `contract_version` | `3` |
 | `empirical_version` | `1` |
 | `workload_class` | bounded workload-class token of the call |
 | `captured_at` | injected clock of the call, `>= 0` |
@@ -84,7 +85,7 @@ With `strategy_enabled = false` the ordering is the rule baseline and the basis 
 
 Per-route entry exact keys: `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class` (`official`/`experimental`), `route_mode` (fixed WP06 mode label), `template_version` (`null` when the matched record's template version is `unknown` or no record matched; bounded token up to 128 characters, aligned with the WP10 registry bound), `samples`, `successes`, `failures`, `cancelled`, `retries`, `success_rate_percent` (`null` when `unknown`), `success_rate_lower_percent` (`null` when `unknown`), `success_rate_upper_percent` (`null` when `unknown`), `calibration` (`calibrated`/`miscalibrated`/`unknown`, the workload-class calibration row status or `unknown` when absent), `evidence_class`, `used`. The report route identity is the six-field WP06/D9 route identity `(provider, account_id, model, model_version, effort, route_class)` plus the request `route_mode`: two eligible routes of one provider, model, effort and route mode that differ only by account, model version or route class are distinct entries, so a valid D9 candidate set never collapses into a duplicate report identity.
 
-Validation order: shape and exact keys; `contract_version = 2` and `empirical_version = 1`; bounded `workload_class` token; `captured_at >= 0`; at most 64 route entries; per entry bounded identity tokens (`provider` 1..=64, `account_id`/`model` 1..=128, `model_version`/`effort` 1..=64 from `[A-Za-z0-9_.:-]`, `route_class` in `official`/`experimental`, `template_version` up to 128 characters), fixed `route_mode` label, unique seven-field identity in strict ascending identity order, `successes + failures + cancelled = samples`, `successes <= samples`, `preliminary` only below 5 samples, `developing` in 5–19, `established` at 20 or more, `stale` for any `samples >= 1` and `unknown` only for `samples = 0`; a zero-sample entry carries `null` rate and `null` bounds and `calibration = unknown`; a non-zero-sample entry carries `success_rate_percent = floor(successes * 100 / samples)` and the Wilson 95 % bounds with `lower <= rate <= upper`; `used = true` only for `developing`/`established` entries and only when `strategy_enabled = true` and `strategy = applied`; `strategy` and `evidence_class` re-derived from the entries and `strategy_enabled`: any usable entry yields `applied` when enabled and `fallback_disabled` when disabled, else `fallback_sparse` when any `preliminary` entry exists, else `fallback_stale` when any `stale` entry exists, else `fallback_no_history`; `strategy = applied` requires at least one `used` entry. The report carries no prompt, goal, output or note field.
+Validation order: shape and exact keys; `contract_version = 3` and `empirical_version = 1`; bounded `workload_class` token; `captured_at >= 0`; at most 64 route entries; per entry bounded identity tokens (`provider` 1..=64, `account_id`/`model` 1..=128, `model_version`/`effort` 1..=64 from `[A-Za-z0-9_.:-]`, `route_class` in `official`/`experimental`, `template_version` up to 128 characters), fixed `route_mode` label, unique seven-field identity in strict ascending identity order, `successes + failures + cancelled = samples`, `successes <= samples`, `preliminary` only below 5 samples, `developing` in 5–19, `established` at 20 or more, `stale` for any `samples >= 1` and `unknown` only for `samples = 0`; a zero-sample entry carries `null` rate and `null` bounds and `calibration = unknown`; a non-zero-sample entry carries `success_rate_percent = floor(successes * 100 / samples)` and the Wilson 95 % bounds with `lower <= rate <= upper`; `used = true` only for `developing`/`established` entries and only when `strategy_enabled = true` and `strategy = applied`; `strategy` and `evidence_class` re-derived from the entries and `strategy_enabled`: any usable entry yields `applied` when enabled and `fallback_disabled` when disabled, else `fallback_sparse` when any `preliminary` entry exists, else `fallback_stale` when any `stale` entry exists, else `fallback_no_history`; `strategy = applied` requires at least one `used` entry. The report carries no prompt, goal, output or note field.
 
 ## Explanation record
 
@@ -92,7 +93,7 @@ Validation order: shape and exact keys; `contract_version = 2` and `empirical_ve
 
 | Key | Content |
 |---|---|
-| `contract_version` | `2` |
+| `contract_version` | `3` |
 | `rule_baseline_version` | `1` |
 | `empirical_version` | `1` |
 | `workload_class` | bounded token 1..=128 from `[A-Za-z0-9_.:-]`; `unknown` placeholder until a recorded Q97 class exists |
@@ -109,7 +110,7 @@ Validation order: shape and exact keys; `contract_version = 2` and `empirical_ve
 | ranked route | `rank`, `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `quality_tier`, `cost_micros`, `subscription`, `external`, `capacity_order`, `quota_stage`, `context_tokens` |
 | excluded route | `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `reasons` |
 
-Validation order: JSON shape and exact keys; `contract_version = 2`, `rule_baseline_version = 1` and `empirical_version = 1`; `route_mode` in the fixed list; basis/evidence/outcome relation — `history_based` and `mixed` require `evidence_class` `developing` or `established` and a `recommended` outcome, `no_candidate` requires `basis = rule_based` and `evidence_class = unknown`, `rule_based` with a `recommended` outcome accepts any of the five evidence classes; bounded six-field identity tokens for ranked and excluded entries (`provider` 1..=64, `account_id`/`model`/`workload_class` 1..=128, `model_version`/`effort` 1..=64 characters from `[A-Za-z0-9_.:-]`, aligned with the WP06 route token rule), `route_class` in `official`/`experimental` on both lists, `capacity_order` in `subscription`/`local`/`paid_api`, `quota_stage` in the five fixed stage labels; `ranked` ranks contiguous `1..=n`, at most `MAX_ADAPTIVE_ROUTES = 64` entries per list, `outcome = recommended` exactly when `recommended` is `Some` and `ranked[0]`, `outcome = no_candidate` exactly when both are absent/empty, at most one distinct six-field identity per list; `excluded` identities disjoint from `ranked`, non-empty unique `reasons` from the fixed 17-label list in fixed order; `excluded` sorted ascending by the six-field identity. A record carries no note, prompt, goal, output or reasoning field, so no free-text canary can enter it; an injected unknown key fails closed. Validation limit: the record does not carry per-route evidence, so the `history_based`/`mixed` coverage of individual routes is enforced by the empirical report validation and the ranking function, not by the recommendation record alone.
+Validation order: JSON shape and exact keys; `contract_version = 3`, `rule_baseline_version = 1` and `empirical_version = 1`; `route_mode` in the fixed list; basis/evidence/outcome relation — `history_based` and `mixed` require `evidence_class` `developing` or `established` and a `recommended` outcome, `no_candidate` requires `basis = rule_based` and `evidence_class = unknown`, `rule_based` with a `recommended` outcome accepts any of the five evidence classes; bounded six-field identity tokens for ranked and excluded entries (`provider` 1..=64, `account_id`/`model`/`workload_class` 1..=128, `model_version`/`effort` 1..=64 characters from `[A-Za-z0-9_.:-]`, aligned with the WP06 route token rule), `route_class` in `official`/`experimental` on both lists, `capacity_order` in `subscription`/`local`/`paid_api`, `quota_stage` in the five fixed stage labels; `ranked` ranks contiguous `1..=n`, at most `MAX_ADAPTIVE_ROUTES = 64` entries per list, `outcome = recommended` exactly when `recommended` is `Some` and `ranked[0]`, `outcome = no_candidate` exactly when both are absent/empty, at most one distinct six-field identity per list; `excluded` identities disjoint from `ranked`, non-empty unique `reasons` from the fixed 17-label list in fixed order; `excluded` sorted ascending by the six-field identity. A record carries no note, prompt, goal, output or reasoning field, so no free-text canary can enter it; an injected unknown key fails closed. Validation limit: the record does not carry per-route evidence, so the `history_based`/`mixed` coverage of individual routes is enforced by the empirical report validation and the ranking function, not by the recommendation record alone.
 
 ## Escalation and effort reduction (Q99, version 1)
 
@@ -119,7 +120,7 @@ Validation order: JSON shape and exact keys; `contract_version = 2`, `rule_basel
 
 | Key | Content |
 |---|---|
-| `contract_version` | `2` |
+| `contract_version` | `3` |
 | `escalation_policy_version` | `1` |
 | `phase_class` | `routine`, `standard` or `complex` |
 | `triggers` | zero or more of `complexity`, `failed_check`, `missing_capability`, unique, in that fixed order |
@@ -144,7 +145,7 @@ Output is one `MatchedComparison` (fixed label `adaptive_matched_comparison`) wi
 
 | Key | Content |
 |---|---|
-| `contract_version` | `2` |
+| `contract_version` | `3` |
 | `comparison_version` | `1` |
 | `workload_class` | the single compared class |
 | `matched_tasks` | number of matched tasks |
@@ -164,6 +165,51 @@ Decision rule: with fewer than `MIN_MATCHED_COMPARISON_TASKS = 5` non-cold-start
 
 Validation: shape and exact keys; versions; single bounded `workload_class`; `evidence_class` is one of the five Q101 classes (caller-supplied label, never re-derived from the observations); `successes + failures + divergences + cold_starts = matched_tasks`; `rules_successes + empirical_successes` equals `2 * successes + divergences` plus twice the number of successful cold starts (an even extra of at most `2 * cold_starts`); both success counts at most `matched_tasks`; both percentages derived from the counts and `null` only when `matched_tasks = 0`; verdict re-derived from non-cold-start count and the success counts; `empirical_strategy` derived from the verdict (`empirical_better` → `enabled`, `rules_better` → `disabled_losing_rules`, else `rules_baseline`); unknown key, wrong version, mixed workload classes or an inconsistent count fails with `adaptive_matched_comparison`.
 
+## Per-task advisory recommendation (Q291–Q294, version 3)
+
+`RECOMMENDATION_VERSION = 1`. This section adds the advisory per-task recommendation record and its preview over the unchanged D9/D10 ranking: `impkeeper-providers::adaptive_recommendation::preview_task_recommendation(task_id, candidates, requirements, workload_class, history, captured_at, strategy_enabled, estimate, manual_selection)`. Input is one bounded `task_id` token (1..=128 characters from `[A-Za-z0-9_.:-]`), the same `candidates` (at most `MAX_ADAPTIVE_ROUTES`), `RouteRequirements`, optional workload class, optional validated read-only `PerformanceRegistry`, injected `captured_at >= 0` and `strategy_enabled`, an optional `TaskEstimate { estimated_cost_micros, estimated_tokens, evidence_class }` (all caller-supplied, never derived from route fields) and an optional `ManualSelection { provider, model, effort }`. With `history = None` the unchanged rule baseline `rank_routes` is used; with a registry snapshot the unchanged `rank_routes_with_history` is used. A negative clock, an invalid task id or registry, or an over-bound candidate list fails closed with `adaptive_task_recommendation`.
+
+The record is advisory only (Q293). It contains no provider client, transport, network, clock, database or task-transition reference (proven by a source-scan test), so producing a recommendation or preview performs zero provider requests, creates no task, lease or grant, spends nothing and writes no row. Accepting a suggestion fills model and effort explicitly in the composer and a task starts only on the user's normal action; composer binding and the product API belong to WP13/U6. Preview derives no new ranking and invents no estimate or effort.
+
+**Manual selection wins.** A supplied `ManualSelection` must name an eligible ranked route (same `provider` and `model` as one entry of `ranked`); otherwise the call fails closed with `adaptive_task_recommendation`, so a manual choice can never bypass a WP06 hard exclusion (consent, privacy, disclosure, quota, budget, pin). When it matches, the selection is echoed in `manual_selection`, `selection_source = manual_selection` and the advisory `recommended` stays the ranking's pick: the manual selection wins and the advisory never displaces it or silently re-routes later (Q293). Without a manual selection, `selection_source` is `pinned` for the `pinned` route mode with an eligible pinned route and `recommendation` otherwise; `manual_selection_wins` is always `true` and validation refuses `false`.
+
+`TaskAdvisoryRecommendation` exact keys (unknown keys are refused by `deny_unknown_fields`, and the validator enforces every invariant below under the fixed label `adaptive_task_recommendation`):
+
+| Key | Content |
+|---|---|
+| `contract_version` | `3` |
+| `recommendation_version` | `1` |
+| `task_id` | bounded task token 1..=128 from `[A-Za-z0-9_.:-]` |
+| `workload_class` | bounded token 1..=128 from `[A-Za-z0-9_.:-]` |
+| `basis` | `rule_based`, `history_based` or `mixed` (unchanged ranking basis label) |
+| `evidence_class` | Q101 vocabulary `unknown`, `preliminary`, `developing`, `established`, `stale` |
+| `route_mode` | one of the eight WP06 `RouteMode` labels |
+| `outcome` | `recommended` or `no_candidate` |
+| `selection_source` | `recommendation`, `manual_selection`, `pinned` or `none` |
+| `manual_selection_wins` | always `true`; validation refuses `false` |
+| `recommended` | `null` for `no_candidate`, otherwise the advisory pick (rank-1 of the unchanged ranking) |
+| `manual_selection` | `null` or the echoed manual selection |
+| `alternates` | ranked alternates (ranking ranks `2..=n`), at most 63 entries; empty for `no_candidate` |
+| `excluded` | excluded routes with their fixed WP06 reasons, sorted ascending by identity, at most 64 entries |
+| `estimated_cost_micros` | `null` when unknown, otherwise the caller-supplied estimate; never `0` for unknown |
+| `estimated_tokens` | `null` when unknown, otherwise the caller-supplied estimate; never `0` for unknown |
+| `estimate_evidence_class` | Q101 class of the estimate (`unknown` when no estimate was supplied) |
+
+| Record | Exact keys |
+|---|---|
+| advisory pick (`recommended`) | `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `reason`, `effort_rationale` |
+| manual selection echo | `provider`, `model`, `effort` (`null` absent) |
+| alternate | `rank`, `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `quality_tier`, `cost_micros`, `quota_stage` |
+| excluded route | `provider`, `account_id`, `model`, `model_version`, `effort` (`null` absent), `route_class`, `reasons` (the unchanged D9 shape) |
+
+**Short reason vocabulary (fixed, no free text).** `reason` is derived deterministically from the advisory ranking, never stored as prose: `pinned_route` when `route_mode = pinned` with an eligible pinned route (a pin determines the model regardless of history); otherwise `history_evidence` when `basis` is `history_based` or `mixed`; otherwise the rule-mode label: `rule_automatic_preference` for `automatic` (quota stage, then quality tier, then lower cost), `rule_quality_fit` for `quality`, `balanced`, `subscription_first` and `local_first` (higher quality tier, then lower cost), `rule_lower_cost` for `economy` and `manual` (lower cost). No numeric score, star rating or comparison score field exists (Q290); unknown `score`, `stars` or `note` keys fail closed.
+
+**Effort rationale.** `effort_rationale` is `configured_route_effort` when the advisory pick carries the route's configured effort label (`minimal`, `low`, `medium`, `high`, `extra_high`, `adaptive`) and `effort_unknown` with `effort = null` when the route has no configured effort. Effort tuning from the Q99 escalation decision at task preview stays carried forward.
+
+**Estimates and no-candidate.** `estimated_cost_micros` and `estimated_tokens` carry only a caller-supplied `TaskEstimate`; absent input yields `estimate_evidence_class = unknown` and both values `null`, never `0` and never a value derived from `cost_micros` or `context_tokens`. When a `no_candidate` ranking is returned the record is safe: `recommended = null`, `manual_selection = null`, `alternates = []`, `selection_source = none`, `basis = rule_based`, `evidence_class = unknown`, every candidate in `excluded` with at least one fixed reason and no default route; a manual selection is refused on a `no_candidate` ranking because it matches no eligible ranked route.
+
+Validation order: shape and exact keys; `contract_version = 3` and `recommendation_version = 1`; bounded `task_id` and `workload_class`; `manual_selection_wins = true`; outcome/source relation — `no_candidate` requires `recommended = null`, `manual_selection = null`, `alternates = []`, `selection_source = none`, `basis = rule_based`, `evidence_class = unknown`; `recommended` requires `recommended = Some`, `selection_source` in `manual_selection`/`pinned`/`recommendation`, `selection_source = manual_selection` exactly when `manual_selection` is `Some` and `selection_source = pinned` exactly when `manual_selection` is `None` and `route_mode = pinned` and `selection_source = recommendation` otherwise; `history_based`/`mixed` require usable evidence (`developing`/`established`); bounded identity tokens and valid `route_class` on the pick, alternates and excluded entries (`provider` 1..=64, `account_id`/`model` 1..=128, `model_version`/`effort` 1..=64, `quality_tier` any `u8`, `cost_micros` any `u64`, `quota_stage` one of the five fixed stage labels); `effort` and the manual-selection effort, when present, are one of the six fixed effort labels; `reason` re-derived from `route_mode` and `basis`; `effort_rationale` re-derived from whether the pick carries an effort (`effort_unknown` exactly when `effort = null`, else `configured_route_effort`); `alternates` ranks contiguous `2..=n+1`, at most 63 entries, unique six-field identities; `excluded` identities disjoint from the pick and the alternates, non-empty unique reasons from the fixed 17-label list in fixed order, sorted ascending by the six-field identity, at most 64 entries; estimate relation — `estimate_evidence_class = unknown` requires both values `null`, any other Q101 class requires at least one value present (caller-supplied, never re-derived). Validation limit: the record does not carry the inner ranking record, so membership of the manual selection in the eligible ranked routes and the rank-1 origin of the pick are enforced by `preview_task_recommendation`, not by the record validator alone.
+
 ## Exclusion reasons and the no-candidate result
 
 Exclusion labels are the fixed 17-label vocabulary and fixed order of the [quota/failover contract](quota-failover-contracts.md#route-modes-project-policy-pin-consent-and-billing) (`FIXED_EXCLUSION_REASONS` in `impkeeper-core::quota`); this contract invents no parallel meaning. `excluded` entries carry the six-field candidate identity (`provider`, `account_id`, `model`, `model_version`, `effort`, `route_class`, the same identity as a ranked route) and the non-empty `reasons` list in that fixed order.
@@ -174,17 +220,17 @@ When no candidate is eligible the call returns `outcome = "no_candidate"` with `
 
 | Package contract | Current version | Integrating version | Integrating modules |
 |---|---|---|---|
-| [Quota, budget and controlled-failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` (unchanged) | v1, v2 | `impkeeper-providers::adaptive_router` consumes `evaluate_routes`, `evaluate_quota`, `RouteCandidate` and `RouteRequirements` unchanged; exclusion labels come from `impkeeper-core::quota::FIXED_EXCLUSION_REASONS`; `RouteMode` and `ThresholdStage` labels come from the same contract |
-| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 8` (unchanged) | v1, v2 (read-only vocabulary only) | the ranked and excluded route `route_class` labels `official`/`experimental` reuse the provider contract route class; the `provider` labels reuse `ProviderKind`; the effort labels of the escalation decision reuse the provider effort vocabulary (`minimal`, `low`, `medium`, `high`, `extra_high`, `adaptive`); no provider client, credential or route call is made |
-| [Foundation](foundation-contracts.md) | `ADAPTIVE_ROUTING_CONTRACT_VERSION = 2` | v2 | record types and validation in `impkeeper-core::adaptive_routing`; evidence classes are `impkeeper-core::performance_registry::EvidenceClass`, Wilson bounds `wilson_interval_percent` and calibration `CalibrationStatus` of the same module |
-| [Telemetry](telemetry-contracts.md) | `TELEMETRY_CONTRACT_VERSION = 9` (unchanged) | v2 (read-only input) | the validated WP10 `PerformanceRegistry` snapshot is the only history input; Q101 evidence-class vocabulary shared with the registry; no registry row is written and no component both selects and persists |
+| [Quota, budget and controlled-failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` (unchanged) | v1, v2, v3 | `impkeeper-providers::adaptive_router` consumes `evaluate_routes`, `evaluate_quota`, `RouteCandidate` and `RouteRequirements` unchanged; exclusion labels come from `impkeeper-core::quota::FIXED_EXCLUSION_REASONS`; `RouteMode` and `ThresholdStage` labels come from the same contract; the preview consumes the same eligibility result and never bypasses a hard exclusion for a manual selection |
+| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 8` (unchanged) | v1, v2, v3 (read-only vocabulary only) | the ranked and excluded route `route_class` labels `official`/`experimental` reuse the provider contract route class; the `provider` labels reuse `ProviderKind`; the effort labels of the escalation decision and of the recommendation pick and manual selection reuse the provider effort vocabulary (`minimal`, `low`, `medium`, `high`, `extra_high`, `adaptive`); no provider client, credential or route call is made |
+| [Foundation](foundation-contracts.md) | `ADAPTIVE_ROUTING_CONTRACT_VERSION = 3` | v3 | record types and validation in `impkeeper-core::adaptive_routing`, including `TaskAdvisoryRecommendation`; evidence classes are `impkeeper-core::performance_registry::EvidenceClass`, Wilson bounds `wilson_interval_percent` and calibration `CalibrationStatus` of the same module |
+| [Telemetry](telemetry-contracts.md) | `TELEMETRY_CONTRACT_VERSION = 9` (unchanged) | v2, v3 (read-only input) | the validated WP10 `PerformanceRegistry` snapshot is the only history input; Q101 evidence-class vocabulary shared with the registry; no registry row is written and no component both selects and persists |
 
-Facts only this contract owns: the `adaptive_routing_record`, `adaptive_empirical_report`, `adaptive_escalation_decision` and `adaptive_matched_comparison` validation labels, `MAX_ADAPTIVE_ROUTES = 64`, `MAX_MATCHED_TASKS = 256`, `MIN_MATCHED_COMPARISON_TASKS = 5`, `EMPIRICAL_SCORING_VERSION`, `ESCALATION_POLICY_VERSION`, `MATCHED_COMPARISON_VERSION`, the `rule_based`/`history_based`/`mixed` basis vocabulary, the `recommended`/`no_candidate` outcome labels, the `capacity_order` labels, the escalation trigger/action/continuity vocabulary and the strategy verdict/state vocabulary. The read-only CLI fixture `impkeeper adaptive-routing-fixture` (registered in CI) exercises matched simple and complex workloads, empirical ranking, escalation and matched comparison; it opens no database, makes no provider request and spends nothing. No upgrade default exists because no schema or stored row changes.
+Facts only this contract owns: the `adaptive_routing_record`, `adaptive_empirical_report`, `adaptive_escalation_decision`, `adaptive_matched_comparison` and `adaptive_task_recommendation` validation labels, `MAX_ADAPTIVE_ROUTES = 64`, `MAX_MATCHED_TASKS = 256`, `MIN_MATCHED_COMPARISON_TASKS = 5`, `EMPIRICAL_SCORING_VERSION`, `ESCALATION_POLICY_VERSION`, `MATCHED_COMPARISON_VERSION`, `RECOMMENDATION_VERSION`, the `rule_based`/`history_based`/`mixed` basis vocabulary, the `recommended`/`no_candidate` outcome labels, the `capacity_order` labels, the escalation trigger/action/continuity vocabulary, the strategy verdict/state vocabulary and the recommendation reason, selection-source and effort-rationale vocabularies. The read-only CLI fixture `impkeeper adaptive-routing-fixture` (registered in CI) exercises matched simple and complex workloads, empirical ranking, escalation, matched comparison and recommendation previews (including manual selection, unknown estimates and no-candidate); it opens no database, constructs no provider client, makes no provider request and spends nothing. No upgrade default exists because no schema or stored row changes.
 
 ## Carried forward
 
-- Workload-class vocabulary (Q97) and the per-task composer recommendation with rationale and effort, consumed by WP12/WP13 (D11/U6).
+- Workload-class vocabulary (Q97), composer UI rendering and product API binding of the per-task recommendation (WP13/U5/U6), accepting a suggestion into composer fields and effort tuning from the Q99 escalation decision at task preview.
 - System 1 assistance eligibility, consent, policy, budget gate and opt-out (later slice, Q295).
 - Matched benchmark of the rule and empirical strategies against a frozen baseline for success rate, cost, tokens and duration (D8 freeze stays open).
-- Durable per-class strategy state, recommendation rows, events or API bindings (no stored shape exists in version 2).
+- Durable per-class strategy state, recommendation rows, events or API bindings (no stored shape exists in version 3).
 - History-driven escalation and effort evidence beyond the Q99 policy, orchestrator task/checkpoint boundary wiring, calibration of thresholds against live outcomes and live evidence.
