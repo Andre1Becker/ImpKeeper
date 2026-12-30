@@ -4000,6 +4000,14 @@ mod tests {
             &mut DeterministicRandom::new(5),
         )
         .expect("open");
+        for step in impkeeper_storage::setup::SETUP_STEPS {
+            orch.database_mut()
+                .complete_setup_step(step, &json!({}), 1000)
+                .expect("fixture setup step");
+        }
+        orch.database_mut()
+            .activate_setup(1000)
+            .expect("fixture setup activation");
         orch.database_mut()
             .create_task("project-a", "t", &clock, &redactor)
             .expect("create");

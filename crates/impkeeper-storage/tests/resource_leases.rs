@@ -3,6 +3,7 @@
 //! stale fencing, two-connection race, project isolation, validation,
 //! transaction rollback, migration upgrade/schema guard and canary absence.
 
+mod support;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +32,9 @@ const DEVICE: &str = "printer-1";
 
 fn open_db(path: &Path, clock: &FixedClock) -> Database {
     let mut random = DeterministicRandom::new(42);
-    Database::open_migrated(path, clock, &mut random).expect("open migrated")
+    let mut db = Database::open_migrated(path, clock, &mut random).expect("open migrated");
+    support::activate_setup(&mut db);
+    db
 }
 
 fn storage_label<T>(result: Result<T, StorageError>) -> &'static str {
@@ -1284,12 +1287,13 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
     assert_eq!(db.schema_version().expect("schema"), 35);
     db.create_task(PROJECT, "kept", &clock, &redactor)
         .expect("create kept");
-    let claimed = db
-        .claim_next_task(PROJECT, "owner", 60, &clock, &redactor)
-        .expect("claim")
-        .expect("claimed");
+    // No setup table exists before schema 46, so activation is incomplete.
+    assert!(matches!(
+        db.claim_next_task(PROJECT, "owner", 60, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
     let task = db.get_task(PROJECT, "kept").expect("kept");
-    assert_eq!(task.version, claimed.task.version);
+    assert_eq!(task.version, 1);
     let events_before = raw_count(&path, "events");
     let leases_before = raw_count(&path, "task_leases");
 
@@ -1339,7 +1343,16 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
             .is_empty()
     );
 
-    // Real acquisition works after upgrade and keeps existing rows.
+    // Explicit activation enables claiming and real acquisition after upgrade.
+    support::activate_setup(&mut upgraded);
+    let claimed = upgraded
+        .claim_next_task(PROJECT, "owner", 60, &clock, &redactor)
+        .expect("claim")
+        .expect("claimed");
+    assert_eq!(claimed.task.task_id, "kept");
+    let task = upgraded.get_task(PROJECT, "kept").expect("kept");
+    assert_eq!(task.version, claimed.task.version);
+    let events_before_acquire = raw_count(&path, "events");
     let acquired = upgraded
         .acquire_resource_lease(
             &acquire_request(
@@ -1354,14 +1367,14 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
             ),
             LeaseProof {
                 owner: "owner",
-                lease_epoch: 1,
+                lease_epoch: claimed.lease.lease_epoch,
             },
             &clock,
             &redactor,
         )
         .expect("acquire after upgrade");
     assert_eq!(resource_label(&acquired), ("acquired", 1));
-    assert_eq!(raw_count(&path, "events"), events_before + 1);
+    assert_eq!(raw_count(&path, "events"), events_before_acquire + 1);
     assert_eq!(raw_count(&path, "resource_leases"), 1);
 
     // Drifted schema version fails closed.

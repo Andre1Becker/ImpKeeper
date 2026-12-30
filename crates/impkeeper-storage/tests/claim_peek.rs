@@ -1,3 +1,5 @@
+mod support;
+
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::event::{EventType, NewEvent};
 use impkeeper_core::ids::DeterministicRandom;
@@ -8,11 +10,17 @@ use serde_json::json;
 
 const NOW: i64 = 1_767_225_600;
 
-fn open_db(dir: &tempfile::TempDir) -> (Database, FixedClock, std::path::PathBuf) {
+fn open_unactivated_db(dir: &tempfile::TempDir) -> (Database, FixedClock, std::path::PathBuf) {
     let path = dir.path().join("claim_peek.sqlite");
     let clock = FixedClock::new(NOW);
     let mut random = DeterministicRandom::new(11);
     let db = Database::open_migrated(&path, &clock, &mut random).expect("open migrated");
+    (db, clock, path)
+}
+
+fn open_db(dir: &tempfile::TempDir) -> (Database, FixedClock, std::path::PathBuf) {
+    let (mut db, clock, path) = open_unactivated_db(dir);
+    support::activate_setup(&mut db);
     (db, clock, path)
 }
 
@@ -192,6 +200,7 @@ fn peek_skips_uncertain_journal_like_claim_next() {
     let path = dir.path().join("only_uncertain.sqlite");
     let mut random = DeterministicRandom::new(12);
     let mut only = Database::open_migrated(&path, &clock, &mut random).expect("open");
+    support::activate_setup(&mut only);
     create(&mut only, "project-a", "task-1", &clock);
     let payload = json!({"action": "uncertain"});
     only.prepare_effect(
@@ -336,7 +345,7 @@ fn peek_rejects_invalid_project_tokens() {
 #[test]
 fn claim_is_refused_while_setup_is_not_activated() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut db, clock, _) = open_db(&dir);
+    let (mut db, clock, _) = open_unactivated_db(&dir);
     let redactor = Redactor::empty();
     create(&mut db, "project-a", "task-1", &clock);
     db.complete_setup_step("deployment_mode", &json!({"mode": "local"}), NOW)
@@ -352,6 +361,77 @@ fn claim_is_refused_while_setup_is_not_activated() {
     ));
     let task = db.get_task("project-a", "task-1").expect("task");
     assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.lease_epoch, 0);
+    assert!(
+        db.get_lease("project-a", "task-1")
+            .expect("lease")
+            .is_none()
+    );
+}
+
+/// No setup record row at all is incomplete: peek and every claim form refuse
+/// without claiming, leasing or changing the queued task.
+#[test]
+fn no_setup_record_refuses_peek_and_claim_without_mutating_the_queue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_unactivated_db(&dir);
+    let redactor = Redactor::empty();
+    create(&mut db, "project-a", "task-1", &clock);
+
+    assert!(matches!(
+        db.claim_next_task("project-a", "worker-1", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    assert!(matches!(
+        db.claim_next_task_if_queued("project-a", "task-1", "worker-1", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    assert!(matches!(
+        db.peek_claimable_task("project-a", NOW),
+        Err(StorageError::SetupIncomplete)
+    ));
+    let task = db.get_task("project-a", "task-1").expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.version, 1);
+    assert_eq!(task.lease_epoch, 0);
+    assert!(
+        db.get_lease("project-a", "task-1")
+            .expect("lease")
+            .is_none()
+    );
+}
+
+/// A legacy database without setup tables is incomplete as well: neither the
+/// read-only peek nor claim may treat a missing table as unrestricted.
+#[test]
+fn missing_setup_tables_refuse_peek_and_claim_without_mutating_the_queue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, path) = open_unactivated_db(&dir);
+    let redactor = Redactor::empty();
+    create(&mut db, "project-a", "task-1", &clock);
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).expect("raw sqlite");
+    raw.execute_batch("DROP TABLE setup_steps; DROP TABLE setup_record;")
+        .expect("drop setup tables");
+    drop(raw);
+    let db = Database::open(&path).expect("open legacy");
+
+    assert!(matches!(
+        db.peek_claimable_task("project-a", NOW),
+        Err(StorageError::SetupIncomplete)
+    ));
+    assert!(matches!(
+        db.require_setup_activated(),
+        Err(StorageError::SetupIncomplete)
+    ));
+    let mut db = db;
+    assert!(matches!(
+        db.claim_next_task("project-a", "worker-1", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    let task = db.get_task("project-a", "task-1").expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.version, 1);
     assert_eq!(task.lease_epoch, 0);
     assert!(
         db.get_lease("project-a", "task-1")

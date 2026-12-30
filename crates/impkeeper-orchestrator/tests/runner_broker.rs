@@ -1,6 +1,7 @@
 //! Fixture-backed runner tests for the WP02 broker provider credential and
 //! the WP03 capability-registry consent gate (runner contract version 7).
 
+mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,7 +79,9 @@ fn fixed_clock() -> (Arc<FixedClock>, Arc<dyn Clock>) {
 
 fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn project_root(dir: &Path) -> PathBuf {

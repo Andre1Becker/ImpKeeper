@@ -1,6 +1,8 @@
 //! WP18 slice 2: conversations over the product API of a real `serve` process
 //! against a loopback fixture provider.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -316,6 +318,7 @@ fn register(dir: &Path, preset: &str) {
     let db_path = dir.join("state.sqlite");
     let mut random = DeterministicRandom::new(1);
     let mut db = Database::open_migrated(&db_path, &SystemClock, &mut random).expect("db");
+    support::activation::activate_database(&mut db);
     db.create_agent_profile(
         &AgentProfileDraft {
             name: "Helper".into(),

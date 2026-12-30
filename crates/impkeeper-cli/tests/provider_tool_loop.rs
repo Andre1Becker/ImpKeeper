@@ -124,24 +124,14 @@ fn fixture_refuses_the_shapes_the_providers_document_as_invalid() {
 /// `IMPKEEPER_LIVE_RESTART_SCRIPT` or place it in the default owner path.
 #[test]
 fn live_restart_script_runs_unchanged_against_the_loopback_fixture() {
-    let script = std::env::var_os("IMPKEEPER_LIVE_RESTART_SCRIPT")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let home = std::env::var_os("HOME")?;
-            let candidate = PathBuf::from(home).join(".local/share/impkeeper/live-restart-run.sh");
-            candidate.is_file().then_some(candidate)
-        });
-    let Some(script) = script else {
-        eprintln!(
-            "skipped: live-restart-run.sh not found (set IMPKEEPER_LIVE_RESTART_SCRIPT \
-             or place it under ~/.local/share/impkeeper/)"
-        );
-        return;
-    };
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .expect("repository root");
+    let script = std::env::var_os("IMPKEEPER_LIVE_RESTART_SCRIPT").map_or_else(
+        || repo.join("scripts/mvp/live-restart-run.sh"),
+        PathBuf::from,
+    );
     let dir = tempfile::tempdir().expect("tempdir");
     let tls = tls();
     let primary = start(&tls, Profile::DeepSeek, false);
@@ -312,6 +302,7 @@ fn serve_records_provider_usage_for_the_usage_report() {
         fs::create_dir_all(target.parent().expect("parent")).expect("project dir");
         fs::copy(fixture.join(file), target).expect("project file");
     }
+    support::activation::activate_db(&dir.path().join("orchestrator.sqlite"));
     let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
         .args([
             "serve",

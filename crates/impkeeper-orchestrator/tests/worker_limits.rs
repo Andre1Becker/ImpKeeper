@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -468,6 +469,7 @@ fn durable_fixture() -> (tempfile::TempDir, Database, FixedClock, ClaimedTask) {
         &mut DeterministicRandom::new(4),
     )
     .unwrap();
+    support::activate_database(&mut db);
     db.create_task("project", "task", &clock, &redactor)
         .unwrap();
     let claim = db

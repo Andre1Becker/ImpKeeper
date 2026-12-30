@@ -37,3 +37,47 @@ Recorded under the standing owner approval for beta S1.
 Local evidence (fixtures only): `setup_cli` 12, `setup_wizard` 4, `setup_interactive` 10 and `setup_activation` 1 passed; `cargo clippy --locked -p impkeeper-cli -p impkeeper-storage -p impkeeper-security --all-targets -- -D warnings` clean; `scripts/pre-push.sh --base origin/master` passed with 484 tests. Its first run had 483 passed and one failure in `live_evidence_controls` (429 retry-after case), outside this slice's changes; the unchanged rerun passed. Independent review required changes (a false unlock-state sentence and wording gaps, including the untested activation interruption); all were fixed in `bd8d20b` and the focused re-review approved.
 
 Accepted 2026-12-28 under the standing owner approval: [PR #22](https://github.com/Andre1Becker/ImpKeeper/pull/22), [CI run 52368562401](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52368562401) on `bd8d20b98b530bf8d3a9f250381a866e3f6b0298`, all four jobs green. Fixture evidence only; no production code changed. The early-activation exception after an interrupted `deployment_mode` record write remains open. This closes neither the Round 25 remainder nor a gate.
+
+
+## S1 activation boundary — prior blocked investigation
+
+Historical result: blocked, no production change in that investigation. Reviewed at `a8c7954` with the docs-only phase 1 exit review `117bd14` (`aeaa07c`) carried on branch `beta-s1-activation`. Local fixtures only; no provider call, paid spend or external write.
+
+**Required boundary.** A fresh installation with no setup record and an interrupted first `deployment_mode` record write must refuse task execution and `project new`/`profile new` before activation (Round 25 Q297/Q300/Q303; [setup contracts](../../../contracts/setup-contracts.md#activation-enforcement)).
+
+**Current behavior (real CLI / existing fixtures).**
+
+- Fresh state database, no setup record: `profile new --db state.db --audit-db audit.db --name Helper` exits 0 and creates `helper`; `project new ...` exits 0 and creates the project directory. Both should be refused with `setup.incomplete`.
+- Interrupted first `deployment_mode` write (real CLI, `CREATE TRIGGER ... BEFORE INSERT ON setup_steps WHEN NEW.step = 'deployment_mode'`): `setup` exits 1 with `setup_record_unavailable`; `setup status` reports `state: not_started`, `record: null`; only `state.db.setup-lock` and the `started` audit row remain; a following `profile new ... --name Early` exits 0 and writes `early`. The existing `setup_cli` interruption test asserts `not_started` at this point and only calls `refuses_new_profile` once a record exists (`crates/impkeeper-cli/tests/setup_cli.rs:465-472`).
+- Missing setup record still runs tasks: the existing fixture `cli_run_completes_task_persists_evidence_and_second_run_finds_no_task` runs `impkeeper run` on a fresh schema-50 database with no setup record and completes a task (`crates/impkeeper-cli/tests/headless_runner.rs`, passes 1/1).
+- Existing `setup_activation` proves only a started, unactivated record: `a_partial_setup_holds_tasks_and_creation_until_it_is_activated` passes 1/1 and never exercises a missing record.
+
+**Why no narrow production change.** `require_activated` treats a missing record as unrestricted (`crates/impkeeper-storage/src/setup.rs:177-194`), and the registry wrapper also returns early when the state database does not exist (`crates/impkeeper-cli/src/registry_command.rs:397-402`). Migrating any database to schema 50 creates the empty `setup_record`/`setup_steps` tables, so a fresh installation, an interrupted first `deployment_mode` write and an existing pre-setup installation have the same durable state: an empty setup record table. There is no stored legacy marker or documented non-setup flag. The setup contract explicitly states the missing-record deviation is open.
+
+An experimental change to `require_activated` requiring an activated row (no table or no activated row is `setup.incomplete`), built and tested locally then reverted, confirms the broad breakage:
+
+| Target | Result under the experimental guard |
+|---|---|
+| `setup_activation::a_partial_setup_holds_tasks_and_creation_until_it_is_activated` | passed 1/1 |
+| `registry_cli::flags_create_list_and_audit` (fresh DB profile and project creation) | failed 1/1 (`setup.incomplete`) |
+| `headless_runner::cli_run_completes_task_persists_evidence_and_second_run_finds_no_task` (fresh DB task execution) | failed 1/1 (`setup.incomplete`) |
+| `impkeeper-storage --test claim_peek` | 5 of 8 failed |
+| `impkeeper-orchestrator --test service_loop` | 39 of 43 failed |
+
+The same no-record route is used by the other registry/provider/conversation/service CLI fixtures and by the documented manual host flows: `scripts/mvp/live-*.sh` and the `docs/runbooks/mvp-demo.md` procedures start `impkeeper run`/`serve` on a fresh database without `setup`. A library-only bypass would be a silent production bypass; updating every fixture and runbook to seed or activate setup is a broad cross-package change outside this slice's allowed files. `doctor` is also inconsistent with Q300 for this case: `doctor.setup` reports `not_started` as `info` (`crates/impkeeper-cli/src/doctor.rs:853-858`, [doctor contracts](../../../contracts/doctor-contracts.md)) rather than `warn` with `setup.incomplete`.
+
+**Decision needed.** Either (a) add an explicit durable legacy/upgrade marker or documented non-setup route and migrate fixtures/runbooks deliberately, or (b) require setup activation for all non-setup routes and update the affected CLI/orchestrator/storage fixtures, runbook scripts and `doctor.setup` in a separately scoped slice with an ADR. Until one is chosen, forcing a no-record refusal would break documented manual service/runner behavior and dozens of unrelated tests, so the deviation stays open and this evidence does not claim the S1 boundary or the phase exit.
+
+## S1 implementation — explicit activation
+
+**Scope and budget (before implementation).** WP01 S1 only, under standing owner approval. Require the existing durable activation record for install-facing task execution and project/profile creation. Evaluate operator-led adoption using the same manifest and exact existing configuration; no legacy allowlist, schema/contract version allocation, provider calls, paid spend, H4 rerun or work on S6/H2.
+
+**Allowed files.** Setup/doctor/registry and run/serve entry-point code in `impkeeper-cli`, activation/claim code in `impkeeper-storage`, runner/service gate code in `impkeeper-orchestrator`, product API registry and task submission admission in `impkeeper-security` (no chat/budget changes); affected local fixtures in those crates, including CLI scenario fixtures that own disposable databases (never a caller-supplied path). Setup/doctor and affected product API contracts, a standalone ADR, setup-related runbooks and their bootstrap scripts, and this evidence record. Shared index edits are reserved until ownership is clear (D6 PR #45 and the Phase 1 review touch shared documentation). No changes in the primary checkout.
+
+**Acceptance and tools.** Use disposable state/audit stores and local fixture routes only. Prove missing-state and pre-record interruption refusal (CLI and service/runner), inspect stored work and registry state, check doctor, preserve initialized token/vault across resume, prove post-activation operations, matching legacy adoption and mismatch/dry-run refusal, and unattended manifest bootstrap. Rust focused tests, independent review, repository pre-push gates and PR CI; reuse the earlier H4 evidence without executing it.
+
+**Verification scope addition.** Regenerate the Rust-produced UI API response golden for the activated setup-progress fixture only; no UI behavior changes. Review the generated field delta, verify Rust parity and run the repository UI/data fixture gates.
+
+**Result (candidate; CI pending).** The existing activated setup record is now required; there is no implicit grandfathering or schema change. CLI, service/runner, storage claim and product API refusals leave task and registry state unchanged. A missing database can still be created/migrated by run/serve startup; this does not create a task. Doctor reports `setup.incomplete` before the first record, including first-step rollback. The same validated manifest can adopt matching legacy registry entries, token and vault without changing retained task/event state. The [compatibility decision](../../../adr/0207-wp01-explicit-setup-activation.md) and [bootstrap runbook](../../../runbooks/setup-bootstrap.md) cover the operator path. The historical owner-local restart script was not edited; the repository-owned replacement is covered by loopback fixtures.
+
+**Review and coordination.** Two independent reviews found no activation bypass and identified stale doctor fixtures, a dry-run that persisted bootstrap files, an isolation precheck ordering issue and missing API task-refusal coverage. The fixes preserve strict doctor behavior, use an anonymous preview manifest, reject replacing a different manifest, check disposable paths before opening scenario databases and exercise authenticated refusal before setup. D6 PR #45 merged before the branch was rebased; its shared index entries and analytics changes were retained. Only the Phase 1 row was updated in the beta index; the primary checkout's unrelated changes were not staged or edited. No live provider calls, spend, H4 rerun, S6/H2 implementation or phase exit.

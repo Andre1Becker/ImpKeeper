@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -600,6 +602,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let audit_db = dir.path().join("audit.db");
     let stop_file = dir.path().join("service.stop");
     seed_project_b_canary(&db);
+    support::activation::activate_db(&db);
 
     let provider = GatedProvider::start();
     let mut args = serve_args(&db, &root, &provider.base_url(), true);
@@ -2005,6 +2008,81 @@ fn cli_serve_api_audit_open_failure_happens_before_the_service_database() {
     );
 }
 
+#[test]
+fn cli_serve_api_write_refuses_task_submission_without_a_setup_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("no-setup.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", true);
+    args.extend([
+        "--poll-millis".to_string(),
+        "50".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args("127.0.0.1:0", ORIGIN, &audit_db, &token_file));
+    args.push("--api-write".into());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_eq!(ready["kind"], "product_api_ready");
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        r#"{"task_id":"task-norecord","goal":"refused without setup"}"#,
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body, json!({"error": "setup.incomplete"}));
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let tasks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .expect("task count");
+    assert_eq!(tasks, 0, "no task row may be created without activation");
+    drop(conn);
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let status = child.wait().expect("wait serve");
+    assert!(
+        status.success(),
+        "serve did not stop cleanly: {}",
+        stderr.join().expect("stderr")
+    );
+}
+
 struct ApiServe {
     child: ChildGuard,
     rx: Receiver<String>,
@@ -2025,6 +2103,7 @@ fn spawn_api_serve(
     approve_read: bool,
     write: bool,
 ) -> ApiServe {
+    support::activation::activate_db(db);
     let mut args = serve_args(db, root, base_url, approve_read);
     args.extend([
         "--poll-millis".to_string(),
@@ -4223,6 +4302,7 @@ impl TlsApi {
 fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anonymous() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("lan-tls.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);
@@ -4721,6 +4801,7 @@ fn cli_serve_api_refuses_malformed_tls_certificate_before_any_write() {
 fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("lan-tls-readonly.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);
@@ -5655,6 +5736,7 @@ fn cli_serve_api_write_pin_change_approval_survives_restart() {
 fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("unix-socket.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);
@@ -5822,6 +5904,7 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
 fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("reverse-proxy.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);
@@ -5987,6 +6070,7 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
 fn cli_serve_api_reverse_proxy_refuses_enrollment_from_untrusted_peer_and_grants_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("reverse-proxy-untrusted.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);
@@ -6149,6 +6233,7 @@ fn spawn_store_serve(
     store: Option<&Path>,
     write: bool,
 ) -> StoreServe {
+    support::activation::activate_db(db);
     let mut args = serve_args(db, root, "http://127.0.0.1:9", false);
     args.extend([
         "--poll-millis".to_string(),
@@ -7560,6 +7645,7 @@ fn cli_serve_runbook_certificate_rotation_keeps_paired_and_revoked_sessions() {
     let config = home.join(".config/impkeeper");
     fs::create_dir_all(&config).expect("config dir");
     let db = dir.path().join("rotate.sqlite");
+    support::activation::activate_db(&db);
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
     copy_fixture_project("project-a", &root);

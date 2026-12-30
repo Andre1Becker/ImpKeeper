@@ -236,6 +236,16 @@ printf '%s\n' "$ISSUE_JSON" >"$DIR/enrollment.json"
 chmod 600 -- "$DIR/enrollment.json"
 echo "TLS certificate and enrollment token files prepared under $DIR" >&2
 
+# Activate the run-local setup record from the copied route vault and passphrase.
+# No [provider] section: the primary-only route copy stays the route.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+bash "$SCRIPT_DIR/setup-bootstrap.sh" \
+  --bin "$BIN" --db "$DIR/orchestrator.sqlite" --audit-db "$DIR/api-audit.db" \
+  --token-file "$DIR/enroll.token" --route-file "$DIR/route.json" \
+  --project "$PROJECT" --project-name "Project A" --project-root "$DIR/project-a" \
+  --manifest "$DIR/setup.toml" >"$DIR/setup.json"
+echo "setup record activated for $DIR/orchestrator.sqlite" >&2
+
 PID1=""
 PID2=""
 SERVE_PID=""

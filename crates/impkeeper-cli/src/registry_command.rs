@@ -395,18 +395,25 @@ pub fn project(args: ProjectArgs) -> Result<Value, Failure> {
 /// Q303: no record is created for a user before setup is activated. `setup`
 /// itself calls the audited creations below directly.
 fn require_activated(target: &Target, command: &str) -> Result<(), Failure> {
-    if !target.db.exists() {
-        return Ok(());
+    if target
+        .db
+        .try_exists()
+        .map_err(|_| "setup_record_unavailable")?
+    {
+        match read(&target.db)?.require_setup_activated() {
+            Ok(()) => return Ok(()),
+            Err(StorageError::SetupIncomplete) => (),
+            Err(_) => return Err("setup_record_unavailable".into()),
+        }
     }
-    let Err(error) = read(&target.db)?.require_setup_activated() else {
-        return Ok(());
-    };
-    if !matches!(error, StorageError::SetupIncomplete) {
-        return Err("setup_record_unavailable".into());
-    }
-    // The audit never goes into the state database.
-    let separate = std::path::absolute(&target.db)? != std::path::absolute(&target.audit_db)?;
-    if !target.dry_run && separate {
+    // Never open the state database (or an alias/sidecar) as the refusal's audit log.
+    let separate = !target.dry_run
+        && crate::vault_command::separate_store_paths(
+            &[],
+            &[("db", &target.db), ("audit_db", &target.audit_db)],
+        )
+        .is_ok();
+    if separate {
         AuditLog::open(&target.audit_db, Arc::new(SystemClock))
             .and_then(|audit| {
                 audit.append(AuditInput {

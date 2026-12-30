@@ -2,6 +2,8 @@
 //! line of the real MVP fixture project (`fixtures/mvp/project-a`) before the
 //! citation reaches the runner, and project B stays unread.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -224,6 +226,7 @@ struct CliRun {
 }
 
 fn run_cli(db: &Path, root: &Path, base_url: &str) -> CliRun {
+    support::activation::activate_db(db);
     let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
         .args(["run", "--db"])
         .arg(db)

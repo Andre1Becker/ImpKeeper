@@ -701,6 +701,7 @@ pub fn run(dir: &Path, route: &Path) -> Value {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mvp/project-a"),
         &root,
     );
+    super::activation::activate_db(&dir.join("orchestrator.sqlite"));
     let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
         .args(["run", "--project", PROJECT, "--task", TASK, "--goal", GOAL])
         .args(["--report", "reports/test-report.json", "--approve-read"])

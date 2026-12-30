@@ -171,9 +171,8 @@ pub enum SetupError {
     Sqlite(#[from] rusqlite::Error),
 }
 
-/// Refuses with `setup.incomplete` while a setup record exists without
-/// activation. No record means no restriction; a record that cannot be read is
-/// an error, so callers fail closed.
+/// Only a durable activation permits work. Older schemas without the setup
+/// table and installations with no record both require explicit setup.
 pub(crate) fn require_activated(conn: &Connection) -> Result<(), StorageError> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master
@@ -181,9 +180,9 @@ pub(crate) fn require_activated(conn: &Connection) -> Result<(), StorageError> {
         [],
         |row| row.get(0),
     )?;
-    if exists
-        && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM setup_record WHERE activated_at IS NULL)",
+    if !exists
+        || !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM setup_record WHERE activated_at IS NOT NULL)",
             [],
             |row| row.get::<_, bool>(0),
         )?

@@ -319,6 +319,14 @@ mod tests {
         let clock = FixedClock::new(100);
         let mut orch = Orchestrator::open(&db, &clock, &mut DeterministicRandom::new(7))
             .expect("open orchestrator");
+        for step in impkeeper_storage::setup::SETUP_STEPS {
+            orch.database_mut()
+                .complete_setup_step(step, &serde_json::json!({}), 100)
+                .expect("fixture setup step");
+        }
+        orch.database_mut()
+            .activate_setup(100)
+            .expect("fixture setup activation");
         let redactor = Redactor::empty();
         orch.database_mut()
             .create_task("project-a", "task-a", &clock, &redactor)

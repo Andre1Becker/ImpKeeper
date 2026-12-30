@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -178,6 +180,7 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
         FixtureResponse::sse(CITATION_TURN.to_vec()),
     ]);
     let base_url = server.base_url();
+    support::activation::activate_db(&db);
     let args = run_args(&db, &root, &base_url, true);
     let out = run_cli(&args);
 
@@ -285,6 +288,7 @@ fn cli_run_without_approval_waits_without_journal_or_report_io() {
     // No report file exists: a dispatch attempt would fail with report_unavailable.
     let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
     let base_url = server.base_url();
+    support::activation::activate_db(&db);
     let args = run_args(&db, &root, &base_url, false);
     let out = run_cli(&args);
 
@@ -332,6 +336,7 @@ fn cli_run_denies_cross_project_target_without_reading_or_disclosure() {
     fs::write(root.join("reports/test-report.json"), report).expect("report");
     let server = FixtureServer::start(vec![FixtureResponse::sse(cross_project_turn())]);
     let base_url = server.base_url();
+    support::activation::activate_db(&db);
     let args = run_args(&db, &root, &base_url, true);
     let out = run_cli(&args);
 
@@ -370,6 +375,7 @@ fn cli_run_citation_mismatch_finishes_failed_with_confirmed_effect() {
         FixtureResponse::sse(mismatch_turn()),
     ]);
     let base_url = server.base_url();
+    support::activation::activate_db(&db);
     let args = run_args(&db, &root, &base_url, true);
     let out = run_cli(&args);
 
@@ -482,6 +488,7 @@ fn cli_run_resolves_relative_db_and_project_root_paths() {
         FixtureResponse::sse(CITATION_TURN.to_vec()),
     ]);
     let base_url = server.base_url();
+    support::activation::activate_db(&dir.path().join("relative.sqlite"));
     let worker = std::path::Path::new(env!("CARGO_BIN_EXE_impkeeper"))
         .parent()
         .expect("bin dir")
@@ -552,6 +559,7 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
         FixtureResponse::sse(CITATION_TURN.to_vec()).with_delay_ms(2_000),
     ]);
     let base_url = server1.base_url();
+    support::activation::activate_db(&db);
     let mut args = run_args(&db, &root, &base_url, true);
     args.push("--lease-seconds".into());
     args.push("3".into());
@@ -668,6 +676,7 @@ fn cli_run_reads_the_report_without_an_approval_flag_by_default() {
     ]);
     let mut args = run_args(&db, &root, &server.base_url(), true);
     args.retain(|arg| arg != "--approve-read");
+    support::activation::activate_db(&db);
     let out = run_cli(&args);
 
     assert!(out.success, "run failed: {}", out.stderr);

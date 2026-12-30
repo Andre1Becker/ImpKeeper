@@ -1,6 +1,7 @@
 //! `project new` and `profile new` without field flags, on a pseudo-terminal.
 
-use std::path::Path;
+mod support;
+
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -22,14 +23,11 @@ fn created(session: Session) -> Value {
     serde_json::from_str::<Value>(&stdout).expect("json")["created"].clone()
 }
 
-fn names(dir: &Path) -> usize {
-    std::fs::read_dir(dir).expect("read").count()
-}
-
 #[test]
 fn a_project_takes_a_new_or_copied_profile_and_a_profile_can_be_copied() {
     let dir = tempdir().expect("dir");
     let dir = dir.path();
+    support::activation::activate_db(&dir.join("state.db"));
 
     let mut session = Session::start(dir, &args("project"));
     session.answer("Project name", "App");
@@ -86,6 +84,7 @@ fn a_project_takes_a_new_or_copied_profile_and_a_profile_can_be_copied() {
 #[test]
 fn a_declined_review_no_terminal_and_partial_flags_write_nothing() {
     let dir = tempdir().expect("dir");
+    support::activation::activate_db(&dir.path().join("state.db"));
     let mut session = Session::start(dir.path(), &args("project"));
     session.answer("Project name", "App");
     session.answer("Project root", "app");
@@ -129,5 +128,25 @@ fn a_declined_review_no_terminal_and_partial_flags_write_nothing() {
         let shown = String::from_utf8_lossy(&output.stderr);
         assert!(shown.contains(error), "{shown}");
     }
-    assert_eq!(names(dir.path()), 0);
+    let left: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("read")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| !matches!(name.as_str(), "state.db" | "state.db-wal" | "state.db-shm"))
+        .collect();
+    assert!(left.is_empty(), "wizard refusals left files: {left:?}");
+    let conn = rusqlite::Connection::open(dir.path().join("state.db")).expect("state");
+    let records: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM projects) + (SELECT COUNT(*) FROM agent_profiles)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(records, 0, "wizard refusals wrote registry rows");
 }

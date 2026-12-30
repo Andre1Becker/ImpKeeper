@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+mod support;
+
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::event::EventType;
 use impkeeper_core::ids::DeterministicRandom;
@@ -30,7 +32,10 @@ const T: i64 = 1_767_225_600;
 
 fn open_db(path: &Path, clock: &FixedClock) -> impkeeper_storage::Database {
     let mut random = DeterministicRandom::new(42);
-    impkeeper_storage::Database::open_migrated(path, clock, &mut random).expect("open migrated")
+    let mut db = impkeeper_storage::Database::open_migrated(path, clock, &mut random)
+        .expect("open migrated");
+    support::activate_setup(&mut db);
+    db
 }
 
 fn storage_label<T>(result: Result<T, StorageError>) -> &'static str {
@@ -2396,16 +2401,19 @@ fn migration_0036_to_0037_preserves_rows_and_schema_guard_fails_closed() {
     assert_eq!(db.schema_version().expect("schema"), 36);
     db.create_task(PROJECT, "kept", &clock, &redactor)
         .expect("create kept");
-    let claimed = db
-        .claim_next_task(PROJECT, "owner", 60, &clock, &redactor)
-        .expect("claim")
-        .expect("claimed");
+    // No setup table exists before schema 46, so activation is incomplete.
+    assert!(matches!(
+        db.claim_next_task(PROJECT, "owner", 60, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
+    let task = db.get_task(PROJECT, "kept").expect("kept");
+    assert_eq!(task.version, 1);
     let events_before = raw_count(&path, "events");
     let budget = budget(1, 0, 0);
     let declaration = decl(&["src/a.rs"], false, &[]);
     let proof = LeaseProof {
         owner: "owner",
-        lease_epoch: claimed.lease.lease_epoch,
+        lease_epoch: 1,
     };
     // Before migration 0037 every impact API fails closed.
     assert_eq!(
@@ -2447,7 +2455,7 @@ fn migration_0036_to_0037_preserves_rows_and_schema_guard_fails_closed() {
         .expect("upgrade to schema 39");
     assert_eq!(upgraded.schema_version().expect("schema"), 51);
     let kept = upgraded.get_task(PROJECT, "kept").expect("kept preserved");
-    assert_eq!(kept.version, claimed.task.version);
+    assert_eq!(kept.version, task.version);
     assert_eq!(raw_count(&path, "events"), events_before);
     assert_eq!(raw_count(&path, "task_impact_ledger"), 0);
     assert_eq!(raw_count(&path, "task_impact_actions"), 0);
@@ -2457,6 +2465,17 @@ fn migration_0036_to_0037_preserves_rows_and_schema_guard_fails_closed() {
             .expect("list after upgrade")
             .is_empty()
     );
+    support::activate_setup(&mut upgraded);
+    let claimed = upgraded
+        .claim_next_task(PROJECT, "owner", 60, &clock, &redactor)
+        .expect("claim")
+        .expect("claimed");
+    let kept = upgraded.get_task(PROJECT, "kept").expect("kept preserved");
+    assert_eq!(kept.version, claimed.task.version);
+    let proof = LeaseProof {
+        owner: "owner",
+        lease_epoch: claimed.lease.lease_epoch,
+    };
     let admitted = upgraded
         .admit_impact_action(
             &ImpactAdmitRequest {

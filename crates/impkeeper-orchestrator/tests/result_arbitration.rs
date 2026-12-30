@@ -1,6 +1,7 @@
 //! Agent arbitration for conflicting non-write results (Q277, ADR 0180):
 //! schema 39, orchestrator contract 44.
 
+mod support;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -57,7 +58,9 @@ struct Fixture {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).unwrap()
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).unwrap();
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn setup() -> Fixture {
@@ -97,6 +100,7 @@ fn setup() -> Fixture {
     );
     let mut db =
         Database::open_migrated(&path, clock.as_ref(), &mut DeterministicRandom::new(4)).unwrap();
+    support::activate_database(&mut db);
     let redactor = Redactor::empty();
     db.create_task(PROJECT, TASK, clock.as_ref(), &redactor)
         .unwrap();

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+mod support;
 use std::sync::Arc;
 
 use impkeeper_core::clock::{Clock, FixedClock};
@@ -43,7 +44,10 @@ impl Clock for SharedClock {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create_task(orch: &mut Orchestrator, clock: &FixedClock, task: &str) {
@@ -1268,11 +1272,15 @@ fn explanation_validation_rollback_and_schema_upgrade() {
     // Previous-schema gate behavior is unchanged: gates still admit with the
     // caller's requirements because no stored scope rows exist in schema 15.
     let mut orch_legacy = Orchestrator::from_database(Database::open(&db_path).unwrap());
-    let claimed = orch_legacy
-        .database_mut()
-        .claim_next_task(PROJECT, "worker", 3600, &clock, &redactor)
-        .unwrap()
-        .expect("legacy claim");
+    let claimed = support::legacy_claim(
+        orch_legacy.database_mut(),
+        &db_path,
+        (PROJECT, "legacy-task"),
+        "worker",
+        3600,
+        &clock,
+        &redactor,
+    );
     orch_legacy
         .database_mut()
         .record_quota_snapshot(

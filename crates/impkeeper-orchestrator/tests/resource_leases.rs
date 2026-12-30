@@ -2,6 +2,7 @@
 //! leases and the visible `resource` wait (orchestrator contract 39, schema 36,
 //! ADR 0149).
 
+mod support;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -26,7 +27,9 @@ const T: i64 = 1_767_225_600;
 
 fn open_orchestrator(path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 struct NoopReceiver;

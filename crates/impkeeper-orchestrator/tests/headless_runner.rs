@@ -1,4 +1,5 @@
 use std::fs;
+mod support;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -40,7 +41,9 @@ fn fixed_clock(now: i64) -> (Arc<FixedClock>, Arc<dyn Clock>) {
 
 fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn project_root(dir: &Path, report: Option<&[u8]>) -> PathBuf {
@@ -2517,4 +2520,64 @@ fn fork_of_a_confirmed_read_completes_without_a_second_dispatch_after_reopen() {
     assert_eq!(server.request_count(), 1);
     let events = replay_events(&orch, "task-fork");
     assert!(events.iter().all(|(kind, _)| !kind.starts_with("effect_")));
+}
+
+/// Without an activated setup record the runner refuses before creating,
+/// reclaiming, resuming or claiming anything.
+#[test]
+fn missing_setup_record_refuses_runner_without_any_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut random = DeterministicRandom::new(7);
+    let mut orch = Orchestrator::open(&db_path, clock.as_ref(), &mut random).expect("open");
+    orch.database_mut()
+        .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("task");
+    let before = orch.database().get_task(PROJECT, TASK).expect("task");
+    let events_before = replay_events(&orch, TASK).len();
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+
+    let error = run_next_task(
+        &mut orch,
+        &request(&root, TASK, &base_url, false),
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("setup refusal");
+    assert!(matches!(
+        &error,
+        RunnerError::Storage(impkeeper_storage::StorageError::SetupIncomplete)
+    ));
+    assert_eq!(error.label(), "setup.incomplete");
+    let after = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(after.status, TaskStatus::Queued);
+    assert_eq!(after.version, before.version);
+    assert_eq!(after.lease_epoch, before.lease_epoch);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none()
+    );
+    assert_eq!(replay_events(&orch, TASK).len(), events_before);
+
+    let fresh_error = run_next_task(
+        &mut orch,
+        &request(&root, "new-task", &base_url, false),
+        file_job(&root, None),
+        clock,
+        &redactor,
+    )
+    .expect_err("setup refusal");
+    assert_eq!(fresh_error.label(), "setup.incomplete");
+    assert!(matches!(
+        orch.database().get_task(PROJECT, "new-task"),
+        Err(impkeeper_storage::StorageError::TaskNotFound { .. })
+    ));
+    assert_eq!(server.request_count(), 0);
 }

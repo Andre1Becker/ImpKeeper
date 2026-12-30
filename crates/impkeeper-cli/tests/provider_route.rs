@@ -1,3 +1,7 @@
+//! CLI tests for provider routes, broker grants and product API control.
+
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -579,6 +583,7 @@ fn run_provider_route_completes_with_broker_credentials_over_tls() {
         Consent::Enabled,
         Some(false),
     );
+    support::activation::activate_db(&db);
     let out = cli(&run_route_args(&db, &root, &fixture.route_file));
     let requests = server.finish();
 
@@ -846,6 +851,7 @@ fn run_provider_route_enforces_registry_consent_without_http_or_grant_spend() {
         Consent::Missing,
         Some(true),
     );
+    support::activation::activate_db(&db);
     let out = cli(&run_route_args(&db, &root, &fixture.route_file));
     let requests = server.finish();
 
@@ -889,6 +895,7 @@ fn serve_provider_route_completes_seeded_task_in_one_tick() {
         Consent::Enabled,
         Some(false),
     );
+    support::activation::activate_db(&db);
     let args = vec![
         "serve".to_string(),
         "--db".into(),
@@ -964,6 +971,7 @@ fn run_provider_route_refuses_declined_consent_without_http_or_grant_spend() {
         Consent::Disabled,
         Some(true),
     );
+    support::activation::activate_db(&db);
     let out = cli(&run_route_args(&db, &root, &fixture.route_file));
     let requests = server.finish();
 
@@ -1120,6 +1128,7 @@ fn serve_provider_route_consent_missing_and_declined_fail_without_http() {
         fs::create_dir_all(&sub).unwrap();
         let db = sub.join("cli.sqlite");
         let fixture = prepare_route_fixture(&sub, server.port, &cert_pem, consent, Some(true));
+        support::activation::activate_db(&db);
         let args = vec![
             "serve".to_string(),
             "--db".into(),
@@ -1191,6 +1200,7 @@ fn serve_provider_route_with_api_write_shares_approvals_and_completes_task() {
     let token_file = dir.path().join("api-enrollment.txt");
     let api_audit_db = dir.path().join("api-audit.sqlite");
     fs::write(&token_file, "api-enrollment-token-123456").unwrap();
+    support::activation::activate_db(&db);
     let args = vec![
         "serve".to_string(),
         "--db".into(),
@@ -1304,6 +1314,7 @@ impl ApiServe {
         let token_file = dir.join("api-enrollment.txt");
         fs::write(&token_file, API_ENROLL_TOKEN).expect("token file");
         let root = project_root(dir);
+        support::activation::activate_db(&dir.join("cli.sqlite"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_impkeeper"));
         command
             .arg("serve")

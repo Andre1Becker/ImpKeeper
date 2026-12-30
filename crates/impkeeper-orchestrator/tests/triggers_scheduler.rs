@@ -1,4 +1,5 @@
 use std::path::Path;
+mod support;
 use std::sync::{Arc, Barrier};
 
 use impkeeper_core::clock::{Clock, FixedClock};
@@ -24,7 +25,10 @@ const FOLD_EARLIER: i64 = 1_792_888_200; // 2026-10-25T00:30:00Z (02:30 CEST)
 const FOLD_LATER: i64 = 1_792_891_800; // 2026-10-25T01:30:00Z (02:30 CET)
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> String {
@@ -1172,10 +1176,15 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "unexpected schema refusal: {error:?}"
         );
     }
-    let claim = legacy
-        .claim_next_task(PROJECT, "worker", 30, &legacy_clock, &redactor)
-        .expect("claim")
-        .expect("legacy task claims");
+    let claim = support::legacy_claim(
+        &mut legacy,
+        &legacy_path,
+        (PROJECT, "legacy-task"),
+        "worker",
+        30,
+        &legacy_clock,
+        &redactor,
+    );
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+mod support;
 use std::path::PathBuf;
 
 use impkeeper_core::clock::FixedClock;
@@ -48,7 +49,10 @@ struct Fixture {
 }
 
 fn open_orch(path: &std::path::Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create_claim(
@@ -1098,10 +1102,15 @@ fn schema_nine_fails_closed_then_upgrades_without_inventing_loop_records() {
     let redactor = Redactor::empty();
     let mut db = Database::open(&path).expect("open legacy");
     assert_eq!(db.schema_version().expect("schema"), 9);
-    let claim = db
-        .claim_next_task(PROJECT, "worker", 30, &clock, &redactor)
-        .expect("claim")
-        .expect("claimed");
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        (PROJECT, TASK),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     let fence = DelegationFence::from_claim(&claim).expect("fence");
     let version = claim.task.version;
     let schema_refusals = [

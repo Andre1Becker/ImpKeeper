@@ -205,6 +205,16 @@ enroll.write_text("enroll-" + secrets.token_hex(32))
 os.chmod(enroll, 0o600)
 PY
 
+# Activate the run-local setup record from the copied route vault and passphrase.
+# No [provider] section: the primary-only route copy stays the route.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+bash "$SCRIPT_DIR/setup-bootstrap.sh" \
+  --bin "$BIN" --db "$RUN/orchestrator.sqlite" --audit-db "$RUN/audit.db" \
+  --token-file "$RUN/enroll.token" --route-file "$RUN/route.json" \
+  --project "$PROJECT" --project-name "Project A" --project-root "$RUN/project-a" \
+  --manifest "$RUN/setup.toml" >"$RUN/setup.json"
+echo "setup record activated for $RUN/orchestrator.sqlite" >&2
+
 PID=""
 process_running() {
   python3 - "$1" <<'PY'

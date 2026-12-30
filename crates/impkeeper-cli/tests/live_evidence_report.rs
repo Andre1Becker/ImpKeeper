@@ -191,6 +191,7 @@ fn build_restart_run(root: &Path, route: &Path) -> PathBuf {
     );
     prepare_run_route(route, &run_dir);
     let db = run_dir.join("orchestrator.sqlite");
+    support::activation::activate_db(&db);
     let stop = run_dir.join("service.stop");
     let bin = env!("CARGO_BIN_EXE_impkeeper");
 
@@ -314,6 +315,7 @@ fn build_direct_run(root: &Path, route: &Path, handover: bool) -> PathBuf {
     if handover {
         command.args(["--inject-quota-at-request", "2"]);
     }
+    support::activation::activate_db(&ref_dir.join("orchestrator.sqlite"));
     let output = command.output().expect("direct run");
     assert!(
         output.status.success(),
