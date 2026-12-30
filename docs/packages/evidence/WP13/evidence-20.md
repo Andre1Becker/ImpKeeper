@@ -22,3 +22,11 @@
 - Other local checks, from `ui/`: `npm run lint` exited 0; `npm run typecheck` exited 0; `npx prettier --check packages/design-system/src/components/LiveWorkspace.tsx apps/web/tests/live-workspace.test.tsx` exited 0; `graphify update .` from the worktree root exited 0.
 - Implementation: `sessionFetch` rebuilds a real `Response` from the once-read response text, the original status and the original headers; null-body statuses (`204`, `205`, `304`) pass a null body. The write/401 response contract, body-consumption ordering, session-epoch guard and write-outcome tracking are unchanged.
 - Files changed: `ui/packages/design-system/src/components/LiveWorkspace.tsx`, `ui/apps/web/tests/live-workspace.test.tsx`, `docs/packages/evidence/WP13/evidence-20.md` (new).
+
+## Result — accepted with fixture evidence
+
+- Status: accepted 2026-12-30 under the standing owner approval for quality slice Q3a.
+- Implementation commit `0e2536a`; CI run [52842909625](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52842909625) passed all four jobs (commit-policy, checks, ui, desktop).
+- Review: independent reviewer verdict **approve**, no blocking or major findings. Non-blocking notes: the rebuilt `Response` drops the original `statusText` (no consumer reads it) and re-encodes text as UTF-8 (round-trips for UTF-8); the no-cast guard is a source-text regex backed by behavioral tests, and the write test sets an unasserted `x-trace` header so header preservation rests on code inspection; no characterization test drives a null-body status (204/205/304) through the write/401 rebuild path, which the code handles explicitly.
+- Checks: RED before the fix `npm test -- apps/web/tests/live-workspace.test.tsx` exit 1, 1 failed / 109 passed (110); GREEN after the fix exit 0, 110 passed; `npm run lint`, `npm run typecheck`, `npx prettier --check` on both changed UI files exited 0; `graphify update .` exited 0.
+- Checks not run: no Playwright/E2E or live-service run; behavior is covered by the focused Vitest file only. No contract, storage-format or public API change; Q1a/Q1b regression tests stay green.

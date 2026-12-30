@@ -21,3 +21,4 @@
 - [confirmed tool result in the live task stream; second-device view: ended session in the live UI; packaged web UI bundle; pair a phone from the web UI, device list and revocation](WP13/evidence-17.md)
 - [Q1a — preserve newer task drafts on confirmed submission](WP13/evidence-18.md)
 - [Q1b — reject stale task-list responses](WP13/evidence-19.md)
+- [Q3a — sessionFetch response contract safety](WP13/evidence-20.md)
