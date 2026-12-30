@@ -1,5 +1,7 @@
 //! `impkeeper project` and `impkeeper profile` (WP18 slice 1).
 
+mod support;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -35,6 +37,7 @@ fn refused(output: &Output, label: &str) {
 fn flags_create_list_and_audit() {
     let dir = tempdir().expect("dir");
     let dir = dir.path();
+    support::activation::activate_db(&dir.join("state.db"));
     let profile = json(&run(dir, &["profile", "new", "--name", "Helper"]));
     assert_eq!(
         profile["created"]["agent_profiles"][0]["autonomy_level"],
@@ -89,13 +92,21 @@ fn manifest_dry_run_writes_nothing_and_apply_matches_it() {
         "version = 1\n[[agent_profiles]]\nname = \"Helper\"\ninstructions = \"Be short.\"\n",
     )
     .expect("manifest");
+    // A fresh installation without a setup record refuses creation and dry-run.
+    let refused_missing = run(
+        dir,
+        &["profile", "new", "--manifest", "profiles.toml", "--dry-run"],
+    );
+    refused(&refused_missing, "setup.incomplete");
+    assert!(!dir.join("state.db").exists() && !dir.join("audit.db").exists());
+    support::activation::activate_db(&dir.join("state.db"));
     let plan = json(&run(
         dir,
         &["profile", "new", "--manifest", "profiles.toml", "--dry-run"],
     ));
     assert_eq!(plan["dry_run"], true);
     assert_eq!(plan["create"]["agent_profiles"][0]["slug"], "helper");
-    assert!(!dir.join("state.db").exists() && !dir.join("audit.db").exists());
+    assert!(!dir.join("audit.db").exists());
     json(&run(
         dir,
         &["profile", "new", "--manifest", "profiles.toml"],
@@ -136,19 +147,34 @@ fn manifest_dry_run_writes_nothing_and_apply_matches_it() {
     assert!(dir.join("app").is_dir());
 }
 
-/// An installation from before schema 42 is upgraded by the first creation.
+/// An installation from before schema 42 still needs an activated setup record;
+/// creation refuses an empty legacy state database without upgrading it.
 #[test]
-fn creation_accepts_a_database_without_the_registry_schema() {
+fn creation_refuses_a_database_without_the_registry_schema() {
     let dir = tempfile::tempdir().expect("dir");
     let dir = dir.path();
     std::fs::write(dir.join("state.db"), "").expect("empty database");
-    json(&run(dir, &["profile", "new", "--name", "Helper"]));
+    refused(
+        &run(dir, &["profile", "new", "--name", "Helper"]),
+        "setup.incomplete",
+    );
+    assert_eq!(std::fs::read(dir.join("state.db")).expect("state"), b"");
+    let audit = rusqlite::Connection::open(dir.join("audit.db")).expect("audit");
+    let denials: i64 = audit
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'blocked_action' AND outcome = 'denied'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("denial audit");
+    assert_eq!(denials, 1);
 }
 
 #[test]
 fn a_failed_audit_entry_after_the_write_still_reports_the_record() {
     let dir = tempdir().expect("dir");
     let dir = dir.path();
+    support::activation::activate_db(&dir.join("state.db"));
     json(&run(dir, &["profile", "new", "--name", "Helper"]));
     rusqlite::Connection::open(dir.join("audit.db"))
         .expect("audit")
@@ -168,6 +194,7 @@ fn a_failed_audit_entry_after_the_write_still_reports_the_record() {
 fn remote_roots_are_refused_from_flags_and_manifests() {
     let dir = tempdir().expect("dir");
     let dir = dir.path();
+    support::activation::activate_db(&dir.join("state.db"));
     json(&run(dir, &["profile", "new", "--name", "Helper"]));
     let before = std::fs::read(dir.join("audit.db")).expect("audit");
     for root in [
@@ -220,6 +247,7 @@ fn remote_roots_are_refused_from_flags_and_manifests() {
 fn autonomy_overrides_need_confirmation_and_audit_the_previous_value() {
     let dir = tempdir().expect("dir");
     let dir = dir.path();
+    support::activation::activate_db(&dir.join("state.db"));
     json(&run(dir, &["profile", "new", "--name", "Helper"]));
     json(&run(
         dir,

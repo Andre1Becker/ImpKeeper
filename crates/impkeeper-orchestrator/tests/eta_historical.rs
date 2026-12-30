@@ -1,6 +1,7 @@
 //! WP05 historical ETA from completed attempts (Round 18 Q252, ADR 0184).
 //! Fixture evidence only: temporary databases and an injected clock.
 
+mod support;
 use std::path::{Path, PathBuf};
 
 use impkeeper_core::clock::{Clock, FixedClock};
@@ -38,7 +39,9 @@ fn fx() -> Fx {
 }
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(5)).expect("open")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(5)).expect("open");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 impl Fx {

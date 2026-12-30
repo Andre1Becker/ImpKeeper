@@ -1,5 +1,6 @@
 use std::path::Path;
 
+mod support;
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::event::{EventEnvelope, EventType};
 use impkeeper_core::ids::DeterministicRandom;
@@ -23,7 +24,10 @@ const NOW: i64 = 1_767_225_600;
 const CANARY: &str = "fixture-eta-canary-wp05";
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(5)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(5))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create(orch: &mut Orchestrator, clock: &FixedClock, task: &str) {
@@ -1148,10 +1152,15 @@ fn persistence_reopen_replay_and_schema_thirteen_upgrade_without_backfill() {
     }
     // Previous-schema claim/checkpoint/finish paths keep working (ETA recompute
     // is skipped cleanly).
-    let claim = legacy
-        .claim_next_task(PROJECT, "worker", 3600, &legacy_clock, &redactor)
-        .unwrap()
-        .expect("legacy claim");
+    let claim = support::legacy_claim(
+        &mut legacy,
+        &legacy_path,
+        (PROJECT, "legacy-finish"),
+        "worker",
+        3600,
+        &legacy_clock,
+        &redactor,
+    );
     assert_eq!(claim.task.task_id, "legacy-finish");
     legacy
         .save_checkpoint(

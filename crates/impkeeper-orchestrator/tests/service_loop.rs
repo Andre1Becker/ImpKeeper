@@ -1,4 +1,5 @@
 use std::fs;
+mod support;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -58,7 +59,9 @@ const SUMMARY_KEYS: [&str; 12] = [
 
 fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn project_root(dir: &Path, report: Option<&[u8]>) -> PathBuf {
@@ -2838,4 +2841,84 @@ fn over_budget_service_tick_parks_the_task_and_the_loop_leaves_it() {
     assert_eq!(ticks, [("ran", Some("budget".to_string())), ("idle", None)]);
     assert_eq!(server.request_count(), 0);
     assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A fresh database with no setup record refuses all service work: every tick
+/// is a non-fatal busy tick with `setup.incomplete`, no task is claimed, woken
+/// or created and the queued and waiting tasks stay untouched.
+#[test]
+fn missing_setup_record_is_a_busy_tick_without_any_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1_000));
+    let redactor = Redactor::empty();
+    let mut random = DeterministicRandom::new(7);
+    let mut orch = Orchestrator::open(&db_path, clock.as_ref(), &mut random).expect("open");
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-2",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let before_queued = orch.database().get_task(PROJECT, "task-1").expect("task");
+    let before_waiting = orch.database().get_task(PROJECT, "task-2").expect("task");
+    let events_before = replay_events(&orch, "task-1").len();
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let mut request = service_request(
+        &root,
+        &base_url,
+        true,
+        Some(ServeSeed {
+            task_id: "seed-task",
+            goal: GOAL,
+        }),
+    );
+    request.max_ticks = Some(3);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 3);
+    for tick in &ticks {
+        assert_eq!(tick.kind, "busy");
+        assert_eq!(tick.task_id, None);
+        assert_eq!(tick.reason.as_deref(), Some("setup.incomplete"));
+        assert!(tick.runner.is_none());
+    }
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.busy, 3);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(summary.ticks, 3);
+    assert_eq!(summary.last_task_id, None);
+    assert_eq!(summary.last_reason.as_deref(), Some("setup.incomplete"));
+    assert_eq!(server.request_count(), 0);
+    assert!(orch.database().get_task(PROJECT, "seed-task").is_err());
+    let after_queued = orch.database().get_task(PROJECT, "task-1").expect("task");
+    assert_eq!(after_queued.status, TaskStatus::Queued);
+    assert_eq!(after_queued.version, before_queued.version);
+    assert_eq!(after_queued.lease_epoch, before_queued.lease_epoch);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, "task-1")
+            .expect("lease")
+            .is_none()
+    );
+    assert_eq!(replay_events(&orch, "task-1").len(), events_before);
+    let after_waiting = orch.database().get_task(PROJECT, "task-2").expect("task");
+    assert_eq!(after_waiting.status, TaskStatus::Waiting);
+    assert_eq!(after_waiting.version, before_waiting.version);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, "task-2")
+            .expect("lease")
+            .is_none()
+    );
 }

@@ -19,15 +19,19 @@ The storage helper `read_setup_progress` reads a single SQLite snapshot. A missi
 
 ## Activation enforcement
 
-While a setup record exists with no activation (Q300, Q303), the refusal label is `setup.incomplete`:
+Until a durable setup record is activated (Q300, Q303), including when the state database, setup table or setup record does not yet exist, the refusal label is `setup.incomplete`:
 
-- No task is claimed or run. The check sits in the claim-head transaction and its read-only peek. `impkeeper serve` reports `busy` ticks with reason `setup.incomplete` and keeps polling; it also wakes no waiting task. `impkeeper run` fails with that label before it creates, reclaims or resumes a task. Queued tasks stay queued.
-- `project new` and `profile new` (flags, manifest, terminal wizard, also `--dry-run`) and the product API project and agent profile `POST` routes (`409 {"error":"setup.incomplete"}`) write no record or directory. The refusal has a `blocked_action` audit entry with outcome `denied`; a CLI `--dry-run` writes none.
+- No task is claimed or run. The check sits in the claim-head transaction and its read-only peek. `impkeeper serve` reports `busy` ticks with reason `setup.incomplete` and keeps polling; it also wakes no waiting task. `impkeeper run` fails with that label before it creates, reclaims or resumes a task. Queued tasks stay queued. Product API task submissions also refuse without queuing a new task.
+- `project new` and `profile new` (flags, manifest, terminal wizard, also `--dry-run`) and the product API project and agent profile `POST` routes (`409 {"error":"setup.incomplete"}`) write no record or directory. The refusal has a `blocked_action` audit entry with outcome `denied` when a separate, safe audit target is available; a CLI `--dry-run` writes none.
 - `setup`, its resume, `setup status`, `doctor`, reads and listings are not restricted.
 
 A record that cannot be read refuses the same operations (CLI `setup_record_unavailable` or a storage error, product API `503 source_unavailable`).
 
-An installation with no setup record is not restricted. This deviates from Q297/Q300/Q303 and is open. Chat replies are not task execution and stay allowed; whether activation should gate them is open. Work already holding a lease when a setup record first appears is not interrupted.
+Chat replies are not task execution and stay allowed; whether activation should gate them is open. Stop old workers before an upgrade; this gate does not interrupt work already holding a lease in an older process.
+
+### Operator-led upgrade
+
+An older installation without a setup record must activate through the same manifest as a new installation. Back up the state, audit and installation files and stop running workers first. Point a version 1 manifest at the existing state and audit databases using `--db` and `--audit-db`; reference the existing owner token, vault and passphrase files when present. Declare at least one existing project and its agent profile with their existing values, or explicitly provision the first pair if the installation has none. For manually configured providers, omit `[provider]` and keep using the reviewed route file; activation is not a provider reconfiguration. Run `setup --manifest … --dry-run` first and review the planned changes. Matching existing items are reused; conflicting items are refused, not overwritten. Use `activate = true` and rerun without `--dry-run` to commit activation. There is no automatic grandfathering, and a dry run or unsuccessful upgrade does not permit task execution or project/profile creation.
 
 ## CLI
 
@@ -197,7 +201,7 @@ Each review and write has a `policy_change` entry `started` before it and `allow
 
 ## Open
 
-Starting the wizard from `serve` or the UI (Q297); restricting installations without a setup record, and chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
+Starting the wizard from `serve` or the UI (Q297); activation enforcement for chat replies (see [activation enforcement](#activation-enforcement)); unlock modes other than `manual` (the vault has an `unattended` mode value but `vault init` cannot create it); subscription and failover routes, provider wizard prompts, a non-zero paid budget and spending enforcement, selectable data classes, applying the route-scope `local_only` row to the primary route, wizard prompts for privacy and budget, and extension, migration and first-task steps (Q299, Q301); `doctor` reports `setup.incomplete` as [`doctor.setup`](doctor-contracts.md).
 
 ## Proven by
 

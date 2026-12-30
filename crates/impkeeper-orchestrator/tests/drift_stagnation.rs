@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -98,7 +99,10 @@ struct Fixture {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn goal_draft<'a>(task: &'a str, version: u32, goal: &'a Goal) -> GoalContractDraft<'a> {
@@ -1939,10 +1943,15 @@ fn schema_thirty_one_fails_closed_then_upgrades_without_backfill() {
         &redactor,
     )
     .expect("legacy checkpoint skips the attempt map");
-    let claim = db
-        .claim_next_task(PROJECT, "worker", 30, &clock, &redactor)
-        .expect("claim")
-        .expect("claimed");
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        (PROJECT, TASK),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     let fence = DelegationFence::from_claim(&claim).expect("fence");
     let version = claim.task.version;
     let refusals = [

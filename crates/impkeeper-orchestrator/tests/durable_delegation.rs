@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+mod support;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
@@ -52,6 +53,7 @@ fn fixture() -> (tempfile::TempDir, Database, FixedClock, ClaimedTask) {
         &mut DeterministicRandom::new(4),
     )
     .unwrap();
+    support::activate_database(&mut db);
     db.create_task("project", "task", &clock, &redactor)
         .unwrap();
     let claim = db
@@ -602,16 +604,26 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     let redactor = Redactor::empty();
     db.create_task("project", "task", &clock, &redactor)
         .unwrap();
-    let claim = db
-        .claim_next_task("project", "original", 10, &clock, &redactor)
-        .unwrap()
-        .unwrap();
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        ("project", "task"),
+        "original",
+        10,
+        &clock,
+        &redactor,
+    );
     db.create_task("project", "legacy-finish", &clock, &redactor)
         .unwrap();
-    let legacy_claim = db
-        .claim_next_task("project", "legacy", 10, &clock, &redactor)
-        .unwrap()
-        .unwrap();
+    let legacy_claim = support::legacy_claim(
+        &mut db,
+        &path,
+        ("project", "legacy-finish"),
+        "legacy",
+        10,
+        &clock,
+        &redactor,
+    );
     assert_eq!(
         db.finish_task(
             "project",

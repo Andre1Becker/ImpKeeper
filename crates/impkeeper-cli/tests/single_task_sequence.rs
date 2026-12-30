@@ -184,6 +184,7 @@ fn assert_sequence(fixture: Fixture, envs: &[(&str, &str)], client_checks: usize
         &tls,
         &[(Profile::DeepSeek, reference_provider.port)],
     );
+    support::activation::activate_db(&reference.join("orchestrator.sqlite"));
     let run = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
         .args(["run", "--project", "project-a", "--task", "single-task"])
         .args([

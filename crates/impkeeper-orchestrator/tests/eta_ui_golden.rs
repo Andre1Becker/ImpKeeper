@@ -5,6 +5,7 @@
 //!
 //! `UPDATE_ETA_GOLDEN=1 cargo test -p impkeeper-orchestrator --test eta_ui_golden`
 
+mod support;
 use std::path::PathBuf;
 
 use impkeeper_core::clock::FixedClock;
@@ -28,7 +29,10 @@ fn golden_path() -> PathBuf {
 }
 
 fn open(path: &std::path::Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create(orch: &mut Orchestrator, clock: &FixedClock, task: &str) {

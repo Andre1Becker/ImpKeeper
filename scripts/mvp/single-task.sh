@@ -239,6 +239,15 @@ SANS=(--san "$API_HOST")
 "$BIN" certificate generate --cert-file "$DIR/tls/lan-cert.pem" --key-file "$DIR/tls/lan-key.pem" \
   "${SANS[@]}" --days 30 >"$DIR/certificate.json"
 "$BIN" enrollment issue --token-file "$DIR/enroll.token" >/dev/null
+# Activate the run-local setup record from the copied route vault and passphrase.
+# No [provider] section: the primary-only route copy stays the route.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+bash "$SCRIPT_DIR/setup-bootstrap.sh" \
+  --bin "$BIN" --db "$DIR/orchestrator.sqlite" --audit-db "$DIR/api-audit.db" \
+  --token-file "$DIR/enroll.token" --route-file "$DIR/route.json" \
+  --project "$PROJECT" --project-name "Project A" --project-root "$DIR/project-a" \
+  --manifest "$DIR/setup.toml" >"$DIR/setup.json"
+echo "setup record activated for $DIR/orchestrator.sqlite" >&2
 
 # Client state: on this host, or copied to the second device.
 if [[ -n $CLIENT_SSH ]]; then

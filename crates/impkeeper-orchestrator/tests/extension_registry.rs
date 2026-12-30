@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+mod support;
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
@@ -66,6 +67,7 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
     let mut orch =
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(11)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
+    support::activate_orchestrator(&mut orch);
     (orch, clock, db_path)
 }
 

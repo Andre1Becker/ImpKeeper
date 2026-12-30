@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+mod support;
 use std::path::Path;
 
 use impkeeper_core::EVENT_SCHEMA_VERSION;
@@ -17,7 +18,10 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 fn open(path: &Path, clock: &FixedClock) -> Database {
-    Database::open_migrated(path, clock, &mut DeterministicRandom::new(7)).expect("database")
+    let mut db =
+        Database::open_migrated(path, clock, &mut DeterministicRandom::new(7)).expect("database");
+    support::activate_database(&mut db);
+    db
 }
 
 fn empty() -> Redactor {

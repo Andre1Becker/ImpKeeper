@@ -4,6 +4,8 @@
 //! for routes A and B; every secret is synthetic and every assertion here is
 //! fixture evidence, never live provider evidence.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::RangeInclusive;
@@ -493,6 +495,10 @@ fn prepare(
 }
 
 impl Fixture {
+    fn activate(&self) {
+        support::activation::activate_db(&self.db);
+    }
+
     fn write_route(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.dir.join(name);
         fs::write(&path, serde_json::to_vec(value).expect("route json")).expect("route file");
@@ -779,6 +785,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2.json", &fixture.base);
     let out = cli(&fixture.run_args(&route));
     assert!(
@@ -864,6 +871,7 @@ fn serve_v2_target_quota_wake_keeps_the_handover_binding_and_rechecks_billing() 
             true,
             true,
         );
+        fixture.activate();
         fixture.set_stored_paid_authorization(true);
         let route = fixture.write_route("route-v2.json", &fixture.base);
         let first = cli(&fixture.serve_args(&route, true));
@@ -1019,6 +1027,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         true,
         false,
     );
+    fixture.activate();
     fixture.set_stored_paid_authorization(true);
     let route = fixture.write_route("route-v2-paid.json", &fixture.base);
     let out = cli(&fixture.run_args(&route));
@@ -1075,6 +1084,7 @@ fn run_v2_persisted_paid_handover_blocks_after_authorization_withdrawal() {
             true,
             true,
         );
+        fixture.activate();
         fixture.set_stored_paid_authorization(true);
         let route = fixture.write_route("authorized.json", &fixture.base);
         // Stop the real process after the handover commits but before the
@@ -1162,6 +1172,7 @@ fn run_v2_route_without_route_b_consent_waits_with_consent_required() {
         false,
         true,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-consent.json", &fixture.base);
     let out = cli(&fixture.run_args(&route));
     assert!(
@@ -1207,6 +1218,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
         false,
         true,
     );
+    fixture.activate();
     let mut v1 = fixture.base.clone();
     v1["version"] = json!(1);
     v1.as_object_mut().expect("object").remove("failover");
@@ -1242,6 +1254,7 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-serve.json", &fixture.base);
     let out = cli(&fixture.serve_args(&route, true));
     assert!(
@@ -1290,6 +1303,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
         true,
         false,
     );
+    fixture.activate();
     let denied_route = fixture.write_route("route-v2-denied.json", &fixture.base);
     let parked = cli(&fixture.run_args(&denied_route));
     assert!(parked.success, "park failed: stderr={}", parked.stderr);
@@ -1389,6 +1403,7 @@ fn serve_v2_quota_wake_refuses_when_primary_consent_is_disabled_and_fallback_den
         true,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-consent.json", &fixture.base);
     let parked = cli(&fixture.run_args(&route));
     assert_eq!(parked.json()["status"], "waiting_for_quota");
@@ -1451,6 +1466,7 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
         true,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-restart.json", &fixture.base);
 
     // First service process: the injected continuation quota with denied paid
@@ -1560,6 +1576,7 @@ fn serve_v2_denied_fallback_quota_waits_back_off_and_park_after_max_attempts() {
         true,
         false,
     );
+    fixture.activate();
     let mut value = fixture.base.clone();
     value["failover"]["wait"] = json!({
         "base_ms": 10_000,
@@ -1654,6 +1671,7 @@ fn serve_v2_denial_with_a_one_hour_wait_sends_no_further_request() {
         true,
         false,
     );
+    fixture.activate();
     let mut value = fixture.base.clone();
     value["failover"]["wait"] = json!({
         "base_ms": 3_600_000,
@@ -1693,6 +1711,7 @@ fn serve_v2_refused_quota_wake_keeps_the_service_polling() {
         true,
         false,
     );
+    fixture.activate();
     fixture.record_account_quota(ACCOUNT_A, 100);
     let route = fixture.write_route("route-v2-polling.json", &fixture.base);
     let parked = cli(&fixture.run_args(&route));
@@ -1742,6 +1761,7 @@ fn serve_v2_quota_wake_refuses_when_primary_quota_still_exhausted_and_fallback_d
         false,
         false,
     );
+    fixture.activate();
     fixture.record_account_quota(ACCOUNT_A, 100);
     fixture.record_account_quota(ACCOUNT_B, 100);
     let route = fixture.write_route("route-v2.json", &fixture.base);
@@ -1798,6 +1818,7 @@ fn run_v2_injected_continuation_quota_fails_over_without_contacting_provider_a()
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-injected.json", &fixture.base);
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
     assert!(
@@ -1871,6 +1892,7 @@ fn run_v2_injected_quota_denied_fallback_waits_without_provider_b_or_cost() {
         true,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-injected-denied.json", &fixture.base);
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
     assert!(
@@ -1926,6 +1948,7 @@ fn run_v1_route_injected_quota_waits_without_failover_or_spend() {
         false,
         true,
     );
+    fixture.activate();
     let mut v1 = fixture.base.clone();
     v1["version"] = json!(1);
     v1.as_object_mut().expect("object").remove("failover");
@@ -1966,6 +1989,7 @@ fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-beyond.json", &fixture.base);
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
@@ -1994,6 +2018,7 @@ fn run_v2_injected_quota_runner_error_still_prints_note_once() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-injected-runner-error.json", &fixture.base);
     fixture.seed_conflicting_pins(MODEL_A, MODEL_B);
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
@@ -2037,6 +2062,7 @@ fn run_v2_injects_failover_handover_turn_at_third_request() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-handover-count.json", &fixture.base);
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
@@ -2084,6 +2110,7 @@ fn serve_v2_injected_quota_fails_over_in_one_tick() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-serve-injected.json", &fixture.base);
     let out =
         cli(&fixture.serve_args_with(Some(&route), true, 1, &["--inject-quota-at-request", "2"]));
@@ -2126,6 +2153,7 @@ fn serve_v2_injected_quota_counts_requests_per_tick_runner_invocation() {
         false,
         false,
     );
+    fixture.activate();
     let route = fixture.write_route("route-v2-serve-reset.json", &fixture.base);
     fixture.seed_goal_task("task-1");
     fixture.seed_goal_task("task-2");

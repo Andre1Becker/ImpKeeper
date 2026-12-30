@@ -188,6 +188,14 @@ capture() {
 }
 
 # --- The project-A read task on the seeded route copy ---
+# Only the run-local state is activated. Refusal probes below never start a runner.
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+bash "$SCRIPT_DIR/setup-bootstrap.sh" \
+  --bin "$BIN" --db "$RUN/orchestrator.sqlite" --audit-db "$RUN/setup-audit.db" \
+  --token-file "$RUN/enroll.token" --route-file "$RUN/route.json" \
+  --project project-a --project-name "Project A" --project-root "$RUN/project-a" \
+  --manifest "$RUN/setup.toml" >"$RUN/setup.json"
+
 capture run-task "$BIN" run \
   --db "$RUN/orchestrator.sqlite" \
   --project project-a \

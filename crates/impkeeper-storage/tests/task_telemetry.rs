@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+mod support;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -64,7 +65,9 @@ impl PayloadRedactor for FailingRedactor {
 
 fn open_db(path: &Path, clock: &StepClock) -> Database {
     let mut random = DeterministicRandom::new(42);
-    Database::open_migrated(path, clock, &mut random).expect("open migrated database")
+    let mut db = Database::open_migrated(path, clock, &mut random).expect("open migrated database");
+    support::activate_setup(&mut db);
+    db
 }
 
 fn storage_label<T>(result: Result<T, StorageError>) -> &'static str {

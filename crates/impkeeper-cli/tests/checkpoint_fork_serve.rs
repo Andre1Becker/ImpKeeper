@@ -1,6 +1,8 @@
 //! Beta C1: checkpoint fork exercised through `impkeeper fork-task` and
 //! `impkeeper serve` without replaying journalled effects.
 
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -148,6 +150,7 @@ fn json_lines(stdout: &str) -> Vec<Value> {
 fn forked_task_completes_through_serve_without_replaying_any_effect() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
+    support::activation::activate_db(&db);
 
     // The origin completes a fresh run: two provider turns, one confirmed read.
     let origin_server = FixtureServer::start(vec![

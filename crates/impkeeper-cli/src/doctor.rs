@@ -839,22 +839,28 @@ fn check_canary_scan(data_dir: &Path, canaries: &[String]) -> DoctorCheck {
 /// First-run setup state (Q300). The recorded files are not checked.
 fn check_setup(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
     let progress = match database.connection() {
-        Some(conn) => read_setup_progress(conn).map_err(|err| classify_sqlite_error(&err)),
+        Some(conn) => read_setup_progress(conn)
+            .map(|progress| (progress.phase(), progress.missing_steps().to_vec()))
+            .map_err(|err| classify_sqlite_error(&err)),
+        None if matches!(database, DatabaseAccess::Missing) => Ok((
+            SetupPhase::NotStarted,
+            impkeeper_storage::setup::SETUP_STEPS.to_vec(),
+        )),
         None => Err(database.reason().unwrap_or("unreadable")),
     };
     let resume = format!(
         "run `impkeeper setup --db {} --audit-db <audit>`",
         db.display()
     );
-    match progress
-        .as_ref()
-        .map(|progress| (progress.phase(), progress.missing_steps()))
-    {
-        Ok((SetupPhase::NotStarted, missing)) => check(
-            CHECK_SETUP,
-            Severity::Info,
-            "first-run setup has not been started",
-            json!({"state": "not_started", "missing_steps": missing}),
+    match progress {
+        Ok((SetupPhase::NotStarted, missing)) => with_remediation(
+            check(
+                CHECK_SETUP,
+                Severity::Warn,
+                "setup.incomplete: first-run setup has not been started",
+                json!({"state": "not_started", "missing_steps": missing}),
+            ),
+            resume,
         ),
         Ok((SetupPhase::Activated, missing)) => check(
             CHECK_SETUP,

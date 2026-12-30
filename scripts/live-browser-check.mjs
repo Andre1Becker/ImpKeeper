@@ -105,6 +105,22 @@ async function main() {
   ).enrollment_token;
   secrets.push(token);
   cpSync(path.join(repo, 'fixtures/mvp', PROJECT), path.join(run, PROJECT), { recursive: true });
+  // Activate the run-local setup record before serve claims tasks. No
+  // [provider] section: the loopback fixture trio stays the route.
+  execFileSync('bash', [
+    path.join(repo, 'scripts/mvp/setup-bootstrap.sh'),
+    '--bin', bin,
+    '--db', path.join(run, 'service.sqlite'),
+    '--audit-db', path.join(run, 'audit.db'),
+    '--token-file', tokenFile,
+    '--project', PROJECT,
+    '--project-name', 'Project A',
+    '--project-root', path.join(run, PROJECT),
+    '--vault-file', path.join(run, 'vault.bin'),
+    '--passphrase-file', path.join(run, 'vault.pass'),
+    '--create-passphrase',
+    '--manifest', path.join(run, 'setup.toml'),
+  ], { stdio: ['ignore', 'ignore', 'inherit'] });
 
   const providerLog = [];
   const provider = await start(

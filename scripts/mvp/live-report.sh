@@ -424,6 +424,17 @@ except (sqlite3.Error, ValueError):
 print(goal)
 PY
   )
+  # Activate the disposable reference only. The source run stays read-only.
+  SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  bash "$SCRIPT_DIR/setup-bootstrap.sh" \
+    --bin "$BIN" --db "$WORKSPACE/reference/orchestrator.sqlite" \
+    --audit-db "$WORKSPACE/reference/setup-audit.db" \
+    --token-file "$WORKSPACE/reference/enroll.token" \
+    --route-file "$WORKSPACE/reference/route.json" \
+    --project "$PROJECT" --project-name "Project A" \
+    --project-root "$WORKSPACE/reference/$PROJECT" \
+    --manifest "$WORKSPACE/reference/setup.toml" >"$WORKSPACE/reference/setup.json"
+
   capture reference-run "$BIN" run \
     --db "$WORKSPACE/reference/orchestrator.sqlite" \
     --project "$PROJECT" \

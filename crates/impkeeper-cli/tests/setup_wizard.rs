@@ -1,5 +1,7 @@
 //! `impkeeper setup` without a manifest, on a pseudo-terminal.
 
+mod support;
+
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -385,12 +387,35 @@ fn a_remote_root_is_refused_and_indexing_survives_a_resume() {
         "--audit-db",
         "audit.db",
     ];
-    let mut session = Session::start(dir, &project);
+    let missing = Command::new(BINARY)
+        .current_dir(dir)
+        .args(project)
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn project new");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("setup.incomplete"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(dir.join("audit.db").is_file());
+    assert!(
+        names(dir)
+            .iter()
+            .all(|name| matches!(name.as_str(), "audit.db" | "audit.db-wal" | "audit.db-shm"))
+    );
+
+    // On an activated installation the wizard still refuses a remote root.
+    let project_dir = tempfile::tempdir().expect("project dir");
+    support::activation::activate_db(&project_dir.path().join("state.db"));
+    let mut session = Session::start(project_dir.path(), &project);
     session.answer("Project name", "App");
     session.answer("Project root", "host:path");
     let (success, ..) = session.finish("invalid_root");
     assert!(!success);
-    assert!(names(dir).is_empty());
+    assert!(!project_dir.path().join("app").exists());
+    assert!(!project_dir.path().join("audit.db").exists());
 
     manifest_run(dir, &["migrate", "--db", "state.db"]);
     let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");

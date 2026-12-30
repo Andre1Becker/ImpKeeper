@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
@@ -82,6 +83,7 @@ fn setup() -> Fixture {
         &mut DeterministicRandom::new(4),
     )
     .unwrap();
+    support::activate_database(&mut db);
     db.create_task(PROJECT, TASK, clock.as_ref(), &redactor)
         .unwrap();
     let claim = db

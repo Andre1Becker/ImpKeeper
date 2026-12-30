@@ -2,6 +2,8 @@
 //! over the sandboxed fixture binaries. Every refusal has a permitted control
 //! that produces the guarded process or request.
 
+mod support;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,6 +59,7 @@ fn setup() -> Fixture {
     let db = dir.path().join("dispatch.sqlite");
     let clock = FixedClock::new(NOW);
     let mut orch = Orchestrator::open(&db, &clock, &mut DeterministicRandom::new(5)).expect("open");
+    support::activation::activate_orchestrator(&mut orch);
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &Redactor::empty())
         .unwrap();

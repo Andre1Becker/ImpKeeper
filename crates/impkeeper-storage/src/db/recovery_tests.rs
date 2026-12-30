@@ -68,6 +68,10 @@ fn recovery_admits_each_read_back_under_the_writer_lock_and_stops_between_rows()
     let redactor = Redactor::empty();
     let mut recovery = Database::open(&path).unwrap();
     recovery.migrate(&clock).unwrap();
+    for step in crate::setup::SETUP_STEPS {
+        recovery.complete_setup_step(step, &json!({}), 100).unwrap();
+    }
+    recovery.activate_setup(100).unwrap();
     recovery
         .create_task(PROJECT, TASK, &clock, &redactor)
         .unwrap();

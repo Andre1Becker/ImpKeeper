@@ -1,4 +1,4 @@
-//! Activation enforcement of a started first-run setup (setup contracts).
+//! Activation enforcement before the first record, during setup and after activation.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -85,7 +85,7 @@ fn count(dir: &Path, db: &str, sql: &str) -> i64 {
 }
 
 #[test]
-fn a_partial_setup_holds_tasks_and_creation_until_it_is_activated() {
+fn missing_and_interrupted_setup_hold_tasks_and_creation_until_activation() {
     let temp = tempfile::tempdir().expect("dir");
     let dir = temp.path();
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
@@ -106,7 +106,25 @@ fn a_partial_setup_holds_tasks_and_creation_until_it_is_activated() {
         .expect("cp");
     assert!(copied.success());
 
-    // A queued task exists, then setup stops before its projects step.
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let run = format!(
+        "run --db state.db --project project-a --task task-1 --goal cite \
+         --project-root project-a --report reports/test-report.json --base-url {base_url} \
+         --model fixture-model --model-version 1 --owner cli-runner"
+    );
+    for command in [NEW_PROFILE, NEW_PROJECT] {
+        refused(&impkeeper(dir, command), "setup.incomplete");
+    }
+    assert!(!dir.join("state.db").exists());
+    assert!(!dir.join("extra").exists());
+    refused(&impkeeper(dir, &run), "setup.incomplete");
+    assert_eq!(count(dir, "state.db", "SELECT COUNT(*) FROM tasks"), 0);
+
+    // Model existing queued work, then interrupt the first setup transaction.
     Database::open_migrated(dir.join("state.db"), &SystemClock, &mut SystemRandom)
         .expect("state")
         .create_task_with_goal(
@@ -117,29 +135,44 @@ fn a_partial_setup_holds_tasks_and_creation_until_it_is_activated() {
             &Redactor::empty(),
         )
         .expect("task");
+    let assert_service_refused = || {
+        let lines = serve(dir, &base_url);
+        assert_eq!(lines[0]["kind"], "busy");
+        assert_eq!(lines[0]["reason"], "setup.incomplete");
+    };
+    assert_service_refused();
     let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
     db.execute_batch(
-        "CREATE TRIGGER no_project BEFORE INSERT ON projects
-         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        "CREATE TRIGGER no_first_step BEFORE INSERT ON setup_steps
+         WHEN NEW.step = 'deployment_mode'
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
     )
     .expect("trigger");
-    assert!(!impkeeper(dir, SETUP).status.success());
-
-    let server = FixtureServer::start(vec![
-        FixtureResponse::sse(TOOL_TURN.to_vec()),
-        FixtureResponse::sse(CITATION_TURN.to_vec()),
-    ]);
-    let base_url = server.base_url();
-    let lines = serve(dir, &base_url);
-    assert_eq!(lines[0]["kind"], "busy");
-    assert_eq!(lines[0]["reason"], "setup.incomplete");
-    let run = format!(
-        "run --db state.db --project project-a --task task-1 --goal cite \
-         --project-root project-a --report reports/test-report.json --base-url {base_url} \
-         --model fixture-model --model-version 1 --owner cli-runner"
+    refused(&impkeeper(dir, SETUP), "setup_record_unavailable");
+    assert_eq!(
+        count(dir, "state.db", "SELECT COUNT(*) FROM setup_record"),
+        0
     );
+    assert_service_refused();
     refused(&impkeeper(dir, &run), "setup.incomplete");
     assert_eq!(server.request_count(), 0);
+
+    let doctor = impkeeper(dir, "doctor --db state.db --json");
+    let report: Value = serde_json::from_slice(&doctor.stdout).expect("doctor JSON");
+    let setup = report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["id"] == "doctor.setup")
+        .expect("setup check");
+    assert_eq!(setup["severity"], "warn");
+    assert!(
+        setup["message"]
+            .as_str()
+            .expect("message")
+            .contains("setup.incomplete")
+    );
+    assert_eq!(setup["detail"]["state"], "not_started");
     let untouched = "SELECT COUNT(*) FROM tasks
         WHERE status = 'queued' AND lease_epoch = 0";
     assert_eq!(count(dir, "state.db", untouched), 1);
@@ -148,22 +181,24 @@ fn a_partial_setup_holds_tasks_and_creation_until_it_is_activated() {
     refused(&impkeeper(dir, NEW_PROJECT), "setup.incomplete");
     assert!(!dir.join("extra").exists());
     let records = "SELECT (SELECT COUNT(*) FROM projects) * 10 + COUNT(*) FROM agent_profiles";
-    assert_eq!(count(dir, "state.db", records), 1);
+    assert_eq!(count(dir, "state.db", records), 0);
     let denials = "SELECT COUNT(*) FROM audit_log
         WHERE action = 'blocked_action' AND outcome = 'denied'";
-    assert_eq!(count(dir, "audit.db", denials), 2);
+    assert_eq!(count(dir, "audit.db", denials), 4);
 
     // Setup resumes; the same task then runs and creation works.
-    db.execute_batch("DROP TRIGGER no_project;").expect("drop");
+    db.execute_batch("DROP TRIGGER no_first_step;")
+        .expect("drop");
     assert!(impkeeper(dir, SETUP).status.success());
     let lines = serve(dir, &base_url);
     assert_eq!(lines[0]["runner"]["outcome"], "completed", "{lines:?}");
     assert!(impkeeper(dir, NEW_PROFILE).status.success());
+    assert!(impkeeper(dir, NEW_PROJECT).status.success());
 
     // A record that cannot be read fails closed.
     db.execute_batch("ALTER TABLE setup_record RENAME COLUMN activated_at TO gone;")
         .expect("break");
     refused(&impkeeper(dir, NEW_PROJECT), "setup_record_unavailable");
     refused(&impkeeper(dir, &run), "sqlite");
-    assert!(!dir.join("extra").exists());
+    assert!(dir.join("extra").is_dir());
 }

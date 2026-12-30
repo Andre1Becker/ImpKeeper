@@ -1,6 +1,8 @@
 //! `impkeeper extension ...` against real `impkeeper` processes (runner
 //! contract version 27, ADR 0154). Loopback fixtures only.
 
+mod support;
+
 use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -405,6 +407,7 @@ impl Drop for Service {
 
 impl Service {
     fn start(site: &Site, base_url: &str) -> Self {
+        support::activation::activate_db(&site.db);
         let stop_file = site.path("service.stop");
         let mut child = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
             .arg("serve")

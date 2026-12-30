@@ -1,5 +1,6 @@
 use std::path::Path;
 
+mod support;
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::performance_registry::PerformanceRegistryRequest;
@@ -31,7 +32,10 @@ impl SteppingClock {
 }
 
 fn open_orch(path: &Path, clock: &SteppingClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn error_label<T>(result: Result<T, OrchestratorError>) -> &'static str {

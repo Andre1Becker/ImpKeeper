@@ -1,6 +1,7 @@
 //! Reversible worktree file changes (Q275, ADR 0182): schema 41, orchestrator
 //! contract 47. Fixture evidence only: temporary worktrees and databases.
 
+mod support;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ impl Fixture {
             &mut DeterministicRandom::new(7),
         )
         .expect("open");
+        support::activate_orchestrator(&mut orch);
         let redactor = Redactor::empty();
         orch.database_mut()
             .create_task(PROJECT, TASK, &clock, &redactor)

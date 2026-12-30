@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+mod support;
 use std::sync::{Arc, Barrier};
 
 use impkeeper_core::clock::{Clock, FixedClock};
@@ -28,7 +29,10 @@ const NOW: i64 = 1_767_225_600;
 const CANARY: &str = "fixture-health-clock-canary-wp06";
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create_and_claim(orch: &mut Orchestrator, clock: &FixedClock, task: &str) -> ClaimedTask {

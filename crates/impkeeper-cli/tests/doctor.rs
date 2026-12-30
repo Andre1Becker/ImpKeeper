@@ -107,7 +107,7 @@ fn check_by_id<'a>(report: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
-fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
+fn doctor_reports_unactivated_installation_human_and_json_and_stays_read_only() {
     let dir = tempfile::tempdir().expect("tempdir");
     set_mode(dir.path(), 0o700);
     let db = migrated_db(dir.path());
@@ -128,8 +128,8 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         .collect();
     assert_eq!(ids, CHECK_IDS);
     assert_eq!(report["summary"]["ok"], 7);
-    assert_eq!(report["summary"]["info"], 6);
-    assert_eq!(report["summary"]["warn"], 0);
+    assert_eq!(report["summary"]["info"], 5);
+    assert_eq!(report["summary"]["warn"], 1);
     assert_eq!(report["summary"]["fail"], 0);
 
     assert_eq!(
@@ -186,7 +186,7 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
     );
     assert!(
         json_stdout.starts_with(
-            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":7,\"info\":6,\"warn\":0,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
+            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":7,\"info\":5,\"warn\":1,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
         ),
         "unexpected json key order: {json_stdout}"
     );
@@ -219,14 +219,14 @@ fn doctor_reports_healthy_installation_human_and_json_and_stays_read_only() {
         1
     );
     assert!(human.contains("audit hash chain verified (2 entries)"));
-    assert!(human.contains("summary: ok=7 info=6 warn=0 fail=0 strict=false passed"));
+    assert!(human.contains("summary: ok=7 info=5 warn=1 fail=0 strict=false passed"));
     assert!(!human.contains("ok   doctor"), "human lines are not padded");
     assert!(!human.trim_start().starts_with('{'));
 
-    // --strict without warnings still passes.
+    // Missing setup is a warning, so strict mode refuses.
     let out = run_doctor(&db, &["--strict"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("strict=true passed"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("strict=true failed"));
 
     // Every doctor run left the data directory byte-identical.
     assert_eq!(snapshot(dir.path()), before);
@@ -243,7 +243,21 @@ fn missing_database_fails_read_only_and_is_not_created() {
     assert_eq!(out.status.code(), Some(1));
     let report = report_of(&out);
     assert_eq!(report["passed"], false);
-    assert_eq!(report["summary"]["fail"], 9);
+    assert_eq!(report["summary"]["fail"], 8);
+    let setup = check_by_id(&report, "doctor.setup");
+    assert_eq!(setup["severity"], "warn");
+    assert_eq!(setup["detail"]["state"], "not_started");
+    assert_eq!(
+        setup["detail"]["missing_steps"],
+        serde_json::json!(impkeeper_storage::setup::SETUP_STEPS)
+    );
+    assert!(
+        setup["message"]
+            .as_str()
+            .expect("message")
+            .contains("setup.incomplete")
+    );
+    assert!(setup["remediation"].is_string());
     for id in [
         "doctor.schema_migrations",
         "doctor.sqlite_integrity",
@@ -437,7 +451,7 @@ fn authorized_live_calls_warn_and_strict_fails() {
             .expect("remediation")
             .contains("assert-live-calls-disabled")
     );
-    assert_eq!(report["summary"]["warn"], 1);
+    assert_eq!(report["summary"]["warn"], 2);
 
     let out = run(&["--json", "--strict"]);
     assert_eq!(out.status.code(), Some(1));
@@ -1085,7 +1099,7 @@ fn setup_check_reports_partial_and_activated_records_read_only() {
 
     let (code, check) = setup(&["--json"]);
     assert_eq!(code, Some(0));
-    assert_eq!(check["severity"], "info");
+    assert_eq!(check["severity"], "warn");
     assert_eq!(check["detail"]["state"], "not_started");
 
     let record = |step: &str| {

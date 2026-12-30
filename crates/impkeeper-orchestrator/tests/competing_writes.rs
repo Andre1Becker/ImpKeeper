@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+mod support;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -58,7 +59,9 @@ struct Fixture {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).unwrap()
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).unwrap();
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn setup() -> Fixture {
@@ -98,6 +101,7 @@ fn setup() -> Fixture {
     );
     let mut db =
         Database::open_migrated(&path, clock.as_ref(), &mut DeterministicRandom::new(4)).unwrap();
+    support::activate_database(&mut db);
     let redactor = Redactor::empty();
     db.create_task(PROJECT, TASK, clock.as_ref(), &redactor)
         .unwrap();
@@ -2044,10 +2048,15 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     let redactor = Redactor::empty();
     let mut db = Database::open(&path).unwrap();
     assert_eq!(db.schema_version().unwrap(), 8);
-    let claim = db
-        .claim_next_task(PROJECT, "worker", 30, &clock, &redactor)
-        .unwrap()
-        .unwrap();
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        (PROJECT, TASK),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     let fence = DelegationFence::from_claim(&claim).unwrap();
     db.start_delegation(fence, "legacy-writer", true, &clock)
         .unwrap();

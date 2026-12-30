@@ -4,6 +4,7 @@
 //! boundary; every assertion here is fixture evidence, never live provider
 //! evidence.
 
+mod support;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -89,7 +90,9 @@ fn fixed_clock() -> (Arc<FixedClock>, Arc<dyn Clock>) {
 
 fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn project_root(dir: &Path) -> PathBuf {

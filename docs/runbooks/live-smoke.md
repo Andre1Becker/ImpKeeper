@@ -264,7 +264,46 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    impkeeper audit-verify --db "$A"
    ```
 
-Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized owner-run `run`/`serve` invocation; keep its orchestrator database distinct from the seeding stores. `provider-consent revoke` with the corresponding account, model and version records `declined`; the primary route then refuses a new run with `consent_required` before connecting. The audit rows show intent, not completed seeding. If a command reports failure or durability uncertainty after audit admission, reconcile with `vault list`, `provider-consent list` and `broker-grant --list` before retrying. Existing service processes may have loaded a previous vault snapshot or failover configuration; restart before relying on changed seeding state.
+Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized owner-run `run`/`serve` invocation; keep its orchestrator database distinct from the seeding stores and bootstrap that database's setup record first (below). `provider-consent revoke` with the corresponding account, model and version records `declined`; the primary route then refuses a new run with `consent_required` before connecting. The audit rows show intent, not completed seeding. If a command reports failure or durability uncertainty after audit admission, reconcile with `vault list`, `provider-consent list` and `broker-grant --list` before retrying. Existing service processes may have loaded a previous vault snapshot or failover configuration; restart before relying on changed seeding state.
+
+### Bootstrap the run/serve state database (beta S1)
+
+`run` and `serve` claim no task and the registry creates no record until the operator state database has an activated setup record ([setup manifest bootstrap](setup-bootstrap.md)). The manifest records the seeded vault `$V` and passphrase file `$P` from step 1 and issues its own owner token file (or takes over an existing valid one). It has **no `[provider]` section**: the seeded route file, credential, consent, broker grant, CA certificate and vault stay untouched (setup writes a route only from a provider section). Prepare the project root first (`mkdir -p ~/impkeeper && cp -r fixtures/mvp/project-a ~/impkeeper/project-a` for the fixture project) or adjust the manifest root and the `--project-root` argument together.
+
+```bash
+set -C
+STATE="$HOME/.local/share/impkeeper/live-state"
+mkdir -p -- "$STATE"
+chmod 700 -- "$STATE"
+cat > "$STATE/setup.toml" <<EOF
+version = 1
+deployment_mode = "headless"
+activate = true
+
+[owner_authentication]
+enrollment_token_file = "$STATE/owner.token"
+
+[vault]
+file = "$V"
+passphrase_file = "$P"
+unlock_mode = "manual"
+
+[[agent_profiles]]
+name = "Helper"
+
+[[projects]]
+name = "Project A"
+root = "$HOME/impkeeper/project-a"
+policy_preset = "standard"
+agent_profile = "helper"
+EOF
+impkeeper setup --manifest "$STATE/setup.toml" \
+  --db "$STATE/orchestrator.sqlite" \
+  --audit-db "$STATE/setup-audit.db" > "$STATE/setup.json"
+impkeeper setup status --db "$STATE/orchestrator.sqlite"
+```
+
+The `--project` of the `run`/`serve` invocation must equal the manifest project slug (`project-a` here), and its `--project-root` must be the manifest project root (`$HOME/impkeeper/project-a`; adjust both for another layout). `setup status` reports `activated`; a repeat setup is refused as `already_activated`. An existing pre-S1 orchestrator database adopts with the same manifest matching its stored profile/project entries (same slug, name, root, `policy_preset`, `agent_profile`) and the seeded vault/passphrase; it keeps its tasks and events and does not replace the route, vault or certificates. A differing stored entry, wrong passphrase or invalid token is refused (`setup_conflict`, `setup_invalid: vault`, `invalid_path`), not bypassed.
 
 ## Stop and abort rules
 

@@ -1,6 +1,7 @@
 //! WP09 slice 4 acceptance tests: declarative hooks, agent templates and
 //! declarative workflows over the existing WP05 durable orchestrator.
 
+mod support;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,6 +98,7 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
     let mut orch =
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(13)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
+    support::activate_orchestrator(&mut orch);
     (orch, clock, db_path)
 }
 
