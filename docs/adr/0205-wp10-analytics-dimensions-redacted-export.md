@@ -1,6 +1,6 @@
 # ADR 0205 — WP10 analytics dimension attribution and redacted export
 
-- Status: proposed 2026-12-30 under the standing owner approval for beta D6 (WP10 + WP13 data side); telemetry contract 8; fixture-backed, implementation pending
+- Status: accepted with fixture evidence 2026-12-30 under the standing owner approval for beta D6 (WP10 + WP13 data side); telemetry contract 8; implemented in `ea92c8f`, implementation CI run 52727345978 green on all four jobs; independent review approved with all findings applied; fixture-backed, no live evidence
 - Decision scope: WP10 beta D6; telemetry contract 7 to 8. No migration (schema 50 unchanged), no event type, no writer change, no UI, analytics view contract or product API change.
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md#project-analytics-read-model-v4), [analytics view contracts](../contracts/analytics-view-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [beta routing](../work-plan/beta-routing.md), [ADR 0187](0187-wp10-project-analytics-read-model.md), [ADR 0204](0204-wp10-model-performance-registry.md)
 
