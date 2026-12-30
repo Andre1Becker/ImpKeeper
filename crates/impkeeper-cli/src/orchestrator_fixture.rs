@@ -561,12 +561,42 @@ impl MonotonicTick {
     }
 }
 
-fn new_orchestrator(
+// These scenarios own their state directory; do not seed the caller-supplied
+// crash worker database. That worker can only use an already activated store.
+fn require_disposable_path(
+    dir: &tempfile::TempDir,
     path: &Path,
-    clock: &FixedClock,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if path.parent() != Some(dir.path()) {
+        return Err("fixture activation requires a private disposable database".into());
+    }
+    Ok(())
+}
+
+fn seed_disposable_activation(
+    db: &mut Database,
+    clock: &dyn Clock,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if db.setup_record()?.is_none() {
+        let now = clock.now_unix_seconds();
+        for step in impkeeper_storage::setup::SETUP_STEPS {
+            db.complete_setup_step(step, &json!({"fixture": true}), now)?;
+        }
+        db.activate_setup(now)?;
+    }
+    Ok(())
+}
+
+fn new_orchestrator(
+    dir: &tempfile::TempDir,
+    path: &Path,
+    clock: &dyn Clock,
 ) -> Result<Orchestrator, Box<dyn std::error::Error>> {
+    require_disposable_path(dir, path)?;
     let mut random = DeterministicRandom::new(7);
-    Ok(Orchestrator::open(path, clock, &mut random)?)
+    let mut orch = Orchestrator::open(path, clock, &mut random)?;
+    seed_disposable_activation(orch.database_mut(), clock)?;
+    Ok(orch)
 }
 
 fn error_label<T>(result: Result<T, OrchestratorError>) -> String {
@@ -581,7 +611,7 @@ fn queue_leases() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("orchestrator.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-a", &clock, &redactor)?;
     orch.database_mut()
@@ -688,7 +718,8 @@ fn queue_leases() -> Result<Value, Box<dyn std::error::Error>> {
 fn crash_worker(db_path: &Path, receiver_path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(db_path, &clock)?;
+    let mut orch = Orchestrator::open(db_path, &clock, &mut DeterministicRandom::new(7))?;
+    orch.database().require_setup_activated()?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let claim = orch
@@ -756,6 +787,7 @@ fn restart_no_duplicate() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orchestrator.sqlite");
     let receiver_path = dir.path().join("receiver.sqlite");
+    drop(new_orchestrator(&dir, &db_path, &FixedClock::new(NOW))?);
     let exe = std::env::current_exe()?;
     let status = Command::new(exe)
         .args([
@@ -774,7 +806,7 @@ fn restart_no_duplicate() -> Result<Value, Box<dyn std::error::Error>> {
 
     let clock = FixedClock::new(NOW + 31);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let task_after_crash = orch.database().get_task(PROJECT, "task-1")?;
     let journal_after_crash = orch.database().get_journal("idem-1")?;
 
@@ -856,7 +888,7 @@ fn uninterrupted_baseline() -> Result<(u64, &'static str, usize), Box<dyn std::e
     let receiver_path = dir.path().join("baseline-receiver.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let claim = orch
@@ -919,7 +951,7 @@ fn controls_recovery() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("orchestrator.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     // Create and lease the stale-running task first so it owns the earliest
     // FIFO position and can be claimed without contending with another queued
     // task.
@@ -1304,7 +1336,7 @@ fn authority_blocks() -> Result<Value, Box<dyn std::error::Error>> {
     let approvals = env.approvals;
     let broker = env.broker;
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, clock)?;
     let cases = [
         "block-deadline",
         "block-budget",
@@ -1556,7 +1588,7 @@ fn run_journal_case(case: &JournalCase) -> Result<Value, Box<dyn std::error::Err
     let receiver_path = dir.path().join("receiver.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let payload = json!({"action": "journal-effect"});
@@ -1654,7 +1686,7 @@ fn steering_invalidation() -> Result<Value, Box<dyn std::error::Error>> {
     let approvals = env.approvals;
     let broker = env.broker;
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, clock)?;
     orch.database_mut()
         .create_task(PROJECT, "steer-target", clock, &redactor)?;
     orch.database_mut()
@@ -1888,7 +1920,7 @@ fn wait_revalidation() -> Result<Value, Box<dyn std::error::Error>> {
     let approvals = env.approvals;
     let broker = env.broker;
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, clock)?;
     let tasks = [
         "wait-clear",
         "wait-not-due",
@@ -2196,7 +2228,7 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
     let path = dir.path().join("orchestrator.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let claim = orch
@@ -2226,7 +2258,7 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
 
     clock.advance(31);
     drop(orch);
-    let mut orch = new_orchestrator(&path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &path, &clock)?;
     let interrupted_after_restart = orch.list_interrupted_delegations(PROJECT, &clock)?;
     let mut checks = HashMap::new();
     checks.insert("task-1".to_string(), TaskRevalidation::all_clear());
@@ -2348,7 +2380,7 @@ fn delegation_join() -> Result<Value, Box<dyn std::error::Error>> {
     let path = dir.path().join("orchestrator.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let claim = orch
@@ -2540,7 +2572,7 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
     } = security_environment(dir.path())?;
     let clock_ref = clock.as_ref();
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, clock_ref)?;
+    let mut orch = new_orchestrator(&dir, &db_path, clock_ref)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", clock_ref, &redactor)?;
     let claim = orch
@@ -3292,7 +3324,7 @@ fn delegation_evidence() -> Result<Value, Box<dyn std::error::Error>> {
     let path = dir.path().join("orchestrator.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &redactor)?;
     let claim = orch
@@ -3405,7 +3437,7 @@ fn delegation_evidence() -> Result<Value, Box<dyn std::error::Error>> {
         &redactor,
     )?;
     drop(orch);
-    let orch = new_orchestrator(&path, &clock)?;
+    let orch = new_orchestrator(&dir, &path, &clock)?;
     let exact = orch
         .read_checkpoint_with_evidence(PROJECT, TASK, committed.version)?
         .ok_or("checkpoint missing")?;
@@ -3441,7 +3473,7 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
     let db_path = dir.path().join("orchestrator.sqlite");
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "task-1", &clock, &redactor)?;
     let claim = orch
@@ -3841,7 +3873,7 @@ fn conflict_promotion() -> Result<Value, Box<dyn std::error::Error>> {
     let env = security_environment(dir.path())?;
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &redactor)?;
     let claim = orch
@@ -4054,7 +4086,7 @@ fn conflict_promotion() -> Result<Value, Box<dyn std::error::Error>> {
     let task_version_unchanged =
         orch.database().get_task(PROJECT, TASK)?.version == before_promotion;
     drop(orch);
-    let reopened = new_orchestrator(&db_path, &clock)?;
+    let reopened = new_orchestrator(&dir, &db_path, &clock)?;
     let durable_resolved = reopened
         .list_write_conflicts(PROJECT, TASK)?
         .first()
@@ -4185,7 +4217,7 @@ fn loop_detection() -> Result<Value, Box<dyn std::error::Error>> {
     let healthy_path = dir.path().join("healthy.sqlite");
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
 
     // Task 1: repeated failure, strategy change, resume and escalation.
     orch.database_mut()
@@ -4398,7 +4430,7 @@ fn loop_detection() -> Result<Value, Box<dyn std::error::Error>> {
     let osc_blocked = orch.database().get_task(PROJECT, OSC_TASK)?;
 
     // Task 3: slow healthy job in an isolated database with long heartbeats.
-    let mut healthy = new_orchestrator(&healthy_path, &clock)?;
+    let mut healthy = new_orchestrator(&dir, &healthy_path, &clock)?;
     healthy
         .database_mut()
         .create_task(PROJECT, HEALTHY_TASK, &clock, &redactor)?;
@@ -4453,7 +4485,7 @@ fn loop_detection() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Durable readback after reopening the main database.
     drop(orch);
-    let reopened = new_orchestrator(&db_path, &clock)?;
+    let reopened = new_orchestrator(&dir, &db_path, &clock)?;
     let stops = reopened.list_loop_stops(PROJECT, FAILURE_TASK)?;
     let outcomes = reopened.list_step_outcomes(PROJECT, FAILURE_TASK)?;
     let osc_stops = reopened.list_loop_stops(PROJECT, OSC_TASK)?;
@@ -4659,7 +4691,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let redactor = Redactor::empty();
     let canary_redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
 
     // Drift: an out-of-scope path and a non-goal tag block with findings.
     let mut claim = drift_task(&mut orch, DRIFT_TASK, None, &clock)?;
@@ -4875,7 +4907,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
         .map(|task| orch.database().get_task(PROJECT, task))
         .collect::<Result<_, _>>()?;
     drop(orch);
-    let mut reopened = new_orchestrator(&db_path, &clock)?;
+    let mut reopened = new_orchestrator(&dir, &db_path, &clock)?;
     clock.advance(7200);
     let mut receiver = LoopFixtureReceiver;
     let checks: HashMap<String, TaskRevalidation> = [DRIFT_TASK, STAGNANT_TASK, PROGRESS_TASK]
@@ -5056,7 +5088,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let clock = FixedClock::new(1_774_699_200);
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&dir.path().join("triggers.sqlite"), &clock)?;
+    let mut orch = new_orchestrator(&dir, &dir.path().join("triggers.sqlite"), &clock)?;
     let env = security_environment(dir.path())?;
     let approvals_before = env.approvals.list_pending().len();
     let grants_before = env.broker.list_grants().expect("list grants").len();
@@ -5208,7 +5240,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
 
     // DST transitions: spring-forward gap skipped, fall-back fires once earlier.
     let dst_clock = FixedClock::new(1_774_699_200);
-    let mut dst = new_orchestrator(&dir.path().join("dst.sqlite"), &dst_clock)?;
+    let mut dst = new_orchestrator(&dir, &dir.path().join("dst.sqlite"), &dst_clock)?;
     let spring = base(
         "spring",
         TriggerKind::Recurring,
@@ -5287,7 +5319,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Interval missed runs: skip and coalesce_one without a firing storm.
     let missed_clock = FixedClock::new(1_774_699_200);
-    let mut missed = new_orchestrator(&dir.path().join("missed.sqlite"), &missed_clock)?;
+    let mut missed = new_orchestrator(&dir, &dir.path().join("missed.sqlite"), &missed_clock)?;
     let skip_draft = base(
         "skip-trigger",
         TriggerKind::Interval,
@@ -5337,7 +5369,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Guards: window, deadline, budget refusal and cancellation.
     let guard_clock = FixedClock::new(1_774_699_200);
-    let mut guard = new_orchestrator(&dir.path().join("guards.sqlite"), &guard_clock)?;
+    let mut guard = new_orchestrator(&dir, &dir.path().join("guards.sqlite"), &guard_clock)?;
     let window_out = TriggerDraft {
         window_start: Some(600),
         window_end: Some(720),
@@ -5619,7 +5651,9 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
         Some(NOW + 3600),
     ))?;
 
+    require_disposable_path(&dir, &path)?;
     let mut orch = Orchestrator::open(&path, &clock, &mut DeterministicRandom::new(7))?;
+    seed_disposable_activation(orch.database_mut(), &clock)?;
     let schema_version = orch.database().schema_version()?;
 
     orch.database_mut()
@@ -6209,7 +6243,7 @@ fn session_handover() -> Result<Value, Box<dyn std::error::Error>> {
         .and_then(|model| model.capabilities.context_tokens);
     let _ = source_capacity;
 
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let schema_version = orch.database().schema_version()?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &redactor)?;
@@ -6533,7 +6567,7 @@ fn session_handover() -> Result<Value, Box<dyn std::error::Error>> {
     .all(|field| !combined.contains(field));
 
     drop(orch);
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let reopen_handovers = orch.list_handovers(PROJECT, TASK)?;
     let reopen_context = orch
         .context_snapshot(PROJECT, TASK, context_version)?
@@ -6871,7 +6905,7 @@ fn eta_values() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let canary = "fixture-eta-canary-wp05";
     let redactor = Redactor::new([canary])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
 
     // Unknown without a basis, then a deadline upper bound with exact labels.
     orch.database_mut()
@@ -7188,7 +7222,7 @@ fn eta_values() -> Result<Value, Box<dyn std::error::Error>> {
     // Persistence across reopen and replay.
     let stored_before = orch.task_eta(PROJECT, "eta-deadline")?;
     drop(orch);
-    let reopened = new_orchestrator(&db_path, &clock)?;
+    let reopened = new_orchestrator(&dir, &db_path, &clock)?;
     let stored_after = reopened.task_eta(PROJECT, "eta-deadline")?;
     let reopen_equal = stored_before == stored_after;
     let replayed_events = fixture_events(&reopened, "eta-deadline")?;
@@ -7361,7 +7395,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let canary = "fixture-quota-canary-wp06";
     let redactor = Redactor::new([canary])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
 
     // --- Quota snapshots and labels -------------------------------------
     let snapshot = orch.record_quota_snapshot(
@@ -7589,7 +7623,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
     // Two-connection race against one budget: exactly one reservation wins.
     let race_path = dir.path().join("race.sqlite");
     {
-        let mut setup = new_orchestrator(&race_path, &clock)?;
+        let mut setup = new_orchestrator(&dir, &race_path, &clock)?;
         setup.record_quota_snapshot(
             QuotaSnapshotDraft {
                 project_id: PROJECT,
@@ -7765,7 +7799,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Reopen: persisted waiting state and reason survive.
     drop(orch);
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let reopened = orch.database().get_task(PROJECT, "quota-wait-known")?;
     let wait_persisted = reopened.status == TaskStatus::WaitingForQuota
         && reopened.wait_reason.as_deref() == Some("quota")
@@ -8509,7 +8543,7 @@ fn quota_failover_integration() -> Result<Value, Box<dyn std::error::Error>> {
         approvals: env.approvals.as_ref(),
         broker: &env.broker,
     };
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let clear_refs = TaskAuthorityRefs::default();
     let requirements = RouteRequirements::default();
     let openai = fixture_route_candidate(ProviderKind::OpenAi, "acct-a", "gpt");
@@ -9095,7 +9129,7 @@ fn route_scope_policy() -> Result<Value, Box<dyn std::error::Error>> {
         "v1",
         ConsentDecision::Enabled,
     )?;
-    let mut orch = new_orchestrator(&db_path, clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, clock)?;
     let (gate_version, gate_epoch, gate_owner) =
         fixture_create_claim(&mut orch, clock, "gate-task")?;
     orch.database_mut()
@@ -9366,7 +9400,7 @@ fn health_clock_gates() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let canary = "fixture-health-clock-canary-wp06";
     let redactor = Redactor::new([canary])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let (version, epoch, owner) = fixture_create_claim(&mut orch, &clock, "gate-task")?;
     orch.record_quota_snapshot(
         QuotaSnapshotDraft {
@@ -9567,7 +9601,7 @@ fn cost_evidence() -> Result<Value, Box<dyn std::error::Error>> {
     let canary = "fixture-cost-evidence-canary-wp06";
     let redactor = Redactor::new([canary])?;
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "cost-task", &clock, &empty)?;
     let before = orch.database().get_task(PROJECT, "cost-task")?;
@@ -9772,7 +9806,7 @@ fn context_engine() -> Result<Value, Box<dyn std::error::Error>> {
     let canary = "fixture-context-engine-canary-wp07";
     let redactor = Redactor::new([canary])?;
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, "context-task", &clock, &empty)?;
     let before = orch.database().get_task(PROJECT, "context-task")?;
@@ -10180,7 +10214,7 @@ fn context_continuation() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &empty)?;
     orch.database_mut()
@@ -10519,7 +10553,7 @@ fn context_profiles_compression() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &empty)?;
     let task_before = orch.database().get_task(PROJECT, TASK)?;
@@ -10933,7 +10967,7 @@ fn context_cache_inspector() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(PROJECT, TASK, &clock, &empty)?;
     let task_before = orch.database().get_task(PROJECT, TASK)?;
@@ -11764,7 +11798,7 @@ fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(ALPHA, TASK, &clock, &empty)?;
     let task_before = orch.database().get_task(ALPHA, TASK)?;
@@ -12311,7 +12345,7 @@ fn knowledge_branches() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(ALPHA, "branch-task", &clock, &empty)?;
     let task_before = orch.database().get_task(ALPHA, "branch-task")?;
@@ -12570,7 +12604,7 @@ fn knowledge_lifecycle() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(ALPHA, "lifecycle-task", &clock, &empty)?;
     let task_before = orch.database().get_task(ALPHA, "lifecycle-task")?;
@@ -13197,7 +13231,7 @@ fn knowledge_retention() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(ALPHA, "retention-task", &clock, &empty)?;
     let task_before = orch.database().get_task(ALPHA, "retention-task")?;
@@ -13736,7 +13770,7 @@ fn knowledge_telemetry() -> Result<Value, Box<dyn std::error::Error>> {
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     orch.database_mut()
         .create_task(ALPHA, "telemetry-task", &clock, &empty)?;
     let task_before = orch.database().get_task(ALPHA, "telemetry-task")?;
@@ -14156,7 +14190,7 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("extension-registry.sqlite");
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let alpha = parse_package_snapshot(SKILL_ALPHA)?;
     let beta = parse_package_snapshot(SKILL_BETA)?;
     let global = parse_package_snapshot(SKILL_GLOBAL)?;
@@ -14658,7 +14692,7 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
 
     // A database holding only beta's data never contains alpha's canary.
     let beta_path = dir.path().join("only-beta.sqlite");
-    let mut only_beta = new_orchestrator(&beta_path, &clock)?;
+    let mut only_beta = new_orchestrator(&dir, &beta_path, &clock)?;
     only_beta.install_extension_package(
         &ExtensionInstallRequest {
             target: InstallTarget::Project(BETA),
@@ -14795,7 +14829,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("extension-lockfile.sqlite");
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let alpha = parse_package_snapshot(SKILL_ALPHA)?;
     let next = parse_package_snapshot(SKILL_ALPHA_NEXT)?;
     let beta = parse_package_snapshot(SKILL_BETA)?;
@@ -14994,7 +15028,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Tampered cache refuses atomically in a separate database.
     let tamper_path = dir.path().join("extension-lockfile-tamper.sqlite");
-    let mut tamper = new_orchestrator(&tamper_path, &clock)?;
+    let mut tamper = new_orchestrator(&dir, &tamper_path, &clock)?;
     tamper.cache_extension_package(&beta, "owner", &clock, &empty)?;
     let beta_lock = Lockfile {
         schema_version: 1,
@@ -15250,7 +15284,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
 
     // Successful rollback in a project without revoked access.
     let rollback_path = dir.path().join("extension-lockfile-rollback.sqlite");
-    let mut rollback_orch = new_orchestrator(&rollback_path, &clock)?;
+    let mut rollback_orch = new_orchestrator(&dir, &rollback_path, &clock)?;
     rollback_orch.cache_extension_package(&alpha, "owner", &clock, &empty)?;
     rollback_orch.cache_extension_package(&next, "owner", &clock, &empty)?;
     write_lock(
@@ -15469,7 +15503,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("extension-worker.sqlite");
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
 
     // Security environment with a fixture credential for project-alpha.
     let sec_clock = Arc::new(FixedClock::new(NOW));
@@ -16712,7 +16746,7 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("extension-workflow.sqlite");
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let sec = security_environment(dir.path())?;
 
     let hook_key = key("alpha-hook", "0.1.0");
@@ -17487,7 +17521,7 @@ fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
     let db_path = dir.path().join("extension-provenance.sqlite");
     let clock = FixedClock::new(NOW);
     let empty = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let alpha = parse_package_snapshot(SKILL_ALPHA)?;
     let beta = parse_package_snapshot(SKILL_BETA)?;
     let alpha_key = ExtensionKey {
@@ -18304,7 +18338,7 @@ fn handover_continuity() -> Result<Value, Box<dyn std::error::Error>> {
     };
     let pending_id = env.approvals.submit(pending_scope.clone(), None, false)?;
 
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &clock)?;
     let (_, _, _) = fixture_create_claim(&mut orch, &clock, REFUSED_TASK)?;
     let refused_initial = orch.database().get_task(PROJECT, REFUSED_TASK)?.version;
     let refused_stopped = orch.stop(
@@ -18863,7 +18897,9 @@ fn activity_achievements() -> Result<Value, Box<dyn std::error::Error>> {
     let redactor = Redactor::empty();
     let canary_redactor = Redactor::new([CANARY])?;
     let mut random = DeterministicRandom::new(17);
+    require_disposable_path(&dir, &db_path)?;
     let mut db = Database::open_migrated(&db_path, &clock, &mut random)?;
+    seed_disposable_activation(&mut db, &clock)?;
 
     let empty_page = db.achievement_page(PROFILE)?;
     let hidden_masked_before_unlock = empty_page.unlocked_count == 0
@@ -19186,7 +19222,7 @@ fn analytics_report() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("analytics-report.sqlite");
     let fixed = FixedClock::new(NOW);
-    let mut orch = new_orchestrator(&db_path, &fixed)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &fixed)?;
     let clock = TelemetryClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
@@ -19450,7 +19486,7 @@ fn performance_registry() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("performance-registry.sqlite");
     let fixed = FixedClock::new(NOW);
-    let mut orch = new_orchestrator(&db_path, &fixed)?;
+    let mut orch = new_orchestrator(&dir, &db_path, &fixed)?;
     let clock = TelemetryClock::new(NOW);
     let empty = Redactor::empty();
     let redactor = Redactor::new([CANARY])?;
@@ -19830,7 +19866,9 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
     let redactor = Redactor::new([CANARY])?;
     let empty = Redactor::empty();
     let mut random = DeterministicRandom::new(7);
+    require_disposable_path(&dir, &db_path)?;
     let mut orch = Orchestrator::open(&db_path, &clock, &mut random)?;
+    seed_disposable_activation(orch.database_mut(), &clock)?;
 
     // t0: queued task with its initial attempt.
     clock.at(NOW);
@@ -21039,7 +21077,9 @@ fn trace_evidence() -> Result<Value, Box<dyn std::error::Error>> {
     let redactor = Redactor::new([CANARY])?;
     let empty = Redactor::empty();
     let mut random = DeterministicRandom::new(7);
+    require_disposable_path(&dir, &db_path)?;
     let mut orch = Orchestrator::open(&db_path, &clock, &mut random)?;
+    seed_disposable_activation(orch.database_mut(), &clock)?;
 
     // t0: queued task with the initial attempt.
     clock.at(NOW);

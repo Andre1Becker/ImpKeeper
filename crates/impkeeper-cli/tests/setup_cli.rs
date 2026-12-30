@@ -268,25 +268,14 @@ fn a_second_run_is_refused_while_the_setup_lock_is_held() {
 fn a_stored_project_may_not_reach_the_secret_files_through_a_link() {
     let dir = fixture();
     let dir = dir.path();
-    let manifest = with_secrets_directory(dir);
-    json(&impkeeper(dir, &["migrate", "--db", "state.db"]));
-    json(&impkeeper(
-        dir,
-        &[
-            "profile",
-            "new",
-            "--db",
-            "state.db",
-            "--audit-db",
-            "audit.db",
-            "--name",
-            "Helper",
-        ],
-    ));
-    // Not listed in the manifest.
+    json(&setup(dir, &[]));
+    // Not listed in the upgrade manifest.
     std::fs::create_dir(dir.join("outer")).expect("dir");
-    std::fs::rename(dir.join("secrets"), dir.join("outer/secrets")).expect("move");
     json(&project_new(dir, "other", "outer"));
+    let db = rusqlite::Connection::open(dir.join("state.db")).expect("state");
+    remove_fixture_activation(&db);
+    let manifest = with_secrets_directory(dir);
+    std::fs::rename(dir.join("secrets"), dir.join("outer/secrets")).expect("move");
     // A link above the parent directory, which the store path check accepts.
     std::os::unix::fs::symlink("outer", dir.join("link")).expect("link");
     let linked = manifest.replace("\"secrets/", "\"link/secrets/");
@@ -468,8 +457,8 @@ fn setup_interrupted_at_every_step_resumes_without_initializing_again() {
         } else {
             assert_eq!(shown["state"], "partial", "{step}");
             assert!(shown["record"]["activated_at"].is_null(), "{step}");
-            refuses_new_profile(dir);
         }
+        refuses_new_profile(dir);
         assert_eq!(token_file.exists(), index >= 1, "{step}");
         assert_eq!(vault_file.exists(), index >= 2, "{step}");
         if let Some(token) = &token {
@@ -941,4 +930,127 @@ fn indexing_filters_are_shown_stored_and_compared_on_resume() {
     assert_eq!(json(&setup(dir, &[]))["state"], "activated");
     let listed = json(&impkeeper(dir, &["project", "list", "--db", "state.db"]));
     assert_eq!(listed["projects"][0]["indexing"], wanted);
+}
+
+#[test]
+fn operator_manifest_adopts_matching_legacy_state_but_never_implicitly_activates() {
+    let temp = fixture();
+    let dir = temp.path();
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    let path = dir.join("state.db");
+    let db = rusqlite::Connection::open(&path).expect("state");
+    // A disposable fixture with the shape of an already migrated legacy install:
+    // established configuration and files, but no first-run setup metadata.
+    remove_fixture_activation(&db);
+    impkeeper_storage::Database::open(&path)
+        .expect("legacy state")
+        .create_task_with_goal(
+            "app",
+            "retained-task",
+            "Fixture only",
+            &SystemClock,
+            &impkeeper_core::redaction::Redactor::empty(),
+        )
+        .expect("legacy queued task");
+    let work_snapshot =
+        || -> (i64, i64, String, i64) {
+            db.query_row(
+            "SELECT (SELECT count(*) FROM tasks), (SELECT count(*) FROM events), status, version
+             FROM tasks WHERE project_id = 'app' AND task_id = 'retained-task'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).expect("legacy work state")
+        };
+    let work_before = work_snapshot();
+    let token = std::fs::read(dir.join("owner.token")).expect("token");
+    let vault = std::fs::read(dir.join("vault.bin")).expect("vault");
+    let db_before = std::fs::read(&path).expect("state");
+    refuses_new_profile(dir);
+
+    let mismatch = MANIFEST.replace("name = \"App\"", "name = \"Different\"\nslug = \"app\"");
+    std::fs::write(dir.join("setup.toml"), mismatch).expect("manifest");
+    refused(&setup(dir, &[]), "setup_conflict: project app");
+    std::fs::write(dir.join("setup.toml"), MANIFEST).expect("manifest");
+    let plan = json(&setup(dir, &["--dry-run"]));
+    assert_eq!(plan["init_vault"], false);
+    assert_eq!(plan["issue_enrollment_token"], false);
+    assert_eq!(plan["create"]["projects"], serde_json::json!([]));
+    assert_eq!(plan["create"]["agent_profiles"], serde_json::json!([]));
+    assert_eq!(status(dir)["state"], "not_started");
+    assert_eq!(std::fs::read(&path).expect("unchanged state"), db_before);
+    refuses_new_profile(dir);
+
+    assert_eq!(json(&setup(dir, &[]))["state"], "activated");
+    assert_eq!(status(dir)["state"], "activated");
+    assert_eq!(
+        std::fs::read(dir.join("owner.token")).expect("same token"),
+        token
+    );
+    assert_eq!(
+        std::fs::read(dir.join("vault.bin")).expect("same vault"),
+        vault
+    );
+    let profiles: i64 = db
+        .query_row("SELECT count(*) FROM agent_profiles", [], |r| r.get(0))
+        .expect("profiles");
+    let projects: i64 = db
+        .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))
+        .expect("projects");
+    assert_eq!((profiles, projects), (1, 1));
+    assert_eq!(work_snapshot(), work_before);
+}
+
+fn remove_fixture_activation(db: &rusqlite::Connection) {
+    db.execute_batch("DELETE FROM setup_steps; DELETE FROM setup_record;")
+        .expect("remove setup metadata from fixture");
+}
+
+#[test]
+fn unattended_wrapper_previews_without_writes_and_never_replaces_a_manifest() {
+    let temp = fixture();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("demo")).expect("project root");
+    let wrapper =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/mvp/setup-bootstrap.sh");
+    let bootstrap = |extra: &[&str]| {
+        Command::new("bash")
+            .current_dir(dir)
+            .arg(&wrapper)
+            .args([
+                "--bin",
+                env!("CARGO_BIN_EXE_impkeeper"),
+                "--db",
+                "state.db",
+                "--audit-db",
+                "audit.db",
+                "--token-file",
+                "owner.token",
+                "--project",
+                "demo",
+                "--project-root",
+                "demo",
+                "--vault-file",
+                "vault.bin",
+                "--passphrase-file",
+                "vault.pass",
+                "--manifest",
+                "generated.toml",
+            ])
+            .args(extra)
+            .output()
+            .expect("start bootstrap")
+    };
+    let before = names(dir);
+    assert_eq!(json(&bootstrap(&["--dry-run"]))["dry_run"], true);
+    assert_eq!(names(dir), before);
+    std::fs::write(dir.join("generated.toml"), "operator-owned content")
+        .expect("sentinel manifest");
+    refused(&bootstrap(&[]), "existing manifest differs");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("generated.toml")).expect("manifest"),
+        "operator-owned content"
+    );
+    assert!(!dir.join("state.db").exists());
+    std::fs::remove_file(dir.join("generated.toml")).expect("remove sentinel");
+    assert_eq!(json(&bootstrap(&[]))["state"], "activated");
+    refused(&bootstrap(&[]), "already_activated");
 }

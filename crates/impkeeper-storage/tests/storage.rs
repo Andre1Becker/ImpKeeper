@@ -1,4 +1,5 @@
 use std::fs;
+mod support;
 use std::path::PathBuf;
 
 use impkeeper_core::DB_SCHEMA_VERSION;
@@ -27,7 +28,8 @@ fn open_db(dir: &tempfile::TempDir) -> (Database, FixedClock, std::path::PathBuf
     let path = dir.path().join("impkeeper.sqlite");
     let clock = FixedClock::new(NOW);
     let mut random = DeterministicRandom::new(42);
-    let db = Database::open_migrated(&path, &clock, &mut random).expect("open migrated");
+    let mut db = Database::open_migrated(&path, &clock, &mut random).expect("open migrated");
+    support::activate_setup(&mut db);
     (db, clock, path)
 }
 
@@ -687,6 +689,7 @@ fn migration_0004_backfills_initial_attempts_for_legacy_tasks() {
     let mut random = DeterministicRandom::new(42);
     let redactor = Redactor::empty();
     let mut db = Database::open_migrated(&path, &clock, &mut random).expect("upgrade");
+    support::activate_setup(&mut db);
     let attempts = db
         .list_attempts("project-a", "legacy-task")
         .expect("attempts");

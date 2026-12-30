@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -60,7 +61,10 @@ impl EffectReceiver for NoopReceiver {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn task_ref(project: &str, task: &str) -> EmergencyTaskRef {
@@ -1172,10 +1176,15 @@ fn schema_eleven_fails_closed_then_upgrades_without_backfill() {
             .is_none()
     );
     // Previous-schema paths keep working: claim and enabled trigger.
-    let claim = legacy
-        .claim_next_task(PROJECT, "worker", 30, &clock, &redactor)
-        .expect("claim")
-        .expect("legacy task claims");
+    let claim = support::legacy_claim(
+        &mut legacy,
+        &path,
+        (PROJECT, "legacy-task"),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     assert_eq!(claim.task.task_id, "legacy-task");
     assert_eq!(
         legacy

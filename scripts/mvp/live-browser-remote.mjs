@@ -169,6 +169,29 @@ async function main() {
     const provider = await start('python3', [path.join(repo, 'fixtures/mvp/fixture-provider.py'), '--addr', '127.0.0.1:18765', '--script', 'approval-then-citation'], log);
     providerArgs = ['--base-url', `http://${provider.ready.address}`, '--model', 'fixture-model', '--model-version', '1'];
   }
+  // Activate the run-local setup record before serve claims tasks. No
+  // [provider] section: the run-local route copy or loopback trio stays the route.
+  const setupArgs = [
+    path.join(repo, 'scripts/mvp/setup-bootstrap.sh'),
+    '--bin', bin,
+    '--db', path.join(run, 'service.sqlite'),
+    '--audit-db', path.join(run, 'audit.db'),
+    '--token-file', tokenFile,
+    '--project', 'project-a',
+    '--project-name', 'Project A',
+    '--project-root', path.join(run, 'project-a'),
+    '--manifest', path.join(run, 'setup.toml'),
+  ];
+  if (live) {
+    setupArgs.push('--route-file', routeCopy.file);
+  } else {
+    setupArgs.push(
+      '--vault-file', path.join(run, 'vault.bin'),
+      '--passphrase-file', path.join(run, 'vault.pass'),
+      '--create-passphrase',
+    );
+  }
+  execFileSync('bash', setupArgs, { stdio: ['ignore', 'ignore', 'inherit'] });
   // A quota or rate-limit wait must never be retried: stop the service at once.
   const guard = setInterval(() => {
     if (/waiting_for_quota|quota_exhausted|rate_limited/.test(log.join(''))) {
@@ -305,7 +328,8 @@ catch (e) { console.error(`FAIL after ${passed}: ${String(e.message).replace(/(e
 finally {
   console.log('run dir ' + run);
   // Remove secrets and credential copies; databases, logs and screenshot stay.
-  for (const f of ['key.pem', 'enroll.token', 'service.stop', 'stores/provider.vault', 'stores/vault.passphrase']) {
+  for (const f of ['key.pem', 'enroll.token', 'service.stop', 'vault.bin', 'vault.pass',
+    'stores/provider.vault', 'stores/vault.passphrase']) {
     rmSync(path.join(run, f), { force: true });
   }
   if (log.length) writeFileSync(path.join(run, 'service.log'), log.join(''));

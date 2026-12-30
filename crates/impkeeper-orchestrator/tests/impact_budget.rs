@@ -5,6 +5,7 @@
 //! second approval on the next crossing, and unchanged precedence of emergency
 //! stop, open conflict, schema mismatch and policy denial.
 
+mod support;
 use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -58,6 +59,7 @@ fn setup() -> Fixture {
     let clock = Arc::new(FixedClock::new(T));
     let mut orch = Orchestrator::open(&path, clock.as_ref(), &mut DeterministicRandom::new(7))
         .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
     let approvals = ApprovalStore::open_durable(
         &path,
         Box::new(SharedClock(clock.clone())),

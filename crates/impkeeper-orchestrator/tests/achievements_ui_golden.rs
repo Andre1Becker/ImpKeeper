@@ -7,6 +7,7 @@
 //!
 //! `UPDATE_ACHIEVEMENTS_GOLDEN=1 cargo test -p impkeeper-orchestrator --test achievements_ui_golden`
 
+mod support;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,10 @@ fn golden_path() -> PathBuf {
 }
 
 fn open(path: &Path, clock: &FixedClock) -> Database {
-    Database::open_migrated(path, clock, &mut DeterministicRandom::new(7)).expect("database")
+    let mut db =
+        Database::open_migrated(path, clock, &mut DeterministicRandom::new(7)).expect("database");
+    support::activate_database(&mut db);
+    db
 }
 
 fn empty() -> Redactor {

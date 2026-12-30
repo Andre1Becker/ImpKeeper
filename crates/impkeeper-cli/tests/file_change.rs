@@ -1,6 +1,8 @@
 //! Beta C1: `impkeeper file-change preview|apply|revert` production caller
 //! fixtures over a temporary worktree and SQLite database.
 
+mod support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -39,6 +41,7 @@ impl Fixture {
         let clock = FixedClock::new(now);
         let mut database =
             Database::open_migrated(&db, &clock, &mut DeterministicRandom::new(3)).expect("open");
+        support::activation::activate_database(&mut database);
         database
             .create_task(PROJECT, TASK, &clock, &Redactor::empty())
             .expect("task");

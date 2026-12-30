@@ -17,3 +17,14 @@ Use [Round 33](../round-33-decisions.md) and [Round 25](../round-25-decisions.md
 | S5 | [WP13](../packages/WP13-live-ui-dashboards.md) [WP01](../packages/WP01-foundation.md) | S2 S4 | Expose guarded step writes, review and activation over the shared contract. Reject stale steps and setup after activation; never echo credentials. |
 | S6 | [WP12](../packages/WP12-interface.md) [WP13](../packages/WP13-live-ui-dashboards.md) | S5 | Render first-connect resume, new project/profile, review, doctor and optional first task. Compare UI and CLI on partial and completed installs. [Accepted with fixture evidence](../packages/evidence/WP13/records-03.md#doctor-report-view-result). |
 | S7 | [WP01](../packages/WP01-foundation.md) [WP02](../packages/WP02-security-vault.md) [WP03](../packages/WP03-provider-adapters.md) | S6 | Finish read-only doctor coverage for vault, auth metadata, routes, consent and stop. Check strict exit codes, stable IDs and safe remedies without network or writes. |
+
+## Phase exit review
+
+**Blocked; no phase exit.** Evidence reviewed at `a8c7954`. Scope: H1–H4 and S1–S7 records only; one documentation session, zero provider calls or spend. Existing fixture and owner-run results are reused, not rerun.
+
+| Exit criterion | Evidence and remaining gap |
+|---|---|
+| Resumable first project (S1–S7) | [S1 activation boundary](../packages/evidence/WP01/records-03.md#s1-implementation--explicit-activation) is scoped to CLI/service task admission and project/profile creation. The [S6 evidence](../packages/evidence/WP13/records-03.md#doctor-report-view-result) uses mocked routes, and resume with the setup-issued token is refused; terminal resume is documented, not proof of first-connect browser resume. |
+| Policy-bound chat turn (H1–H4) | [H1/H2 loopback fixtures](../packages/evidence/WP18/chat-02.md#h2-proposal--one-bound-read-through-the-task-dispatcher) cover the request boundary, one confirmed bound read, and zero effects on refusal, denial, stop, stale approval or quota already exhausted at task creation. There is no quota recheck before execution or configured impact budget on this `serve` path in that evidence. The [H3 follow-up](../packages/evidence/WP18/chat-03.md#h3-follow-up-result) verifies denial after reload with fixtures. The [H4 owner run](../packages/evidence/WP18/records-02.md#live-evidence--h4-follow-up-across-restart-model-change-and-project-switch-2026-12-29) verifies restart, model change and project isolation on Mistral; it did not exercise tools, browser reload or cancel. |
+
+**Phase 1 remains blocked.** Reconcile the supported browser resume configuration and the H2 budget check from admission to dispatch before recording the exit. Those are outside the S1 delivery. The earlier H4 evidence is unchanged and not rerun.

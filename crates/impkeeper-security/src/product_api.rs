@@ -1429,6 +1429,7 @@ pub enum ProductControlError {
     InvalidTransition,
     MissingCheckpoint,
     Blocked,
+    SetupIncomplete,
     EmergencyStopActive,
     EmergencyStopNotReleased,
     InvalidBody,
@@ -1459,6 +1460,7 @@ impl ProductControlError {
             Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
             Self::MissingCheckpoint => PRODUCT_ERROR_MISSING_CHECKPOINT,
             Self::Blocked => PRODUCT_ERROR_CONTROL_BLOCKED,
+            Self::SetupIncomplete => PRODUCT_ERROR_SETUP_INCOMPLETE,
             Self::EmergencyStopActive => PRODUCT_ERROR_EMERGENCY_STOP_ACTIVE,
             Self::EmergencyStopNotReleased => PRODUCT_ERROR_EMERGENCY_STOP_NOT_RELEASED,
             Self::InvalidBody => PRODUCT_ERROR_INVALID_BODY,
@@ -1486,6 +1488,7 @@ impl ProductControlError {
             | Self::InvalidTransition
             | Self::MissingCheckpoint
             | Self::Blocked
+            | Self::SetupIncomplete
             | Self::EmergencyStopActive
             | Self::EmergencyStopNotReleased
             | Self::PinApprovalRequired
@@ -2058,6 +2061,7 @@ fn pin_approval_error(error: &ApprovalError) -> ProductControlError {
 
 fn map_control_error(error: StorageError) -> ProductControlError {
     match error {
+        StorageError::SetupIncomplete => ProductControlError::SetupIncomplete,
         // Contract-version-9 route-scope pin changes consume the canonical
         // approval and pass `pin_change_approved = true`; a storage
         // `pin_approval_required` refusal still maps to the fixed label as a
@@ -2102,6 +2106,16 @@ fn map_control_error(error: StorageError) -> ProductControlError {
     }
 }
 
+fn require_registry_activation(db: &Database) -> Result<(), ProductRegistryError> {
+    db.require_setup_activated().map_err(|error| match error {
+        StorageError::SetupIncomplete => ProductRegistryError {
+            status: 409,
+            label: PRODUCT_ERROR_SETUP_INCOMPLETE,
+        },
+        _ => REGISTRY_UNAVAILABLE,
+    })
+}
+
 impl ProductControlSource for StorageProductControl {
     fn registry_plan(
         &self,
@@ -2110,13 +2124,7 @@ impl ProductControlSource for StorageProductControl {
     ) -> Result<Value, ProductRegistryError> {
         let db = self.db.lock().map_err(|_| REGISTRY_UNAVAILABLE)?;
         // Q303: refused, and audited by the route, before anything is planned.
-        db.require_setup_activated().map_err(|error| match error {
-            StorageError::SetupIncomplete => ProductRegistryError {
-                status: 409,
-                label: PRODUCT_ERROR_SETUP_INCOMPLETE,
-            },
-            _ => REGISTRY_UNAVAILABLE,
-        })?;
+        require_registry_activation(&db)?;
         let now = self.clock.now_unix_seconds();
         Ok(match collection {
             RegistryCollection::Projects => {
@@ -2152,6 +2160,7 @@ impl ProductControlSource for StorageProductControl {
         draft: Value,
     ) -> Result<Value, ProductRegistryError> {
         let mut db = self.db.lock().map_err(|_| REGISTRY_UNAVAILABLE)?;
+        require_registry_activation(&db)?;
         let now = self.clock.now_unix_seconds();
         let (key, record) = match collection {
             RegistryCollection::Projects => (
@@ -2183,6 +2192,7 @@ impl ProductControlSource for StorageProductControl {
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
+        db.require_setup_activated().map_err(map_control_error)?;
         db.create_task_with_goal(
             project_id,
             task_id,

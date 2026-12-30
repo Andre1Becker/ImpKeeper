@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -125,7 +126,10 @@ impl PayloadRedactor for ExpandingRedactor {
 }
 
 fn open_orch(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(7)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(7))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create_task(orch: &mut Orchestrator, clock: &FixedClock, task: &str) {

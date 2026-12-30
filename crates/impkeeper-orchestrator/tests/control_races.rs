@@ -1,6 +1,7 @@
 //! Task controls that land from a second connection while the service runs a
 //! task (ADR 0158). None of them may end the service loop.
 
+mod support;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ fn fixture() -> Fixture {
     let db = dir.path().join("db.sqlite");
     let clock = FixedClock::new(NOW);
     let mut orch = Orchestrator::open(&db, &clock, &mut DeterministicRandom::new(7)).expect("open");
+    support::activate_orchestrator(&mut orch);
     orch.database_mut()
         .create_task("project-a", "t", &clock, &Redactor::empty())
         .expect("create");

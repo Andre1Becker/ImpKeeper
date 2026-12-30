@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+mod support;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Instant;
@@ -28,7 +29,9 @@ const GOAL: &str = "Read the current project's report and return a JSON citation
 
 fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
     let mut random = DeterministicRandom::new(7);
-    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+    let mut orch = Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create_task(orch: &mut Orchestrator, task: &str, clock: &dyn Clock, redactor: &Redactor) {

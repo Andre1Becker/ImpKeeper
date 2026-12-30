@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+mod support;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use impkeeper_core::clock::Clock;
@@ -43,7 +44,9 @@ impl Clock for StepClock {
 
 fn open_db(path: &Path, clock: &StepClock) -> Database {
     let mut random = DeterministicRandom::new(42);
-    Database::open_migrated(path, clock, &mut random).expect("open migrated database")
+    let mut db = Database::open_migrated(path, clock, &mut random).expect("open migrated database");
+    support::activate_setup(&mut db);
+    db
 }
 
 fn storage_label<T>(result: Result<T, StorageError>) -> &'static str {

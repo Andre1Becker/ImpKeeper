@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -104,6 +105,7 @@ fn fixture() -> (tempfile::TempDir, Database, FixedClock, ClaimedTask) {
         &mut DeterministicRandom::new(4),
     )
     .unwrap();
+    support::activate_database(&mut db);
     db.create_task("project", "task", &clock, &redactor)
         .unwrap();
     let claim = db
@@ -398,6 +400,7 @@ fn authority_fixture() -> (
         &mut DeterministicRandom::new(4),
     )
     .unwrap();
+    support::activate_database(&mut db);
     db.create_task("project", "task", clock.as_ref(), &Redactor::empty())
         .unwrap();
     let claim = db
@@ -1154,10 +1157,15 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
     let mut db = Database::open(&path).unwrap();
     db.create_task("project", "legacy-task", &clock, &redactor)
         .unwrap();
-    let claim = db
-        .claim_next_task("project", "worker", 30, &clock, &redactor)
-        .unwrap()
-        .unwrap();
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        ("project", "legacy-task"),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     let fence = fence(&claim);
     db.start_delegation(fence, "legacy-root", true, &clock)
         .unwrap();
@@ -1196,30 +1204,11 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
     clock.advance(31);
     db.reclaim_stale_lease("project", "legacy-task", &clock, &redactor)
         .unwrap();
-    assert!(
-        db.claim_next_task("project", "worker-2", 30, &clock, &redactor)
-            .unwrap()
-            .is_none(),
-        "schema-6 claim guard skips required started slots"
-    );
-    let interrupted = db.list_interrupted_delegations("project", &clock).unwrap();
-    assert_eq!(interrupted.len(), 1);
-    assert_eq!(interrupted[0].slot, "legacy-open");
-    assert_eq!(interrupted[0].depth, 1);
-    assert_eq!(interrupted[0].parent_slot, None);
-    db.reconcile_delegation(
-        "project",
-        "legacy-task",
-        "legacy-open",
-        DelegationState::Verified,
-        &clock,
-    )
-    .unwrap();
-    let reclaimed = db
-        .claim_next_task("project", "worker-2", 30, &clock, &redactor)
-        .unwrap()
-        .unwrap();
-    assert_eq!(reclaimed.task.task_id, "legacy-task");
+    // The pre-setup schema cannot claim; migrate and activate first.
+    assert!(matches!(
+        db.claim_next_task("project", "worker-2", 30, &clock, &redactor),
+        Err(StorageError::SetupIncomplete)
+    ));
     let applied = db.migrate(&clock).unwrap();
     assert_eq!(applied.len(), 45);
     assert_eq!(applied[0].name, "0007_nested_delegation");
@@ -1249,6 +1238,31 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
         db.schema_version().unwrap(),
         i64::from(impkeeper_core::DB_SCHEMA_VERSION)
     );
+    support::activate_database(&mut db);
+    assert!(
+        db.claim_next_task("project", "worker-2", 30, &clock, &redactor)
+            .unwrap()
+            .is_none(),
+        "claim guard skips required started slots"
+    );
+    let interrupted = db.list_interrupted_delegations("project", &clock).unwrap();
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0].slot, "legacy-open");
+    assert_eq!(interrupted[0].depth, 1);
+    assert_eq!(interrupted[0].parent_slot, None);
+    db.reconcile_delegation(
+        "project",
+        "legacy-task",
+        "legacy-open",
+        DelegationState::Verified,
+        &clock,
+    )
+    .unwrap();
+    let reclaimed = db
+        .claim_next_task("project", "worker-2", 30, &clock, &redactor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reclaimed.task.task_id, "legacy-task");
     for (slot, expected) in [
         ("legacy-root", DelegationState::Verified),
         ("legacy-open", DelegationState::Verified),
@@ -1335,10 +1349,15 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
     let mut db = Database::open(&path).unwrap();
     db.create_task("project", "task", &clock, &redactor)
         .unwrap();
-    let claim = db
-        .claim_next_task("project", "worker", 30, &clock, &redactor)
-        .unwrap()
-        .unwrap();
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        ("project", "task"),
+        "worker",
+        30,
+        &clock,
+        &redactor,
+    );
     let fence = fence(&claim);
     db.start_delegation(fence, "root", true, &clock).unwrap();
     assert!(

@@ -1,4 +1,8 @@
 use std::num::NonZeroU32;
+#[allow(dead_code)]
+#[path = "support/activation.rs"]
+mod activation;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -203,6 +207,7 @@ fn build_fixture(dir: &tempfile::TempDir) -> PathBuf {
     let clock = StepClock::new(T);
     let mut random = DeterministicRandom::new(42);
     let mut db = Database::open_migrated(&db_path, &clock, &mut random).expect("open migrated");
+    activation::activate_database(&mut db);
     let empty = Redactor::empty();
     let canary_redactor = Redactor::new([CANARY]).expect("canary redactor");
 
@@ -3611,6 +3616,7 @@ fn performance_registry_cli_prints_labelled_records_read_only_and_refuses_fail_c
     let empty = Redactor::empty();
     let mut db = Database::open_migrated(&db_path, &clock, &mut DeterministicRandom::new(42))
         .expect("open migrated");
+    activation::activate_database(&mut db);
     let finish = |db: &mut Database, task: &str, at: i64, completed: bool| {
         clock.at(now - 1_000);
         db.create_task(PROJECT, task, &clock, &empty)

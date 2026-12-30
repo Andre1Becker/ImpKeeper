@@ -839,15 +839,15 @@
     "setup": {
       "body": {
         "contract_version": 28,
-        "done_steps": [],
-        "missing_steps": [
+        "done_steps": [
           "deployment_mode",
           "owner_authentication",
           "vault",
           "agent_profiles",
           "projects"
         ],
-        "phase": "not_started"
+        "missing_steps": [],
+        "phase": "activated"
       },
       "content_type": "application/json",
       "status": 200

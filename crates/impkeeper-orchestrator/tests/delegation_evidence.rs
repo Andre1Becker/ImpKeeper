@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+mod support;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Instant;
@@ -45,7 +46,9 @@ fn claim(db: &mut Database, project: &str, task: &str, clock: &FixedClock) -> Cl
 }
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(1)).unwrap()
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(1)).unwrap();
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn host_id(n: u32) -> NonZeroU32 {
@@ -642,7 +645,15 @@ fn schema_seven_upgrade_preserves_started_and_verified_without_backfilling_evide
     let clock = FixedClock::new(100);
     let mut db = Database::open(&path).unwrap();
     assert_eq!(db.schema_version().unwrap(), 7);
-    let claim = claim(&mut db, PROJECT, TASK, &clock);
+    let claim = support::legacy_claim(
+        &mut db,
+        &path,
+        (PROJECT, TASK),
+        "worker",
+        30,
+        &clock,
+        &Redactor::empty(),
+    );
     let fence = DelegationFence::from_claim(&claim).unwrap();
     for slot in ["legacy-started", "legacy-verified", "legacy-reconciled"] {
         db.start_delegation(fence, slot, slot == "legacy-verified", &clock)

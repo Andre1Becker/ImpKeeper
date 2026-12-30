@@ -1,4 +1,5 @@
 use std::cell::Cell;
+mod support;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -59,7 +60,9 @@ impl EffectReceiver for CountingReceiver {
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
     let mut random = DeterministicRandom::new(4);
-    Orchestrator::open(path, clock, &mut random).unwrap()
+    let mut orch = Orchestrator::open(path, clock, &mut random).unwrap();
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn fixture() -> (

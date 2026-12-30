@@ -372,6 +372,10 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     let mut random = DeterministicRandom::new(17);
     let redactor = Redactor::empty();
     let mut writer = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    for step in impkeeper_storage::setup::SETUP_STEPS {
+        writer.complete_setup_step(step, &serde_json::json!({}), NOW)?;
+    }
+    writer.activate_setup(NOW)?;
     writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
     seed_golden_extensions(&db_path)?;
     let read_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;

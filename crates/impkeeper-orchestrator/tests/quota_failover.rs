@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+mod support;
 use std::path::{Path, PathBuf};
 
 use impkeeper_core::clock::FixedClock;
@@ -28,7 +29,10 @@ const NOW: i64 = 1_767_225_600;
 const CANARY: &str = "fixture-quota-canary-wp06";
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
-    Orchestrator::open(path, clock, &mut DeterministicRandom::new(5)).expect("open orchestrator")
+    let mut orch = Orchestrator::open(path, clock, &mut DeterministicRandom::new(5))
+        .expect("open orchestrator");
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn create(orch: &mut Orchestrator, clock: &FixedClock, task: &str) {
@@ -556,10 +560,15 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
     }
 
     // Previous-schema claim/checkpoint/finish paths keep working.
-    let claim = legacy
-        .claim_next_task(PROJECT, "worker", 3600, &legacy_clock, &redactor)
-        .unwrap()
-        .expect("legacy claim");
+    let claim = support::legacy_claim(
+        &mut legacy,
+        &path,
+        (PROJECT, "legacy-task"),
+        "worker",
+        3600,
+        &legacy_clock,
+        &redactor,
+    );
     assert_eq!(claim.task.task_id, "legacy-task");
     legacy
         .save_checkpoint(

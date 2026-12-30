@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+mod support;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -80,7 +81,9 @@ impl EffectReceiver for NoopReceiver {
 
 fn open(path: &Path, clock: &FixedClock) -> Orchestrator {
     let mut random = DeterministicRandom::new(4);
-    Orchestrator::open(path, clock, &mut random).unwrap()
+    let mut orch = Orchestrator::open(path, clock, &mut random).unwrap();
+    support::activate_orchestrator(&mut orch);
+    orch
 }
 
 fn fixture() -> (

@@ -17,6 +17,40 @@ impkeeper enrollment issue --token-file ~/.config/impkeeper/enroll.token
 
 `enrollment issue` creates the token file mode 0600 and prints only `token_file` and `issued`; retrieve it for the `X-Enrollment-Token` header with `impkeeper enrollment show --token-file ~/.config/impkeeper/enroll.token` (prints `enrollment_token`). Rotate it while the service is stopped with `impkeeper enrollment reissue --token-file ~/.config/impkeeper/enroll.token`, then start the service again (a running service keeps its startup token; a running `--api-write` instance offers the admin enrollment routes below). Optionally add `--api-enrollment-token-store ~/.local/share/impkeeper/enroll-store.sqlite` to a `--api-write` invocation: the durable store keeps only SHA-256 token hashes across restarts, and the admin routes `GET /api/v1/admin/device-enrollments` (owner session, counts only) and `POST /api/v1/admin/device-enrollments/reissue` (owner, body `{}`) report the token counts and revoke pending tokens while issuing one fresh one; without the flag the accepted in-memory behavior is unchanged and the status route answers `503 {"error":"source_unavailable"}`.
 
+Before either serve invocation, bootstrap the setup record for `~/.local/share/impkeeper/service.sqlite` with a version 1 setup manifest (see [setup manifest bootstrap](setup-bootstrap.md)); `serve`/`run` claim no task and the registry creates no record until activation. The manifest names the existing token file above, a vault and a passphrase file (create a random passphrase file mode 0600 for a new vault; use the existing passphrase file for an existing vault), one agent profile and the `~/impkeeper/project-a` project. It has **no `[provider]` section** (a loopback `--base-url` trio or an existing `--provider-route` stays the route; existing vault, passphrase, route and certificates are left untouched):
+
+```bash
+python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/.config/impkeeper/vault.pass
+chmod 600 ~/.config/impkeeper/vault.pass
+cat > ~/.config/impkeeper/setup.toml <<EOF
+version = 1
+deployment_mode = "headless"
+activate = true
+
+[owner_authentication]
+enrollment_token_file = "$HOME/.config/impkeeper/enroll.token"
+
+[vault]
+file = "$HOME/.local/share/impkeeper/vault.bin"
+passphrase_file = "$HOME/.config/impkeeper/vault.pass"
+unlock_mode = "manual"
+
+[[agent_profiles]]
+name = "Helper"
+
+[[projects]]
+name = "Project A"
+root = "$HOME/impkeeper/project-a"
+policy_preset = "standard"
+agent_profile = "helper"
+EOF
+impkeeper setup --manifest ~/.config/impkeeper/setup.toml \
+  --db ~/.local/share/impkeeper/service.sqlite \
+  --audit-db ~/.local/share/impkeeper/audit.db > ~/.local/share/impkeeper/setup.json
+```
+
+The existing token file is taken over unchanged; `impkeeper setup status --db ~/.local/share/impkeeper/service.sqlite` reports `activated` (a repeat setup is `already_activated`). An existing pre-S1 installation uses the same manifest matching its stored profile/project and existing vault/passphrase paths; a mismatch is refused (`setup_conflict`, `setup_invalid: vault`), not bypassed.
+
 ## 2. Unix-socket mode
 
 ```bash

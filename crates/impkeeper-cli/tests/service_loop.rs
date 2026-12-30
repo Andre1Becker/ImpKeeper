@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -193,6 +195,7 @@ fn copy_fixture_project(name: &str, dest: &std::path::Path) {
 fn cli_serve_seed_completes_prints_ticks_and_summary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
+    support::activation::activate_db(&db);
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
         FixtureResponse::sse(CITATION_TURN.to_vec()),
@@ -271,6 +274,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
 fn cli_serve_stop_file_requests_graceful_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
+    support::activation::activate_db(&db);
     let stop_file = dir.path().join("service.stop");
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
@@ -319,6 +323,7 @@ fn cli_serve_stop_file_requests_graceful_shutdown() {
 fn cli_serve_restart_after_kill_resumes_without_task_arguments() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
+    support::activation::activate_db(&db);
 
     // Server 1 answers provider turn 1 and holds turn 2 open long enough for
     // the service to be killed after the durable verified read.
@@ -512,6 +517,7 @@ fn cli_serve_goal_missing_head_reports_busy_ticks_and_tick_limit() {
         .output()
         .expect("migrate");
     assert!(migrate.status.success(), "migrate failed");
+    support::activation::activate_db(&db);
     {
         let conn = rusqlite::Connection::open(&db).expect("open db");
         conn.execute(
@@ -566,6 +572,7 @@ fn cli_serve_active_emergency_stop_reports_busy_ticks_and_tick_limit() {
         .output()
         .expect("migrate");
     assert!(migrate.status.success(), "migrate failed");
+    support::activation::activate_db(&db);
     {
         let conn = rusqlite::Connection::open(&db).expect("open db");
         conn.execute(
@@ -604,6 +611,7 @@ fn cli_serve_active_emergency_stop_reports_busy_ticks_and_tick_limit() {
 fn cli_serve_completes_without_approval_or_resume_by_default() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
+    support::activation::activate_db(&db);
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
         FixtureResponse::sse(CITATION_TURN.to_vec()),

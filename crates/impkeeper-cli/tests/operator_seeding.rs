@@ -2,6 +2,8 @@
 //! `impkeeper provider-consent` (runner contract version 21, ADR 0139),
 //! including the end-to-end CLI-only seeding of a `--provider-route` run.
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -1306,6 +1308,7 @@ fn cli_only_seeding_runs_provider_route_to_cited_answer() {
         Some(true),
         &mut transcript,
     );
+    support::activation::activate_db(&db);
     let out = cli(&run_args(&db, &root, &route_file));
     transcript.record(&out);
     let (connections, requests) = server.finish();
@@ -1396,6 +1399,7 @@ fn cli_seeded_route_without_or_after_revoked_consent_fails_without_http() {
         let mut transcript = Transcript::default();
         let (seed, route_file, _grant_store) =
             seed_route_with_cli(dir.path(), server.port, &cert_pem, consent, &mut transcript);
+        support::activation::activate_db(&db);
         let out = cli(&run_args(&db, &root, &route_file));
         transcript.record(&out);
         let (connections, requests) = server.finish();

@@ -7661,6 +7661,13 @@ mod tests {
             Database::open_migrated(db_path, clock, &mut random).unwrap()
         }
 
+        fn activate_fixture(writer: &mut Database) {
+            for step in impkeeper_storage::setup::SETUP_STEPS {
+                writer.complete_setup_step(step, &json!({}), NOW).unwrap();
+            }
+            writer.activate_setup(NOW).unwrap();
+        }
+
         fn start_product_server(
             clock: Arc<FixedClock>,
             product: Arc<dyn ProductDataSource>,
@@ -13256,7 +13263,7 @@ mod tests {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
-            let writer = open_writer(&clock, &db_path, 53);
+            let mut writer = open_writer(&clock, &db_path, 53);
             let (server, cert_dir, audit_dir) =
                 start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
             let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
@@ -13279,6 +13286,28 @@ mod tests {
                 let (status, _, response) = owner.send_raw("POST", path, &[], body.as_bytes());
                 (status, serde_json::from_slice::<Value>(&response).unwrap())
             };
+            let task_path = "/api/v1/projects/project-a/tasks";
+            let task = r#"{"task_id":"early-task","goal":"Fixture only"}"#;
+            for (path, body) in [
+                ("/api/v1/projects", project.as_str()),
+                ("/api/v1/agent-profiles", r#"{"name":"Helper"}"#),
+                (task_path, task),
+            ] {
+                assert_eq!(
+                    post(&mut owner, path, body),
+                    (409, json!({"error":"setup.incomplete"})),
+                    "{path}"
+                );
+            }
+            assert!(!writer.has_project("app").unwrap());
+            assert!(!writer.has_agent_profile("helper").unwrap());
+            assert!(writer.list_tasks("project-a").unwrap().is_empty());
+            assert!(!root.exists());
+            activate_fixture(&mut writer);
+            let (status, body) = post(&mut owner, task_path, task);
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(writer.list_tasks("project-a").unwrap().len(), 1);
+
             let (status, body) = post(&mut owner, "/api/v1/projects", &project);
             assert_eq!(
                 (status, body),
@@ -13724,7 +13753,8 @@ mod tests {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
-            let writer = open_writer(&clock, &db_path, 48);
+            let mut writer = open_writer(&clock, &db_path, 48);
+            activate_fixture(&mut writer);
             let (server, cert_dir, audit_dir) =
                 start_product_control_server(Arc::clone(&clock), &db_path, &[]);
             let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
@@ -13890,7 +13920,8 @@ mod tests {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
-            let writer = open_writer(&clock, &db_path, 61);
+            let mut writer = open_writer(&clock, &db_path, 61);
+            activate_fixture(&mut writer);
             let (server, cert_dir, audit_dir) =
                 start_product_control_server(Arc::clone(&clock), &db_path, &[]);
             let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
@@ -14098,7 +14129,8 @@ mod tests {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
-            let writer = open_writer(&clock, &db_path, 71);
+            let mut writer = open_writer(&clock, &db_path, 71);
+            activate_fixture(&mut writer);
             let (server, cert_dir, audit_dir) =
                 start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
             let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
@@ -14224,6 +14256,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db_path = dir.path().join("product.sqlite");
             let mut writer = open_writer(&clock, &db_path, 53);
+            activate_fixture(&mut writer);
             writer
                 .create_task("project-b", "task-b", clock.as_ref(), &Redactor::empty())
                 .unwrap();
