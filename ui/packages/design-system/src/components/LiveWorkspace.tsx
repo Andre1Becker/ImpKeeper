@@ -493,13 +493,15 @@ export function LiveWorkspace({
           endSessionRef.current(label);
         }
       }
-      return {
-        ok: response.ok,
+      // The body was consumed above; rebuild a real Response so the client
+      // keeps the exact status, headers and text without a cast. Null-body
+      // statuses cannot carry a body in a Response.
+      const nullBody =
+        response.status === 204 || response.status === 205 || response.status === 304;
+      return new Response(nullBody ? null : new TextEncoder().encode(text), {
         status: response.status,
         headers: response.headers,
-        body: null,
-        text: async () => text,
-      } as unknown as Response;
+      });
     },
     [fetchImpl],
   );
