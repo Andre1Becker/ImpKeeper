@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 53`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 54`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 50 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 53, 2026-12-30, [ADR 0202](../adr/0202-wp08-scoped-retrieval-extension-activation.md): scoped retrieval with activation-gated extension content wrapper plus knowledge contract 7 (schema 50 unchanged) |
+| Latest change | Version 54, 2026-12-30: fixed `mcp_oversize` extension MCP failure reason label for oversized tool output plus extension contract 7 (schema 50 unchanged) |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -30,6 +30,8 @@ Version 41 adds the trusted-host release check from [ADR 0166](../adr/0166-wp02-
 Version 52 adds the thin WP08 experience wrappers `Orchestrator::resolve_experience_verification` and `Orchestrator::apply_experience_decay` over `impkeeper-storage::knowledge` under the [project knowledge contract](project-knowledge-contracts.md) version 6 and [ADR 0201](../adr/0201-wp08-experience-memory.md), with migration `0050_knowledge_experience.sql` (schema 50) and the experience retrieval skip counters returned by the existing search wrappers; storage labels and validation order stay owned by the project knowledge contract.
 
 Version 53 adds the thin WP08/WP09 wrapper `Orchestrator::search_project_knowledge_with_activated_extension` over `impkeeper-storage::extensions` under the [project knowledge contract](project-knowledge-contracts.md) version 7 and [ADR 0202](../adr/0202-wp08-scoped-retrieval-extension-activation.md): it runs the WP08 scope-before-search retrieval first and then loads WP09 extension instruction content only for an active, project/task-matching activation, withholding content with `withheld_reason = "extension_not_active"` on inactive, deactivated, revoked, disabled, non-activatable or advisory-revoked installs. Schema 50 is unchanged (no migration, no new event type) and the [extension contract](extension-contracts.md) stays at version 6.
+
+Version 54 maps an oversized extension MCP tool result (`McpError::Oversize`, above the runtime 16 KiB text cap) to the fixed `failed`/`mcp_oversize` health and call reason label instead of `mcp_schema_invalid`, under the [extension contract](extension-contracts.md) version 7 (no schema, migration, event or API change; beta D3).
 
 ## Schema and lifecycle
 
@@ -285,7 +287,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | 15–19, 35, 38 | `impkeeper-orchestrator::failover`, `impkeeper-orchestrator::route_policy`, `impkeeper-orchestrator::health`, `impkeeper-orchestrator::telemetry` over `impkeeper-storage::failover`, `impkeeper-storage::route_policy`, `impkeeper-storage::health`, `impkeeper-storage::telemetry` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 20–24, 35 | `impkeeper-orchestrator::context` over `impkeeper-storage::context_engine`, `impkeeper-storage::context_handover`, `impkeeper-storage::context_profiles`, `impkeeper-storage::context_inspector` |
 | [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 7` | 25–29, 52, 53 | `impkeeper-orchestrator::knowledge` over `impkeeper-storage::knowledge`, `impkeeper-storage::knowledge_boundary`, `impkeeper-storage::knowledge_telemetry`, `impkeeper-storage::extensions` (activation-gated instruction load) |
-| [Extensions](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 30–34, 36 | `impkeeper-orchestrator::extensions` over `impkeeper-storage::extensions`, `impkeeper-storage::extensions_hooks`, `impkeeper-storage::extensions_workflows`, `impkeeper-storage::extensions_provenance` |
+| [Extensions](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 7` | 30–34, 36, 54 | `impkeeper-orchestrator::extensions` over `impkeeper-storage::extensions`, `impkeeper-storage::extensions_hooks`, `impkeeper-storage::extensions_workflows`, `impkeeper-storage::extensions_provenance` |
 
 ### Session handover and ETA
 
@@ -316,7 +318,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 - `Orchestrator::run_extension_worker`, `check_extension_mcp_health` and `call_extension_mcp_tool` are the only paths that cross the WP04 `run_process_worker` and `McpClient` boundaries.
 - `Orchestrator::dispatch_extension_workflow_node`, `cancel_extension_workflow` and `finish_extension_workflow` are the only composed workflow paths. They reuse only existing WP05 primitives: durable task creation, `claim_next_task` lease proof validated for both node dispatch and node finish, `mark_waiting` with `WaitReason::Approval` plus WP02 `evaluate_authority`, the existing checkpoint writer and `finish_task`. `start_extension_workflow` records an initial step-0 workflow checkpoint in the same immediate transaction as the task, run and node rows. There is no second scheduler, and the composed calls sequence the task transition and the workflow storage step as two durable retry-reconciled steps. Hook and template validation use the fixed `extension_hook_*` and `extension_template_*` labels.
 - Extension approval references are verified against the WP02 `ApprovalStore` through the host-scoped `ExtensionAuthority`, with the canonical scope `tool = "extension"`, `task_id = "extension"`, `risk = RiskTier::R3Sensitive`.
-- Fixtures: `fixtures/extensions/*.json`, including `fixtures/extensions/skill_alpha_next.json` and `fixtures/extensions/lockfile_alpha.json`.
+- Fixtures: `fixtures/extensions/*.json`, including `fixtures/extensions/skill_alpha_next.json`, `fixtures/extensions/lockfile_alpha.json` and `fixtures/extensions/lockfile_pinned_third_party.json`.
 
 ## Fixture scenarios
 

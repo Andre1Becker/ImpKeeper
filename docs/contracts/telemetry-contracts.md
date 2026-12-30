@@ -318,10 +318,10 @@ This contract integrates the recorded boundary telemetry of WP05–WP09. The pac
 
 | Package contract | Current package version | Telemetry versions | Storage and orchestrator modules |
 |---|---|---|---|
-| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 53` | 1 | `impkeeper-storage::task_telemetry` reads `tasks`, `events`, `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`; `impkeeper-orchestrator::telemetry` |
+| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 54` | 1 | `impkeeper-storage::task_telemetry` reads `tasks`, `events`, `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`; `impkeeper-orchestrator::telemetry` |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | 1 | `cost_evidence_recorded` events with their strict 16-key payload, `route_selection_explanations` and `failover_decisions` `selected_effort` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 7` | 1, 5 | `context_cache_observations` labelled rows; active `context_compression_signals` project signals and `context_compression_saturations` markers applying to the task counted by `compression_signals` |
-| [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 1 | `extension_worker_runs` task-scoped timeout count |
+| [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 7` | 1 | `extension_worker_runs` task-scoped timeout count |
 
 - **WP05 (orchestrator, [orchestrator contract](orchestrator-contracts.md)):** consumes the task row, event ledger, attempts, delegation slots, handovers, step outcomes, route-selection explanations and failover decisions through their existing persisted shapes; no WP05 contract, event or schema change.
 - **WP05 provider turns ([ADR 0163](../adr/0163-wp10-provider-token-usage-evidence.md)):** the headless runner writes the `provider_reported` token evidence this report reads, with `unknown` cost; the rule is in the [runner contract](runner-execution-contracts.md#provider-token-usage-evidence).
