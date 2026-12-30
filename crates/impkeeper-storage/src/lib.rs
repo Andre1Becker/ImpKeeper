@@ -143,7 +143,7 @@ pub use extensions::{
     ExtensionUpdatePreview, ExtensionUpdatePreviewRequest, ExtensionWorkerCompletion,
     ExtensionWorkerPlan, ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget,
     MAX_EXTENSION_ACTOR_CHARS, MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST,
-    MAX_EXTENSION_PROJECT_CHARS, MAX_EXTENSION_REASON_CHARS,
+    MAX_EXTENSION_PROJECT_CHARS, MAX_EXTENSION_REASON_CHARS, ScopedExtensionRetrieval,
 };
 pub use file_changes::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, MAX_FILE_CHANGE_BYTES,

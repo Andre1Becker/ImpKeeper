@@ -50,6 +50,8 @@ use impkeeper_extensions::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+use impkeeper_knowledge::{SearchRequest, SearchResponse};
+
 use crate::db::Database;
 use crate::error::StorageError;
 use crate::orchestrator::table_exists;
@@ -834,6 +836,17 @@ pub struct ExtensionInstructions {
     /// Markdown after the frontmatter fence. Data only; never executed.
     pub instructions: String,
     pub estimated_tokens: u32,
+}
+
+/// Scope-checked retrieval paired with activation-gated extension content.
+/// `extension` is `None` and `withheld_reason` is `Some("extension_not_active")`
+/// whenever the extension is inactive, deactivated, revoked, disabled,
+/// non-activatable or advisory-revoked for the request context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedExtensionRetrieval {
+    pub retrieval: SearchResponse,
+    pub extension: Option<ExtensionInstructions>,
+    pub withheld_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4111,6 +4124,49 @@ impl Database {
             estimated_tokens: estimate_tokens(instructions.len()),
             instructions,
         })
+    }
+
+    /// Runs WP08 scope-before-search retrieval first and then loads the
+    /// extension instruction body only when the request context names the same
+    /// project and task and an active, unrevoked, in-scope activation covers
+    /// it. A foreign or unknown project key fails `extension_not_found` before
+    /// any body is read; an inactive, deactivated, revoked, disabled,
+    /// non-activatable or advisory-revoked extension yields zero content with
+    /// `withheld_reason = Some("extension_not_active")`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_project_knowledge_with_activated_extension(
+        &mut self,
+        request: &SearchRequest,
+        changed_paths: &[String],
+        context: &ScopeContext,
+        key: &ExtensionKey<'_>,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ScopedExtensionRetrieval, StorageError> {
+        let retrieval = self.search_project_knowledge_with_scorer(request, changed_paths, None)?;
+        validate_context(context)?;
+        validate_key(key)?;
+        validate_actor(actor)?;
+        if context.project_id != request.scope.project_id
+            || context.task_id != request.scope.task_id
+        {
+            return Err(ext_error("extension_scope_invalid"));
+        }
+        self.get_extension_install(&context.project_id, key)?;
+        match self.load_extension_instructions(context, key, actor, clock, redactor) {
+            Ok(extension) => Ok(ScopedExtensionRetrieval {
+                retrieval,
+                extension: Some(extension),
+                withheld_reason: None,
+            }),
+            Err(StorageError::Extension("extension_not_active")) => Ok(ScopedExtensionRetrieval {
+                retrieval,
+                extension: None,
+                withheld_reason: Some("extension_not_active"),
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     /// Bounded ascending audit page of the calling project (1..=256).

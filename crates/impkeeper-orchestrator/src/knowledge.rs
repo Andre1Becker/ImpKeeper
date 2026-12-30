@@ -8,6 +8,7 @@
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::PayloadRedactor;
+use impkeeper_extensions::ScopeContext;
 use impkeeper_knowledge::{
     IndexTelemetryDraft, IndexTelemetryRecord, KnowledgeFlagRecord, KnowledgeRecord,
     KnowledgeTelemetrySummary, ProjectSnapshot, RetrievalTelemetryDraft, RetrievalTelemetryRecord,
@@ -15,13 +16,13 @@ use impkeeper_knowledge::{
 };
 use impkeeper_storage::{
     AggregateExportOutcome, AggregateExportRequest, BoundarySettingsDraft, BoundarySettingsRecord,
-    ExperienceDecayOutcome, ExperienceVerification, FreshnessOutcome, GlobalPromotionResolution,
-    IndexScopeState, IndexSnapshotOutcome, KnowledgeDeletion, KnowledgeRecordDraft,
-    KnowledgeReviewResolution, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow,
-    ProjectDeletionOutcome, ProjectExportOutcome, PromotionOutcome, PromotionRequestRow,
-    PruneOutcome, QuarantinedRecord, RebuildOutcome, RetentionPolicyDraft, RetentionPolicyRecord,
-    RetentionPurgeOutcome, ReviewOutcome, ReviewRequestRow, TelemetryPruneDraft,
-    TelemetryPruneOutcome,
+    ExperienceDecayOutcome, ExperienceVerification, ExtensionKey, FreshnessOutcome,
+    GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome, KnowledgeDeletion,
+    KnowledgeRecordDraft, KnowledgeReviewResolution, PreferenceCapture, PreferenceCaptureOutcome,
+    PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome, PromotionOutcome,
+    PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome, RetentionPolicyDraft,
+    RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome, ReviewRequestRow,
+    ScopedExtensionRetrieval, TelemetryPruneDraft, TelemetryPruneOutcome,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -151,6 +152,28 @@ impl Orchestrator {
         Ok(self
             .db
             .search_project_knowledge_with_scorer(request, changed_paths, semantic_scorer)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_project_knowledge_with_activated_extension(
+        &mut self,
+        request: &SearchRequest,
+        changed_paths: &[String],
+        context: &ScopeContext,
+        key: &ExtensionKey<'_>,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ScopedExtensionRetrieval, OrchestratorError> {
+        Ok(self.db.search_project_knowledge_with_activated_extension(
+            request,
+            changed_paths,
+            context,
+            key,
+            actor,
+            clock,
+            redactor,
+        )?)
     }
 
     pub fn knowledge_flags(

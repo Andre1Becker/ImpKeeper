@@ -46,3 +46,40 @@ Real third-party execution, Git/registry fetching, MCP network calls, UI or prod
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only, no live provider calls, no paid services; one independent review.
+
+### Implemented changes and local evidence (worktree, uncommitted on proposal `ef8bf33`)
+
+| Area | Change |
+|---|---|
+| Storage integration (`crates/impkeeper-storage/src/{extensions.rs,lib.rs}`) | New `Database::search_project_knowledge_with_activated_extension(request, changed_paths, context, key, actor, clock, redactor)` returning `ScopedExtensionRetrieval { retrieval, extension, withheld_reason }`. Fixed order: `search_project_knowledge_with_scorer` runs first (knowledge schema, project identity, opt-out, scope-before-search and quarantine/skip counts), then extension context/key/actor validation, context project and optional task equality with the search scope (`extension_scope_invalid`), install visibility pre-check `get_extension_install` (`extension_not_found` before any body read), then `load_extension_instructions` activation resolution and fail-closed redaction. Active returns `ExtensionInstructions`; inactive/deactivated/revoked-scope/disabled/non-activatable/advisory-revoked returns `extension: None` with `withheld_reason = Some("extension_not_active")` and the existing refusal audit row; other errors propagate. |
+| Orchestrator (`crates/impkeeper-orchestrator/src/{knowledge.rs,lib.rs}`) | Thin `Orchestrator::search_project_knowledge_with_activated_extension` wrapper; exported `ScopedExtensionRetrieval`; `impkeeper_storage::ScopedExtensionRetrieval` re-export. |
+| Core and contract literals (`crates/impkeeper-core/src/lib.rs`, tests) | `KNOWLEDGE_CONTRACT_VERSION = 7` and `ORCHESTRATOR_CONTRACT_VERSION = 53`; extension contract stays 6, schema 50 and migration count 50 unchanged. Version asserts updated in `knowledge_index.rs`, `context_benchmark.rs`, `handover_continuity.rs` and `extension_registry.rs`. |
+| Fixture tests (`crates/impkeeper-orchestrator/tests/knowledge_extension_activation.rs`) | Five tests: inactive extension returns retrieval hits with zero content and refusal audit while active project scope returns instructions without body in audit; quarantine review (`confirmed_misplaced`) plus index rebuild keeps the quarantined row excluded, preserves knowledge records, keeps extension/quarantined canaries out of `project_index_entries` and leaves project beta blind; revoked project scope beats an active agent scope and advisory revocation quarantine returns zero content while the activation row stays active; cross-project canary test returns alpha knowledge and extension canaries in alpha, shows beta only its own record, refuses alpha's key as `extension_not_found` (pre-check precedence over a changing redactor), and scans a beta-only view derived from the shared database (rows and vacuum after removing project alpha, canaries present before removal and absent afterwards); scope mismatch, bad project/actor identity, fail-closed redaction and a broken knowledge schema refuse with no load audit row and no partial content. |
+
+Local evidence (2026-12-30, worktree `/mnt/daten-4/Sourcecode/ImpKeeper-wp08-d2-retrieval-activation`, fixtures only, no live provider call):
+
+- `cargo test --locked -p impkeeper-orchestrator --test knowledge_extension_activation --test extension_registry --test knowledge_index`: 5 + 23 + 17 passed, 0 failed, 0 ignored, exit 0 (run after the review fixes to the cross-project test; the activation target also ran alone before the focused bundle).
+- `cargo test --locked --workspace --no-fail-fast`: 153 suites, 1894 passed, 0 failed, 0 ignored, exit 0 (run before the two `#[allow(clippy::too_many_arguments)]` attributes and before the review test fixes; the later edits touched only the cross-project test, followed by the affected targets above and strict clippy across all targets).
+- `cargo test --locked -p impkeeper-storage`: all test binaries passed, exit 0 (stricter counts are folded into the full workspace run above).
+- `cargo fmt --all --check` exit 0; `git diff --check` exit 0; `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0 (rerun after the review fixes); `cargo test --locked -p impkeeper-core --test docs_links` 1 passed.
+- `scripts/check-commits.sh origin/master..HEAD` runs before the push; `scripts/pre-push.sh --base origin/master` is exercised by CI on the pushed head.
+
+### Result against the items
+
+| Item | Result | Evidence |
+|---|---|---|
+| Scoped retrieval meets extension activation | implemented | `search_project_knowledge_with_activated_extension` runs retrieval before any extension body read and returns instructions only for an active, project/task-matching activation; the missing caller is named in the proposal and implemented. `knowledge_extension_activation::extension_content_loads_only_for_an_active_scope_after_scoped_retrieval` proves inactive withholding and active loading. |
+| Quarantine before loading external content | implemented / evidenced | Retrieval scope checks run first and count misplaced rows as quarantined; `quarantine_review_and_index_rebuild_keep_exclusions_and_never_index_extension_body` covers confirmed quarantine review plus extension advisory revocation in the revoked test. |
+| Index rebuild | evidenced | Same test rebuilds the project index after quarantine, asserts `knowledge_records_preserved = 2`, quarantined count 1, extension body and quarantined canary absent from `project_index_entries`, and beta sees nothing. |
+| Revoked grants and scopes | evidenced | `revoked_scope_and_advisory_revocation_return_zero_extension_content` proves revoked project scope wins over active agent scope (with `extension_scope_restricted` on re-activation) and advisory revocation quarantine withholds content; activation approval/review gates stay covered by `extension_registry.rs`. WP02 credential grants are not read by instruction loading (worker/MCP boundary only). |
+| Cross-project canaries | evidenced | `cross_project_canaries_never_reach_beta_output_or_beta_database` proves positive alpha control, beta-only hits, foreign-key `extension_not_found` refusal (pre-check before body handling, proven with a changing redactor) and a beta-only view derived from the shared database whose canary bytes are gone after removing alpha's rows while the shared database keeps them. |
+| Fail-closed refusals | evidenced | `fail_closed_refusals_return_no_partial_content_or_load_audit` covers scope disagreement, identity, redaction and knowledge-schema refusals with no load audit row and audit output free of canaries. |
+
+### Open / carried forward
+
+| Item | Plan |
+|---|---|
+| D3 pinned third-party extension exercise, WP08/WP09 closure and Gate D | Open, outside D2. |
+| Live embedding/ranking and provider evidence; UI/product API; WP15 review | Open, outside D2. |
+| Batch loading of several extension keys and request-runner wiring | Not built: the call loads one key per scope-checked retrieval; a batch API or runner/provider assembly caller is a later consumer, not required by the D2 row. |
+| WP02 credential grant revocation at the worker/MCP boundary | Unchanged by D2; instruction loading reads no credential grant. |

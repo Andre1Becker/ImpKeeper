@@ -184,7 +184,8 @@ pub use impkeeper_storage::{
     ExtensionScopeChange, ExtensionUpdateCheckOutcome, ExtensionUpdateCheckRequest,
     ExtensionUpdateNotificationRecord, ExtensionUpdatePreview, ExtensionUpdatePreviewRequest,
     ExtensionWorkerCompletion, ExtensionWorkerPlan, ExtensionWorkerRequest,
-    ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_LIST, WorkerInput,
+    ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_LIST, ScopedExtensionRetrieval,
+    WorkerInput,
 };
 pub use route_policy::{
     PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
