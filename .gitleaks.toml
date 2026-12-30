@@ -8,4 +8,6 @@ description = "Synthetic canary fixtures and documented example text; no real cr
 regexes = [
   '''CANARY_[A-Za-z0-9_]+''',
   '''^corrupt/downgrade$''',
+  # Documentation phrase ("elapsed/waiting") matched as a generic API key secret.
+  '''elapsed/waiting''',
 ]
