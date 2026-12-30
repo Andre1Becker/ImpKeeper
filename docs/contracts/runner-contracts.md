@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 39` |
+| Contract | `RUNNER_CONTRACT_VERSION = 40` |
 | SQLite schema | 51 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 39, 2026-12-29, [ADR 0200](../adr/0200-wp07-runner-compression-compatibility.md): a failover handover continuation delivers the retained canonical snapshot through the compression-compatibility gate ([failover contract](runner-failover-contracts.md#runner-quota-failure-failover)) |
+| Latest change | Version 40, 2026-12-30, [ADR 0209](../adr/0209-wp18-linked-task-dispatch-revalidation.md): a conversation-linked task re-runs the shared chat route gate at phase entry and before every provider turn and `serve --impact-budget` configures the existing host-policy budget |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05/evidence-36.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -193,6 +193,7 @@ impkeeper serve --db <path> --project <id> --project-root <dir> --report <relati
   [--api-enrollment-token-store <path>]
   [--api-session-store <path>] [--api-write]
   [--api-tls-cert <path> --api-tls-key <path>]
+  [--impact-budget <json>]
   [--inject-quota-at-request <n>]
 ```
 
@@ -201,7 +202,9 @@ impkeeper serve --db <path> --project <id> --project-root <dir> --report <relati
 - The command canonicalizes the project root and resolves an executable `impkeeper-report-worker` beside the current binary exactly as `run` does, validates every service input before opening or migrating the database, and prints one JSON line per tick followed by one summary JSON line.
 - It exits 0 for `stop_reason = tick_limit` or `stop_requested`, exits 1 after printing the tick lines and the summary for `head_skipped` or `runner_error`, and exits non-zero without tick or summary lines for validation and storage errors (exit 1) or usage errors (clap exit 2).
 - Defaults: owner `headless-serve`, lease 60 seconds, output tokens 256, tool deadline 30 seconds, poll interval 1000 ms, no tick bound (runs until the stop file or a fail-closed stop).
-- The CLI redactor is empty when no product-API flag and no provider route file are set; the command supplies `TaskRevalidation::all_clear()` as the trusted waiting wake-up facts and opens no durable approval store without `--api-write` and no broker grant store without a provider route file, so only `waiting` tasks with a known due time wake automatically and a due `waiting_for_quota` candidate is refused fail-closed with `skipped`/`quota_revalidation_missing` because the command supplies no failover configuration; with `--provider-route` it unlocks the configured vault and broker credential boundary, with a version-2 route file it also supplies the operator failover configuration so a due `waiting_for_quota` candidate is revalidated, and it exposes no budget admission or live credential of its own.
+- The CLI redactor is empty when no product-API flag and no provider route file are set; the command supplies `TaskRevalidation::all_clear()` as the trusted waiting wake-up facts and opens no durable approval store without `--api-write` and no broker grant store without a provider route file, so only `waiting` tasks with a known due time wake automatically and a due `waiting_for_quota` candidate is refused fail-closed with `skipped`/`quota_revalidation_missing` because the command supplies no failover configuration; with `--provider-route` it unlocks the configured vault and broker credential boundary, with a version-2 route file it also supplies the operator failover configuration so a due `waiting_for_quota` candidate is revalidated, and it exposes no live credential of its own (a per-task impact budget is configured only by `--impact-budget` and admitted by the runner before its provider turn).
+- A conversation-linked task re-runs the shared chat route gate at phase entry and before every provider turn (`read_test_report` fresh entry and continuation turns): the registry project preset, stored route scope and durable quota/breaker/fault state of the active route must still admit it, otherwise the task fails with the gate label (`provider_policy_denied`, `new_work_moved` or `no_eligible_route`) before the refused provider request. A store failure at phase entry is a runner error; inside a provider turn it fails the task with `source_unavailable`. The re-check evaluates the active route only, so an exhausted active route refuses a linked task before any operator failover candidates apply. A task without a conversation link keeps the accepted behavior.
+- `--impact-budget <json>` accepts the existing `ImpactBudget` JSON object (`max_changed_files`, `max_external_effects`, `max_distinct_targets`, each `0..=10_000`) for the served `--project` and hands it to the orchestrator as the existing host policy (`Orchestrator::set_host_policy`). Invalid JSON, a missing or extra field or a wrong type is `invalid service input: impact_budget`; an out-of-range bound prints `invalid service input: <label>` with its existing `impact_budget_changed_files`, `impact_budget_external_effects` or `impact_budget_distinct_targets` label; both are refused before the database is opened. The runner then admits `read_test_report` against that budget before its provider turn; without the flag nothing is evaluated or written.
 
 ## Cross-package integration
 

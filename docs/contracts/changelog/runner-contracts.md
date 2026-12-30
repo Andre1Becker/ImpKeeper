@@ -46,3 +46,4 @@ Schema is the SQLite schema version at the implementing commit.
 | 37 | 2026-12-27 | [0178](../../adr/0178-wp05-automatic-impact-admission.md) | Park an over-budget report read in the `budget` wait before dispatch | 37 | — | — |
 | 38 | 2026-12-27 | [0179](../../adr/0179-wp05-checkpoint-fork.md) | Continue a forked task from the family's confirmed report read | 38 | — | — |
 | 39 | 2026-12-29 | [0200](../../adr/0200-wp07-runner-compression-compatibility.md) | Deliver the retained canonical handover context to the target model through the compression-compatibility gate and record an applied context compression as a `compression` step outcome | 49 | — | — |
+| 40 | 2026-12-30 | [0209](../../adr/0209-wp18-linked-task-dispatch-revalidation.md) | Re-run the shared chat route gate for a conversation-linked task at phase entry and before every provider turn, and add `serve --impact-budget` for the existing host-policy impact budget | 51 | — | — |

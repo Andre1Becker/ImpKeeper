@@ -164,6 +164,16 @@ fn serve(dir: &Path, provider: &Provider, run: u32) -> Service {
 }
 
 fn serve_mode(dir: &Path, provider: &Provider, run: u32, mode: &[&str]) -> Service {
+    serve_with_poll(dir, provider, run, mode, 50)
+}
+
+fn serve_with_poll(
+    dir: &Path,
+    provider: &Provider,
+    run: u32,
+    mode: &[&str],
+    poll_millis: u64,
+) -> Service {
     let token_file = dir.join(format!("token-{run}"));
     let token = format!("{TOKEN}-{run}");
     fs::write(&token_file, &token).expect("token");
@@ -181,12 +191,9 @@ fn serve_mode(dir: &Path, provider: &Provider, run: u32, mode: &[&str]) -> Servi
             "--chat-model",
             "fixture-large@2",
             "--poll-millis",
-            "50",
-            "--api-addr",
-            "127.0.0.1:0",
-            "--api-allowed-origin",
-            ORIGIN,
         ])
+        .arg(poll_millis.to_string())
+        .args(["--api-addr", "127.0.0.1:0", "--api-allowed-origin", ORIGIN])
         .args(mode)
         .arg("--db")
         .arg(dir.join("state.sqlite"))
@@ -256,6 +263,12 @@ fn http(addr: SocketAddr, request: &str) -> (u16, String, String) {
 }
 
 impl Service {
+    /// Ends the service process while keeping its database and stores.
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     fn head(&self, method: &str, path: &str) -> String {
         format!(
             "{method} /api/v1/projects/demo/conversations{path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: impkeeper_session={}\r\nX-CSRF-Token: {}\r\nConnection: close\r\n",
@@ -1004,6 +1017,27 @@ fn read_call(text: &str) -> String {
     tool_reply(text, "read_test_report", "{}")
 }
 
+/// A daily account quota snapshot at 100 % on the fixture account: the route
+/// gate excludes new work for a task admitted on it.
+fn exhaust_quota(dir: &Path) {
+    database(dir)
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "demo",
+                scope: LimitScope::Account,
+                scope_ref: "loopback-fixture",
+                window: QuotaWindow::Daily,
+                label: QuotaLabel::Reported,
+                limit_value: Some(100),
+                used_value: Some(100),
+                reset_at: None,
+                window_label: None,
+            },
+            &SystemClock,
+        )
+        .expect("exhausted quota");
+}
+
 /// Registry project `demo` with its root, source and bound report.
 fn report_project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1042,6 +1076,20 @@ fn effects(dir: &Path) -> (i64, i64) {
             "SELECT count(*) FROM events WHERE type = 'effect_confirmed'",
         ),
     )
+}
+
+/// The reason of the most recent task status change.
+fn last_task_reason(dir: &Path) -> Option<String> {
+    rusqlite::Connection::open(dir.join("state.sqlite"))
+        .ok()?
+        .query_row(
+            "SELECT json_extract(payload_json, '$.reason') FROM events
+             WHERE type = 'task_status_changed' AND project_id = 'demo'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
 }
 
 /// A new conversation: its id and the cursor before any turn.
@@ -1138,6 +1186,11 @@ fn a_requested_read_is_one_linked_task_with_one_confirmed_effect() {
     assert_eq!(detail["tasks"], json!([entry]));
     assert_eq!(effects(dir.path()), (1, 1));
     assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    // No configured budget: nothing was evaluated or written.
+    assert_eq!(
+        rows(dir.path(), "SELECT count(*) FROM task_impact_ledger"),
+        0
+    );
     // The follow-up reply is the next provider request.
     assert_eq!(ask(&service, &id)["content"], "ok");
     assert!(
@@ -1493,4 +1546,229 @@ fn a_task_without_an_approval_record_reads_null() {
         detail["tasks"][0].get("latest_approval"),
         Some(&Value::Null)
     );
+}
+
+#[test]
+fn a_linked_read_task_rechecks_quota_before_its_provider_turn() {
+    // The reply creates the linked task while quota is still open; the service
+    // stops before the task is claimed, the quota snapshot is recorded, and the
+    // restarted service refuses the task before any provider turn or effect.
+    let dir = report_project();
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    let provider = Provider::with_turns(
+        Vec::new(),
+        vec![
+            read_call("Reading."),
+            tool.clone(),
+            tool,
+            CITATION.to_string(),
+        ],
+    );
+    let mut service = serve_with_poll(dir.path(), &provider, 1, &["--api-write"], 60_000);
+    let (id, start) = conversation(&service);
+    assert_eq!(ask(&service, &id)["status"], "complete");
+    provider.request();
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    service.stop();
+    exhaust_quota(dir.path());
+    let service = serve_with_poll(dir.path(), &provider, 2, &["--api-write"], 50);
+    let frames = service.events(&id, &start, task_is("failed"));
+    assert_eq!(
+        frames.last().expect("frame")["task"]["task"]["status"],
+        "failed"
+    );
+    // No task provider request, no dispatched or confirmed effect, no journal.
+    provider.no_request("quota after creation");
+    assert_eq!(effects(dir.path()), (0, 0));
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    assert_eq!(
+        last_task_reason(dir.path()).as_deref(),
+        Some("no_eligible_route")
+    );
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"][0]["task"]["status"], "failed");
+    assert_eq!(detail["tasks"][0]["result"], Value::Null);
+}
+
+#[test]
+fn quota_exhausted_while_a_linked_read_waits_for_approval_refuses_its_dispatch() {
+    let dir = report_project();
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    let provider = Provider::with_turns(
+        Vec::new(),
+        vec![
+            read_call("Reading."),
+            tool.clone(),
+            tool,
+            CITATION.to_string(),
+        ],
+    );
+    let service = serve(dir.path(), &provider, 1);
+    let (id, start) = conversation(&service);
+    assert_eq!(ask(&service, &id)["status"], "complete");
+    let approval = pending_approval(&service, &id, &start);
+    // The reply and the task turn that asked for the read.
+    provider.request();
+    provider.request();
+    exhaust_quota(dir.path());
+    assert_eq!(decide(&service, &approval, "approve"), 200);
+    // The resumed task revalidates quota before its next provider turn.
+    let frames = service.events(&id, &start, task_is("failed"));
+    assert_eq!(
+        frames.last().expect("frame")["task"]["task"]["status"],
+        "failed"
+    );
+    provider.no_request("quota while waiting");
+    assert_eq!(effects(dir.path()), (0, 0));
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    assert_eq!(
+        last_task_reason(dir.path()).as_deref(),
+        Some("no_eligible_route")
+    );
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"][0]["task"]["status"], "failed");
+    assert_eq!(detail["tasks"][0]["result"], Value::Null);
+}
+
+#[test]
+fn quota_exhausted_after_the_read_confirms_refuses_the_continuation_turn() {
+    let dir = report_project();
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    let provider = Provider::with_turns(
+        Vec::new(),
+        vec![
+            read_call("Reading."),
+            format!("{HOLD}{tool}"),
+            tool.clone(),
+            CITATION.to_string(),
+        ],
+    );
+    let service = serve_mode(dir.path(), &provider, 1, &["--api-write"]);
+    let (id, start) = conversation(&service);
+    assert_eq!(ask(&service, &id)["status"], "complete");
+    // The reply and the task's held tool turn.
+    provider.request();
+    provider.request();
+    // The read is confirmed while the held tool turn completes, then the
+    // continuation provider turn is refused before any request reaches it.
+    exhaust_quota(dir.path());
+    provider.release.send(()).ok();
+    let frames = service.events(&id, &start, task_is("failed"));
+    assert_eq!(
+        frames.last().expect("frame")["task"]["task"]["status"],
+        "failed"
+    );
+    assert_eq!(
+        last_task_reason(dir.path()).as_deref(),
+        Some("no_eligible_route")
+    );
+    provider.no_request("continuation after quota");
+    assert_eq!(effects(dir.path()), (1, 1));
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"][0]["task"]["status"], "failed");
+    assert_eq!(detail["tasks"][0]["result"], Value::Null);
+}
+
+#[test]
+fn a_configured_impact_budget_parks_a_linked_read_before_any_task_provider_request() {
+    let dir = report_project();
+    let tool = TOOL_TURN.replace("project-a", "demo");
+    let provider = Provider::with_turns(
+        Vec::new(),
+        vec![
+            read_call("Reading."),
+            tool.clone(),
+            tool,
+            CITATION.to_string(),
+        ],
+    );
+    let budget = r#"{"max_changed_files":20,"max_external_effects":10,"max_distinct_targets":0}"#;
+    let mode = ["--api-write", "--impact-budget", budget];
+    let service = serve_mode(dir.path(), &provider, 1, &mode);
+    let (id, start) = conversation(&service);
+    assert_eq!(ask(&service, &id)["status"], "complete");
+    // Only the chat reply reaches the provider; the task is parked over budget.
+    provider.request();
+    let frames = service.events(&id, &start, task_is("waiting"));
+    let entry = frames.last().expect("frame")["task"].clone();
+    assert_eq!(entry["task"]["wait_reason"], "budget");
+    assert_eq!(entry["approvals"].as_array().map(Vec::len), Some(1));
+    provider.no_request("impact budget");
+    assert_eq!(effects(dir.path()), (0, 0));
+    assert_eq!(tasks_and_proposals(dir.path()), (1, 0));
+    // Only the over-budget proposal is recorded; nothing was committed.
+    assert_eq!(
+        rows(
+            dir.path(),
+            "SELECT count(*) FROM task_impact_ledger WHERE state = 'proposed'"
+        ),
+        1
+    );
+    assert_eq!(
+        rows(
+            dir.path(),
+            "SELECT count(*) FROM task_impact_ledger WHERE state = 'committed'"
+        ),
+        0
+    );
+    // A restart keeps the parked task and still spends no provider request.
+    drop(service);
+    let service = serve_mode(dir.path(), &provider, 2, &mode);
+    provider.no_request("impact budget after restart");
+    let (_, detail) = service.call("GET", &format!("/{id}"), "");
+    assert_eq!(detail["tasks"][0]["task"]["status"], "waiting");
+    assert_eq!(detail["tasks"][0]["task"]["wait_reason"], "budget");
+    assert_eq!(detail["tasks"][0]["result"], Value::Null);
+    assert_eq!(effects(dir.path()), (0, 0));
+}
+
+#[test]
+fn serve_refuses_an_invalid_impact_budget_before_opening_the_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (bad, expected) in [
+        ("not-json", "invalid service input: impact_budget"),
+        (
+            r#"{"max_changed_files":1}"#,
+            "invalid service input: impact_budget",
+        ),
+        (
+            r#"{"max_changed_files":1,"max_external_effects":1,"max_distinct_targets":1,"unlimited":true}"#,
+            "invalid service input: impact_budget",
+        ),
+        (
+            r#"{"max_changed_files":"1","max_external_effects":1,"max_distinct_targets":1}"#,
+            "invalid service input: impact_budget",
+        ),
+        (
+            r#"{"max_changed_files":10001,"max_external_effects":1,"max_distinct_targets":1}"#,
+            "invalid service input: impact_budget_changed_files",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+            .args([
+                "serve",
+                "--project",
+                "demo",
+                "--report",
+                "report.json",
+                "--model",
+                "fixture-model",
+                "--model-version",
+                "1",
+                "--base-url",
+                "http://127.0.0.1:1",
+                "--db",
+            ])
+            .arg(dir.path().join("state.sqlite"))
+            .arg("--project-root")
+            .arg(dir.path())
+            .args(["--impact-budget", bad])
+            .output()
+            .expect("serve");
+        assert!(!output.status.success(), "{bad}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{bad}: {stderr}");
+        assert!(!dir.path().join("state.sqlite").exists(), "{bad}");
+    }
 }
