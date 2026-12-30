@@ -657,6 +657,8 @@ export function LiveWorkspace({
   const emergencyConfirmRef = useRef<HTMLButtonElement | null>(null);
   const emergencyFallbackRef = useRef<HTMLButtonElement | null>(null);
   const taskListRef = useRef<LiveTaskList | null>(null);
+  const taskListLoadRef = useRef(0);
+  const taskListRevisionRef = useRef(0);
 
   useEffect(() => {
     taskListRef.current = taskList;
@@ -784,6 +786,9 @@ export function LiveWorkspace({
     async (project: string): Promise<LiveTaskList | null> => {
       setBusy(true);
       const epoch = sessionEpochRef.current;
+      const load = taskListLoadRef.current + 1;
+      taskListLoadRef.current = load;
+      const revision = taskListRevisionRef.current;
       const result = await fetchLiveTaskList({
         apiBase: base,
         projectId: project,
@@ -792,7 +797,14 @@ export function LiveWorkspace({
       if (sessionEpochRef.current !== epoch) {
         return null;
       }
-      setBusy(false);
+      if (taskListLoadRef.current === load) {
+        setBusy(false);
+      }
+      // An older load or any load started before a confirmed submission
+      // must not replace the current list, selection, error or busy state.
+      if (taskListLoadRef.current !== load || taskListRevisionRef.current !== revision) {
+        return null;
+      }
       if (!result.ok) {
         setTaskList(null);
         setSelectedTaskId(null);
@@ -1111,6 +1123,9 @@ export function LiveWorkspace({
       const cleared = writeLiveGoalDraft(storage, project, '');
       setGoalDraftLabel(cleared.ok ? null : cleared.label);
     }
+    // A confirmed submission updates the list; list reads started before it
+    // are obsolete even if they arrive after the merge or refresh.
+    taskListRevisionRef.current += 1;
     const current = taskListRef.current;
     if (current === null || current.project_id !== project) {
       // The list was never loaded or belongs to another scope: refresh it

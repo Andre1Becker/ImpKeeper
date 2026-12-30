@@ -19,3 +19,4 @@
 - [product API task submission and stop, cancel and resume controls](WP13/evidence-15.md)
 - [Versioned product API contract and durable task/event stream binding; Result; anchored scrolling in the live task stream; grouped effect activity in the live task stream](WP13/evidence-16.md)
 - [confirmed tool result in the live task stream; second-device view: ended session in the live UI; packaged web UI bundle; pair a phone from the web UI, device list and revocation](WP13/evidence-17.md)
+- [Q1a — preserve newer task drafts on confirmed submission](WP13/evidence-18.md)

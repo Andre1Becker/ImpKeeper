@@ -1062,6 +1062,235 @@ describe('live product API workspace', () => {
     expect(posts).toHaveLength(1);
   });
 
+  function deferredResponse() {
+    let release: (value: unknown) => void = () => {};
+    const promise = new Promise((resolve) => {
+      release = resolve;
+    });
+    return { promise, release };
+  }
+
+  const goldenTaskList = golden.task_list as {
+    contract_version: number;
+    project_id: string;
+    truncated: boolean;
+    tasks: Array<Record<string, unknown>>;
+  };
+  const createdTask = (golden.write.submit_created!.body as { task: Record<string, unknown> }).task;
+  const taskRows = () =>
+    screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid'));
+
+  it('keeps a confirmed task selected when an earlier held list reload returns without it', async () => {
+    const storage = memoryStorage();
+    const harness = apiHarness(() => streamResponse([], true));
+    const lists: ReturnType<typeof deferredResponse>[] = [];
+    let holdList = false;
+    let listResponse: () => unknown = () => jsonResponse(200, golden.task_list);
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return jsonResponse(201, golden.write.submit_created!.body);
+        }
+        if (holdList) {
+          const list = deferredResponse();
+          lists.push(list);
+          return list.promise;
+        }
+        return listResponse();
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+
+    holdList = true;
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    await settle();
+    expect(lists).toHaveLength(1);
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+
+    // The older reload started before the confirmed submission and does not
+    // contain the created task; it must not replace the list or selection.
+    await act(async () => {
+      lists[0]!.release(jsonResponse(200, golden.task_list));
+    });
+    await settle();
+    expect(taskRows()).toEqual([
+      'live-task-task-alpha',
+      'live-task-task-beta',
+      'live-task-task-gamma',
+    ]);
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    expect(screen.queryByTestId('live-error')).toBeNull();
+    expect((screen.getByTestId('live-reload-tasks') as HTMLButtonElement).disabled).toBe(false);
+
+    // A later fresh reload still applies its list and selection normally.
+    holdList = false;
+    listResponse = () =>
+      jsonResponse(200, {
+        ...goldenTaskList,
+        tasks: [goldenTaskList.tasks[0]!, { ...createdTask, task_id: 'task-delta' }],
+      });
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    await settle();
+    expect(taskRows()).toEqual(['live-task-task-alpha', 'live-task-task-delta']);
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('ignores an obsolete failed list reload after a confirmed submission', async () => {
+    const storage = memoryStorage();
+    const harness = apiHarness(() => streamResponse([], true));
+    let holdList = false;
+    let heldList: ReturnType<typeof deferredResponse> | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return jsonResponse(201, golden.write.submit_created!.body);
+        }
+        if (holdList) {
+          heldList = deferredResponse();
+          return heldList.promise;
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    holdList = true;
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    await settle();
+    expect(heldList).not.toBeNull();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+
+    await act(async () => {
+      heldList!.release(jsonResponse(503, { error: 'source_unavailable' }));
+    });
+    await settle();
+    expect(taskRows()).toEqual([
+      'live-task-task-alpha',
+      'live-task-task-beta',
+      'live-task-task-gamma',
+    ]);
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    expect(screen.queryByTestId('live-error')).toBeNull();
+    expect((screen.getByTestId('live-reload-tasks') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ['success', () => jsonResponse(200, golden.task_list)],
+    ['failure', () => jsonResponse(503, { error: 'source_unavailable' })],
+  ])('ignores an older held list that answers after a newer load (%s)', async (_name, stale) => {
+    const storage = memoryStorage();
+    const harness = apiHarness(() => streamResponse([], true));
+    const heldInitial = deferredResponse();
+    let listCalls = 0;
+    const listWithGamma = {
+      ...goldenTaskList,
+      tasks: [...goldenTaskList.tasks, createdTask],
+    };
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return jsonResponse(201, golden.write.submit_created!.body);
+        }
+        listCalls += 1;
+        return listCalls === 1 ? heldInitial.promise : jsonResponse(200, listWithGamma);
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(listCalls).toBe(1);
+
+    // Submitting while the initial list is still in flight loads a newer,
+    // authoritative list that includes the created task.
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(listCalls).toBe(2);
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+
+    await act(async () => {
+      heldInitial.release(stale());
+    });
+    await settle();
+    expect(taskRows()).toEqual([
+      'live-task-task-alpha',
+      'live-task-task-beta',
+      'live-task-task-gamma',
+    ]);
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    expect(screen.queryByTestId('live-error')).toBeNull();
+  });
+
   it('surfaces failed goal draft clearing on confirm and disconnect', async () => {
     const base = memoryStorage();
     const storage = {
