@@ -15,6 +15,7 @@ use impkeeper_core::event::EventType;
 use impkeeper_core::quota::{MAX_QUOTA_TOKEN_CHARS, TelemetryLabel, TelemetryTokens};
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{TaskStatus, WaitReason};
+use impkeeper_core::telemetry::telemetry_retention_cutoff;
 use impkeeper_core::telemetry::{
     ANALYTICS_CATEGORY_ORDER, AnalyticsBreakdownRow, AnalyticsCategory, AnalyticsCategoryRow,
     AnalyticsFilterDimension, AnalyticsMetric, AnalyticsMetricId, AnalyticsReadModel,
@@ -23,15 +24,19 @@ use impkeeper_core::telemetry::{
 use impkeeper_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
     LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS,
-    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, MissingEvidenceRow,
-    RetryReconciliation, TELEMETRY_CACHE_LABELS, TELEMETRY_LABEL_ORDER,
-    TELEMETRY_MISSING_EVIDENCE_FLAGS, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
-    TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryPruneReport,
-    TelemetryRetentionPolicy, TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+    MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT,
+    MissingEvidenceRow, NonEventPruneTableRow, RetryReconciliation, ScheduleTickStatus,
+    TELEMETRY_CACHE_LABELS, TELEMETRY_LABEL_ORDER, TELEMETRY_MISSING_EVIDENCE_FLAGS,
+    TELEMETRY_NON_EVENT_PRUNE_TABLES, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
+    TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryNonEventPruneReport,
+    TelemetryPruneReport, TelemetryRetentionPolicy, TelemetryRetentionSchedule,
+    TelemetryScheduleTickReport, TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource,
     UsageReport, WaitingReasonTotal, trace_phase_for_status, validate_task_trace,
-    validate_telemetry_export, validate_telemetry_prune_report,
-    validate_telemetry_retention_policy, validate_usage_report,
+    validate_telemetry_export, validate_telemetry_non_event_prune_report,
+    validate_telemetry_prune_report, validate_telemetry_retention_policy,
+    validate_telemetry_retention_schedule, validate_telemetry_schedule_tick_report,
+    validate_usage_report,
 };
 use impkeeper_core::telemetry::{is_waiting_status, valid_telemetry_token};
 use rusqlite::Connection;
@@ -98,6 +103,20 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
             "started_at",
             "finished_at",
         ],
+    ),
+    (
+        "delegation_receipts",
+        &[
+            "project_id",
+            "task_id",
+            "slot",
+            "criterion_index",
+            "evidence_id",
+        ],
+    ),
+    (
+        "checkpoint_delegation_links",
+        &["project_id", "task_id", "checkpoint_version", "slot"],
     ),
     (
         "task_handovers",
@@ -204,6 +223,21 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
             "project_id",
             "max_event_age_seconds",
             "policy_version",
+            "updated_at",
+            "schema_version",
+        ],
+    ),
+    (
+        "telemetry_retention_schedules",
+        &[
+            "project_id",
+            "task_id",
+            "max_age_seconds",
+            "interval_seconds",
+            "next_due_at",
+            "last_tick_at",
+            "tick_count",
+            "schedule_version",
             "updated_at",
             "schema_version",
         ],
@@ -2239,6 +2273,282 @@ fn build_analytics(
     Ok(model)
 }
 
+fn schedule_error<T>() -> Result<T, StorageError> {
+    Err(StorageError::Quota("telemetry_schedule"))
+}
+
+/// Reads and fail-closed validates the stored retention schedule row of one
+/// project task. Returns `None` when no row is stored and `telemetry_schedule`
+/// for a malformed or inconsistent row (including a non-`1` stored
+/// `schema_version`).
+fn read_telemetry_retention_schedule(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Option<TelemetryRetentionSchedule>, StorageError> {
+    let row = conn
+        .query_row(
+            "SELECT max_age_seconds, interval_seconds, next_due_at, last_tick_at,
+                    tick_count, schedule_version, updated_at, schema_version
+             FROM telemetry_retention_schedules
+             WHERE project_id = ?1 AND task_id = ?2",
+            params![project_id, task_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        max_age_seconds,
+        interval_seconds,
+        next_due_at,
+        last_tick_at,
+        tick_count,
+        schedule_version,
+        updated_at,
+        stored_schema,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    if stored_schema != 1 {
+        return schedule_error();
+    }
+    let max_age_seconds =
+        u64::try_from(max_age_seconds).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let interval_seconds =
+        u64::try_from(interval_seconds).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let next_due_at =
+        u64::try_from(next_due_at).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let last_tick_at = match last_tick_at {
+        Some(value) => {
+            Some(u64::try_from(value).map_err(|_| StorageError::Quota("telemetry_schedule"))?)
+        }
+        None => None,
+    };
+    let tick_count =
+        u64::try_from(tick_count).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let schedule_version =
+        u64::try_from(schedule_version).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let updated_at =
+        u64::try_from(updated_at).map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    let schedule = TelemetryRetentionSchedule {
+        contract_version: TELEMETRY_CONTRACT_VERSION,
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        max_age_seconds,
+        interval_seconds,
+        next_due_at,
+        last_tick_at,
+        tick_count,
+        schedule_version,
+        updated_at,
+    };
+    validate_telemetry_retention_schedule(&schedule)
+        .map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+    Ok(Some(schedule))
+}
+
+/// Counts the eligible non-event rows of one task and applies the referential
+/// and row-bound refusals without deleting anything. A task attempt older than
+/// the cutoff with a delegation of the task that is not older than the cutoff
+/// is an ambiguous boundary and refuses `telemetry_prune_refused`.
+fn plan_non_event_prune(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    before_unix_seconds: i64,
+    max_rows: u32,
+) -> Result<Vec<NonEventPruneTableRow>, StorageError> {
+    let boundary: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM task_delegations d
+         JOIN task_attempts a
+           ON a.project_id = d.project_id AND a.task_id = d.task_id
+          AND a.attempt_number = d.attempt
+         WHERE d.project_id = ?1 AND d.task_id = ?2
+           AND d.started_at >= ?3 AND a.created_at < ?3",
+        params![project_id, task_id, before_unix_seconds],
+        |row| row.get(0),
+    )?;
+    if boundary > 0 {
+        return Err(StorageError::Quota("telemetry_prune_refused"));
+    }
+    let count = |sql: &str| -> Result<u64, StorageError> {
+        let value: i64 = conn.query_row(
+            sql,
+            params![project_id, task_id, before_unix_seconds],
+            |row| row.get(0),
+        )?;
+        u64::try_from(value).map_err(|_| StorageError::Quota("telemetry_payload"))
+    };
+    let delegation_slots = "SELECT slot FROM task_delegations
+         WHERE project_id = ?1 AND task_id = ?2 AND started_at < ?3";
+    let eligible = [
+        count(
+            "SELECT COUNT(*) FROM task_attempts
+             WHERE project_id = ?1 AND task_id = ?2 AND created_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM task_delegations
+             WHERE project_id = ?1 AND task_id = ?2 AND started_at < ?3",
+        )?,
+        count(&format!(
+            "SELECT COUNT(*) FROM delegation_receipts
+                 WHERE project_id = ?1 AND task_id = ?2 AND slot IN ({delegation_slots})"
+        ))?,
+        count(&format!(
+            "SELECT COUNT(*) FROM checkpoint_delegation_links
+                 WHERE project_id = ?1 AND task_id = ?2 AND slot IN ({delegation_slots})"
+        ))?,
+        count(
+            "SELECT COUNT(*) FROM task_handovers
+             WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM step_outcomes
+             WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM context_cache_observations
+             WHERE project_id = ?1 AND task_id = ?2 AND created_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM route_selection_explanations
+             WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM failover_decisions
+             WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3",
+        )?,
+        count(
+            "SELECT COUNT(*) FROM extension_worker_runs
+             WHERE project_id = ?1 AND created_at < ?3
+               AND scope_kind = 'task' AND scope_id = ?2",
+        )?,
+    ];
+    let mut total = 0u64;
+    let mut rows = Vec::with_capacity(TELEMETRY_NON_EVENT_PRUNE_TABLES.len());
+    for (index, table) in TELEMETRY_NON_EVENT_PRUNE_TABLES.iter().enumerate() {
+        total = total
+            .checked_add(eligible[index])
+            .ok_or(StorageError::Quota("telemetry_overflow"))?;
+        rows.push(NonEventPruneTableRow {
+            table: (*table).to_string(),
+            eligible: eligible[index],
+            pruned: 0,
+        });
+    }
+    if total > u64::from(max_rows) {
+        return Err(StorageError::Quota("telemetry_limit"));
+    }
+    Ok(rows)
+}
+
+/// Deletes one planned bounded non-event batch in dependency order inside the
+/// caller's transaction and verifies every per-table deleted count.
+fn delete_non_event_prune(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    before_unix_seconds: i64,
+    rows: &[NonEventPruneTableRow],
+) -> Result<(), StorageError> {
+    let delegation_slots = "SELECT slot FROM task_delegations
+         WHERE project_id = ?1 AND task_id = ?2 AND started_at < ?3";
+    let deletes = [
+        format!(
+            "DELETE FROM delegation_receipts
+             WHERE project_id = ?1 AND task_id = ?2 AND slot IN ({delegation_slots})"
+        ),
+        format!(
+            "DELETE FROM checkpoint_delegation_links
+             WHERE project_id = ?1 AND task_id = ?2 AND slot IN ({delegation_slots})"
+        ),
+        "DELETE FROM task_delegations
+         WHERE project_id = ?1 AND task_id = ?2 AND started_at < ?3"
+            .to_string(),
+        "DELETE FROM task_attempts
+         WHERE project_id = ?1 AND task_id = ?2 AND created_at < ?3"
+            .to_string(),
+        "DELETE FROM task_handovers
+         WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3"
+            .to_string(),
+        "DELETE FROM step_outcomes
+         WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3"
+            .to_string(),
+        "DELETE FROM context_cache_observations
+         WHERE project_id = ?1 AND task_id = ?2 AND created_at < ?3"
+            .to_string(),
+        "DELETE FROM route_selection_explanations
+         WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3"
+            .to_string(),
+        "DELETE FROM failover_decisions
+         WHERE project_id = ?1 AND task_id = ?2 AND recorded_at < ?3"
+            .to_string(),
+        "DELETE FROM extension_worker_runs
+         WHERE project_id = ?1 AND created_at < ?3
+           AND scope_kind = 'task' AND scope_id = ?2"
+            .to_string(),
+    ];
+    // Report order is attempts, delegations, receipts, links, handovers, step
+    // outcomes, cache observations, route explanations, failover decisions and
+    // worker runs; deletion runs receipts and links before their delegations
+    // and delegations before their attempts.
+    const REPORT_ORDER: [usize; 10] = [2, 3, 1, 0, 4, 5, 6, 7, 8, 9];
+    for (index, sql) in deletes.iter().enumerate() {
+        let deleted = conn.execute(sql, params![project_id, task_id, before_unix_seconds])?;
+        if deleted as u64 != rows[REPORT_ORDER[index]].eligible {
+            return Err(StorageError::Quota("telemetry_payload"));
+        }
+    }
+    Ok(())
+}
+
+/// Builds the validated non-event prune report from a planned batch.
+fn non_event_prune_report(
+    project_id: &str,
+    task_id: &str,
+    before_unix_seconds: i64,
+    max_rows: u32,
+    mut rows: Vec<NonEventPruneTableRow>,
+    confirmed: bool,
+) -> Result<TelemetryNonEventPruneReport, StorageError> {
+    let mut eligible_rows = 0u64;
+    let mut pruned_rows = 0u64;
+    for row in &mut rows {
+        row.pruned = if confirmed { row.eligible } else { 0 };
+        eligible_rows = eligible_rows
+            .checked_add(row.eligible)
+            .ok_or(StorageError::Quota("telemetry_overflow"))?;
+        pruned_rows = pruned_rows
+            .checked_add(row.pruned)
+            .ok_or(StorageError::Quota("telemetry_overflow"))?;
+    }
+    let report = TelemetryNonEventPruneReport {
+        contract_version: TELEMETRY_CONTRACT_VERSION,
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        before_unix_seconds,
+        max_rows,
+        dry_run: !confirmed,
+        eligible_rows,
+        pruned_rows,
+        tables: rows,
+    };
+    validate_telemetry_non_event_prune_report(&report)
+        .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+    Ok(report)
+}
+
 impl Database {
     /// Shared fail-closed telemetry schema guard for the CLI precheck and the
     /// telemetry read/prune paths: a missing `schema_migrations` table, a
@@ -2311,7 +2621,7 @@ impl Database {
     }
 
     /// Project analytics read model over the retained rows of one project's
-    /// tasks (telemetry contract 8). Reads one consistent snapshot; writes
+    /// tasks (telemetry contract 9). Reads one consistent snapshot; writes
     /// nothing and invokes no provider.
     pub fn project_analytics_read_model(
         &self,
@@ -2625,5 +2935,352 @@ impl Database {
         )?;
         tx.commit()?;
         Ok(true)
+    }
+    /// Bounded, explicit non-event retention/deletion over the named task's
+    /// non-event telemetry tables older than `before_unix_seconds`. Dry-run
+    /// unless `confirmed`; removes at most `max_rows` (bounded by
+    /// `MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS`) rows across the ten tables in
+    /// dependency order inside one transaction: a confirmed call uses one
+    /// immediate transaction so the plan, deletion and commit hold the write
+    /// reservation throughout; a dry-run reads in one deferred transaction and
+    /// writes nothing. Never touches events, FTS rows, the retention floor or
+    /// rows of another project or task.
+    pub fn prune_task_non_event_telemetry(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        before_unix_seconds: i64,
+        max_rows: u32,
+        confirmed: bool,
+    ) -> Result<TelemetryNonEventPruneReport, StorageError> {
+        validate_identity(project_id, task_id)?;
+        if before_unix_seconds <= 0 || max_rows == 0 {
+            return Err(StorageError::Quota("telemetry_prune_refused"));
+        }
+        if max_rows > MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        require_telemetry_schema(&self.conn)?;
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let tx = if confirmed {
+            self.conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?
+        } else {
+            self.conn.unchecked_transaction()?
+        };
+        let rows = plan_non_event_prune(&tx, project_id, task_id, before_unix_seconds, max_rows)?;
+        if confirmed {
+            delete_non_event_prune(&tx, project_id, task_id, before_unix_seconds, &rows)?;
+        }
+        let report = non_event_prune_report(
+            project_id,
+            task_id,
+            before_unix_seconds,
+            max_rows,
+            rows,
+            confirmed,
+        )?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Per-task opt-in retention schedule (schema 51). Read-only: writes
+    /// nothing and validates the stored row fail-closed with
+    /// `telemetry_schedule`. `None` means the schedule is disabled.
+    pub fn telemetry_retention_schedule(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<TelemetryRetentionSchedule>, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        validate_token(
+            "telemetry_identity",
+            task_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        require_telemetry_schema(&self.conn)?;
+        read_telemetry_retention_schedule(&self.conn, project_id, task_id)
+    }
+
+    /// Enables or replaces the per-task retention schedule in one immediate
+    /// transaction: `schedule_version` `1` for a new row or `+1` for an
+    /// existing row, `next_due_at = now_unix_seconds + interval_seconds` and
+    /// `updated_at = now_unix_seconds`, keeping `last_tick_at` and
+    /// `tick_count`. The named task must exist in the named project
+    /// (`task_not_found`/`project_mismatch`), so a schedule can never be stored
+    /// for an absent or foreign task. Never deletes rows and never runs on a
+    /// timer.
+    pub fn set_telemetry_retention_schedule(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        max_age_seconds: u64,
+        interval_seconds: u64,
+        now_unix_seconds: i64,
+    ) -> Result<TelemetryRetentionSchedule, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        validate_token(
+            "telemetry_identity",
+            task_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        if max_age_seconds == 0
+            || max_age_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+            || interval_seconds == 0
+            || interval_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+        {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        let now = u64::try_from(now_unix_seconds)
+            .map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+        let next_due_at = now
+            .checked_add(interval_seconds)
+            .ok_or(StorageError::Quota("telemetry_schedule"))?;
+        if next_due_at > i64::MAX as u64 {
+            return Err(StorageError::Quota("telemetry_schedule"));
+        }
+        require_telemetry_schema(&self.conn)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = read_telemetry_retention_schedule(&tx, project_id, task_id)?;
+        let _task = load_task(&tx, project_id, task_id)?;
+        let (schedule_version, last_tick_at, tick_count) = match existing {
+            Some(existing) => (
+                existing
+                    .schedule_version
+                    .checked_add(1)
+                    .ok_or(StorageError::Quota("telemetry_schedule"))?,
+                existing.last_tick_at,
+                existing.tick_count,
+            ),
+            None => (1, None, 0),
+        };
+        let schedule = TelemetryRetentionSchedule {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            max_age_seconds,
+            interval_seconds,
+            next_due_at,
+            last_tick_at,
+            tick_count,
+            schedule_version,
+            updated_at: now,
+        };
+        validate_telemetry_retention_schedule(&schedule)
+            .map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+        let to_i64 = |value: u64| -> Result<i64, StorageError> {
+            i64::try_from(value).map_err(|_| StorageError::Quota("telemetry_schedule"))
+        };
+        tx.execute(
+            "INSERT INTO telemetry_retention_schedules
+             (project_id, task_id, max_age_seconds, interval_seconds, next_due_at,
+              last_tick_at, tick_count, schedule_version, updated_at, schema_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)
+             ON CONFLICT(project_id, task_id) DO UPDATE SET
+                max_age_seconds = excluded.max_age_seconds,
+                interval_seconds = excluded.interval_seconds,
+                next_due_at = excluded.next_due_at,
+                last_tick_at = excluded.last_tick_at,
+                tick_count = excluded.tick_count,
+                schedule_version = excluded.schedule_version,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                task_id,
+                to_i64(max_age_seconds)?,
+                to_i64(interval_seconds)?,
+                to_i64(next_due_at)?,
+                match last_tick_at {
+                    Some(value) => Some(to_i64(value)?),
+                    None => None,
+                },
+                to_i64(tick_count)?,
+                to_i64(schedule_version)?,
+                to_i64(now)?,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(schedule)
+    }
+
+    /// Clears the per-task retention schedule in one immediate transaction and
+    /// returns whether a row existed. An invalid stored row fails
+    /// `telemetry_schedule` without deleting it.
+    pub fn clear_telemetry_retention_schedule(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        validate_token(
+            "telemetry_identity",
+            task_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        require_telemetry_schema(&self.conn)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if read_telemetry_retention_schedule(&tx, project_id, task_id)?.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM telemetry_retention_schedules WHERE project_id = ?1 AND task_id = ?2",
+            params![project_id, task_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// One explicit bounded schedule tick for one project task. `Disabled`
+    /// without a schedule row, `NotDue` before `next_due_at` (both without
+    /// any write), or `Ticked`: one bounded non-event cleanup and the schedule
+    /// advance (`last_tick_at = now`, `next_due_at = now + interval`,
+    /// `tick_count + 1`) in one immediate transaction. No catch-up loop and no
+    /// timer; a backwards clock refuses `telemetry_schedule_refused`.
+    pub fn tick_telemetry_retention_schedule(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        now_unix_seconds: i64,
+        max_rows: u32,
+    ) -> Result<TelemetryScheduleTickReport, StorageError> {
+        validate_identity(project_id, task_id)?;
+        if max_rows == 0 {
+            return Err(StorageError::Quota("telemetry_prune_refused"));
+        }
+        if max_rows > MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        let now = u64::try_from(now_unix_seconds)
+            .map_err(|_| StorageError::Quota("telemetry_schedule_refused"))?;
+        require_telemetry_schema(&self.conn)?;
+        let schedule = match read_telemetry_retention_schedule(&self.conn, project_id, task_id)? {
+            Some(schedule) => schedule,
+            None => {
+                let report = TelemetryScheduleTickReport {
+                    contract_version: TELEMETRY_CONTRACT_VERSION,
+                    project_id: project_id.to_string(),
+                    task_id: task_id.to_string(),
+                    now_unix_seconds: now,
+                    status: ScheduleTickStatus::Disabled,
+                    eligible_rows: 0,
+                    pruned_rows: 0,
+                    next_due_at: None,
+                    tick_count: None,
+                };
+                validate_telemetry_schedule_tick_report(&report)
+                    .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+                return Ok(report);
+            }
+        };
+        if let Some(last_tick_at) = schedule.last_tick_at
+            && now < last_tick_at
+        {
+            return Err(StorageError::Quota("telemetry_schedule_refused"));
+        }
+        if now < schedule.next_due_at {
+            let report = TelemetryScheduleTickReport {
+                contract_version: TELEMETRY_CONTRACT_VERSION,
+                project_id: project_id.to_string(),
+                task_id: task_id.to_string(),
+                now_unix_seconds: now,
+                status: ScheduleTickStatus::NotDue,
+                eligible_rows: 0,
+                pruned_rows: 0,
+                next_due_at: Some(schedule.next_due_at),
+                tick_count: Some(schedule.tick_count),
+            };
+            validate_telemetry_schedule_tick_report(&report)
+                .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+            return Ok(report);
+        }
+        let cutoff = telemetry_retention_cutoff(now_unix_seconds, schedule.max_age_seconds)
+            .ok_or(StorageError::Quota("telemetry_prune_refused"))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_telemetry_retention_schedule(&tx, project_id, task_id)?
+            .ok_or(StorageError::Quota("telemetry_schedule_refused"))?;
+        if current.schedule_version != schedule.schedule_version
+            || now < current.next_due_at
+            || current.last_tick_at.is_some_and(|last| now < last)
+        {
+            return Err(StorageError::Quota("telemetry_schedule_refused"));
+        }
+        let _task = load_task(&tx, project_id, task_id)?;
+        let rows = plan_non_event_prune(&tx, project_id, task_id, cutoff, max_rows)?;
+        delete_non_event_prune(&tx, project_id, task_id, cutoff, &rows)?;
+        let report = non_event_prune_report(project_id, task_id, cutoff, max_rows, rows, true)?;
+        let next_tick_count = current
+            .tick_count
+            .checked_add(1)
+            .ok_or(StorageError::Quota("telemetry_schedule"))?;
+        let next_due_at = now
+            .checked_add(current.interval_seconds)
+            .ok_or(StorageError::Quota("telemetry_schedule"))?;
+        let advanced = TelemetryRetentionSchedule {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            max_age_seconds: current.max_age_seconds,
+            interval_seconds: current.interval_seconds,
+            next_due_at,
+            last_tick_at: Some(now),
+            tick_count: next_tick_count,
+            schedule_version: current.schedule_version,
+            updated_at: now,
+        };
+        validate_telemetry_retention_schedule(&advanced)
+            .map_err(|_| StorageError::Quota("telemetry_schedule"))?;
+        let updated = tx.execute(
+            "UPDATE telemetry_retention_schedules
+             SET next_due_at = ?3, last_tick_at = ?4, tick_count = ?5, updated_at = ?6
+             WHERE project_id = ?1 AND task_id = ?2 AND schedule_version = ?7",
+            params![
+                project_id,
+                task_id,
+                i64::try_from(next_due_at)
+                    .map_err(|_| StorageError::Quota("telemetry_schedule"))?,
+                now_unix_seconds,
+                i64::try_from(next_tick_count)
+                    .map_err(|_| StorageError::Quota("telemetry_schedule"))?,
+                now_unix_seconds,
+                i64::try_from(current.schedule_version)
+                    .map_err(|_| StorageError::Quota("telemetry_schedule"))?,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(StorageError::Quota("telemetry_schedule_refused"));
+        }
+        let tick_report = TelemetryScheduleTickReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            now_unix_seconds: now,
+            status: ScheduleTickStatus::Ticked,
+            eligible_rows: report.eligible_rows,
+            pruned_rows: report.pruned_rows,
+            next_due_at: Some(next_due_at),
+            tick_count: Some(next_tick_count),
+        };
+        validate_telemetry_schedule_tick_report(&tick_report)
+            .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        tx.commit()?;
+        Ok(tick_report)
     }
 }

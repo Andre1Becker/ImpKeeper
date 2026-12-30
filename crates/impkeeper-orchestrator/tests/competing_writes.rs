@@ -2112,7 +2112,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 42);
+    assert_eq!(applied.len(), 43);
     assert_eq!(
         applied
             .iter()
@@ -2161,6 +2161,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0048_autonomy_overrides",
             "0049_provider_disclosure",
             "0050_knowledge_experience",
+            "0051_telemetry_retention_schedule",
         ]
     );
     let claim = db

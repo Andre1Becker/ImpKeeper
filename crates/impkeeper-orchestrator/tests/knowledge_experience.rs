@@ -973,7 +973,12 @@ fn schema_49_fails_closed_and_schema_50_upgrade_preserves_rows() {
     }
     {
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute("DELETE FROM schema_migrations WHERE version = 50", [])
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE version IN (50, 51)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DROP TABLE telemetry_retention_schedules", [])
             .unwrap();
     }
     let mut orch =
@@ -988,7 +993,7 @@ fn schema_49_fails_closed_and_schema_50_upgrade_preserves_rows() {
         KNOWLEDGE_SCHEMA_REASON
     );
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].version, 50);
     assert_eq!(applied[0].name, "0050_knowledge_experience");
     assert!(orch.database().has_knowledge_schema().unwrap());

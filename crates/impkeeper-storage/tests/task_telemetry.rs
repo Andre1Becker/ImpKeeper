@@ -16,9 +16,10 @@ use impkeeper_core::task::{ResumePolicy, WaitReason};
 use impkeeper_core::telemetry::{
     AnalyticsCategory, AnalyticsFilter, AnalyticsFilterDimension, AnalyticsMetricId,
     AnalyticsReadModel, AnalyticsRequest, AnalyticsWindow, MAX_TELEMETRY_DELEGATION_SLOT_CHARS,
-    MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS,
-    MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase,
-    TraceSource, UsageReport, validate_telemetry_retention_policy,
+    MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS, MAX_TELEMETRY_PRUNE_ROWS,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS, MAX_TELEMETRY_TRACE_LIMIT,
+    TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase, TraceSource, UsageReport,
+    validate_telemetry_retention_policy,
 };
 use impkeeper_storage::{
     CacheObservationDraft, CompressionSignalDraft, ContextEntryDraft, ContextSnapshotDraft,
@@ -487,7 +488,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 8);
+    assert_eq!(trace.contract_version, 9);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1080,7 +1081,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 8);
+    assert_eq!(report.contract_version, 9);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1357,7 +1358,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 8);
+    assert_eq!(export.contract_version, 9);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -2672,7 +2673,7 @@ fn schema_34_upgrade_adds_empty_policy_table_and_preserves_rows() {
     let mut random = DeterministicRandom::new(9);
     let mut upgraded =
         Database::open_migrated(&db_path, &clock, &mut random).expect("upgrade to schema 39");
-    assert_eq!(upgraded.schema_version().expect("schema"), 50);
+    assert_eq!(upgraded.schema_version().expect("schema"), 51);
     assert_eq!(
         upgraded.get_task(PROJECT, TASK).expect("task").task_id,
         TASK
@@ -2830,7 +2831,7 @@ fn analytics_aggregates_windows_labels_filters_and_breakdowns() {
     assert_eq!(table_count(&db_path, "events"), events);
     assert_eq!(table_count(&db_path, "audit_log"), audit);
     assert_eq!(db.get_task(PROJECT, TASK).expect("task"), task);
-    assert_eq!(model.contract_version, 8);
+    assert_eq!(model.contract_version, 9);
     assert_eq!(model.validate(), Ok(()));
     let text = serde_json::to_string(&model).expect("json");
     assert!(!text.contains(CANARY) && !text.contains("foreign-task"));
@@ -3154,7 +3155,7 @@ fn analytics_model_provider_task_filters_comparison_and_route_tampering() {
         .project_analytics_read_model(&request(Vec::new()))
         .expect("model");
     assert_eq!(rows(), rows_before, "read writes no row");
-    assert_eq!(unfiltered.contract_version, 8);
+    assert_eq!(unfiltered.contract_version, 9);
     assert_eq!(unfiltered.validate(), Ok(()));
 
     // Hand-computed: primary events are three task_created (gamma, delta,
@@ -4008,7 +4009,7 @@ fn trace_evidence_flags_retry_reconciliation_and_labels_are_derived_read_only() 
         ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
     };
     let report = db.task_usage_report(PROJECT, TASK).expect("final report");
-    assert_eq!(report.contract_version, 8);
+    assert_eq!(report.contract_version, 9);
     assert_eq!(report.task_outcome.label, TelemetryLabel::Measured);
     assert_eq!(report.task_outcome.value.as_deref(), Some("completed"));
     assert_eq!(report.attempts.value, Some(3));
@@ -4365,4 +4366,852 @@ fn trace_evidence_retrying_restart_and_handover_mismatch_triggers() {
         flag_value(&attempt_missing, "handover_record_without_attempt"),
         1
     );
+}
+
+// ---- D7: bounded non-event retention and opt-in schedule ----
+
+const PREFIX64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn tu(value: i64) -> u64 {
+    u64::try_from(value).expect("non-negative u64")
+}
+
+fn seed_non_event_rows(db_path: &Path, project: &str, task: &str, base: i64) {
+    let raw = rusqlite::Connection::open(db_path).expect("seed");
+    raw.execute(
+        "INSERT INTO task_attempts (attempt_id, project_id, task_id, attempt_number, mode,
+             settings_json, created_at, ended_at, handover_seq)
+         VALUES ('attempt-2', ?1, ?2, 2, 'retry', '{}', ?3, NULL, NULL)",
+        rusqlite::params![project, task, base + 50],
+    )
+    .expect("seed attempt");
+    raw.execute(
+        "INSERT INTO task_delegations (task_id, slot, project_id, attempt, task_version,
+             lease_epoch, lease_owner, required, state, started_at, finished_at, parent_slot, depth)
+         VALUES (?1, 'slot-1', ?2, 2, 2, 1, 'worker-1', 0, 'verified', ?3, ?4, NULL, 1)",
+        rusqlite::params![task, project, base + 60, base + 70],
+    )
+    .expect("seed delegation");
+    raw.execute(
+        "INSERT INTO delegation_receipts (project_id, task_id, slot, criterion_index, evidence_id)
+         VALUES (?1, ?2, 'slot-1', 0, 1)",
+        rusqlite::params![project, task],
+    )
+    .expect("seed receipt");
+    raw.execute(
+        "INSERT INTO checkpoint_history (project_id, task_id, version, step, state_json, event_seq, created_at)
+         VALUES (?1, ?2, 1, 1, '{}', 1, ?3)",
+        rusqlite::params![project, task, base + 65],
+    )
+    .expect("seed checkpoint");
+    raw.execute(
+        "INSERT INTO checkpoint_delegation_links (project_id, task_id, checkpoint_version, slot)
+         VALUES (?1, ?2, 1, 'slot-1')",
+        rusqlite::params![project, task],
+    )
+    .expect("seed link");
+    raw.execute(
+        "INSERT INTO task_handovers (project_id, task_id, handover_seq, kind, source_provider,
+             source_model, target_provider, target_model, source_session, target_session, note,
+             checkpoint_version, context_version, actor, recorded_at)
+         VALUES (?1, ?2, 1, 'session_rotation', 'openai', 'model-a', 'openai', 'model-a',
+                 'session-a', 'session-b', '', 1, 1, 'owner', ?3)",
+        rusqlite::params![project, task, base + 80],
+    )
+    .expect("seed handover");
+    raw.execute(
+        "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+         VALUES (?1, ?2, 1, 1, 'tool_call', 'fp-old', 0, ?3),
+                (?1, ?2, 1, 2, 'tool_call', 'fp-new', 1, ?4)",
+        rusqlite::params![project, task, base + 90, base + 200],
+    )
+    .expect("seed step outcomes");
+    raw.execute(
+        "INSERT INTO context_cache_observations (project_id, task_id, observation_seq, label,
+             cache_read_tokens, cache_write_tokens, uncached_input_tokens, estimated_input_tokens,
+             cache_hit_rate_percent, prefix_sha256, actor, created_at)
+         VALUES (?1, ?2, 1, 'provider_reported', 10, 5, 20, NULL, 33, ?3, 'owner', ?4)",
+        rusqlite::params![project, task, PREFIX64, base + 100],
+    )
+    .expect("seed cache observation");
+    raw.execute(
+        "INSERT INTO route_selection_explanations (project_id, task_id, seq, stack_json,
+             effective_json, selected_provider, selected_model, selected_effort, evaluations_json,
+             note, recorded_at)
+         VALUES (?1, ?2, 1, '[]', '{\"route_mode\":\"balanced\"}', 'openai', 'model-a',
+                 'medium', '[]', '', ?3)",
+        rusqlite::params![project, task, base + 110],
+    )
+    .expect("seed route explanation");
+    raw.execute(
+        "INSERT INTO failover_decisions (project_id, task_id, seq, failure_class, route_mode,
+             policy, selected_provider, selected_model, selected_effort, threshold_stage,
+             paid_fallback_authorized, paid_fallback_billed, exclusions_json, note, recorded_at)
+         VALUES (?1, ?2, 1, 'quota', 'balanced', 'standard', 'openai', 'model-a', 'medium',
+                 'normal', 0, 0, '[]', '', ?3)",
+        rusqlite::params![project, task, base + 120],
+    )
+    .expect("seed failover decision");
+    raw.execute(
+        "INSERT INTO extension_installs (install_seq, install_scope, project_id, extension_id,
+             version, extension_type, integrity_digest, permission_digest, origin_kind, state,
+             manifest_json, instruction_body, file_count, installed_by, installed_at)
+         VALUES (1, 'project', ?1, 'ext.alpha', '0.1.0', 'tool', ?2, ?2, 'manual',
+                 'installed_disabled', '{}', '', 0, 'owner', ?3)",
+        rusqlite::params![project, PREFIX64, base],
+    )
+    .expect("seed install");
+    raw.execute(
+        "INSERT INTO extension_worker_runs (project_id, install_seq, install_scope, extension_id,
+             version, scope_kind, scope_id, entry_point_kind, entry_point_path, input_names_json,
+             input_digest, env_names_json, credential_names_json, config_keys_json,
+             timeout_seconds, outcome, reason, worker_started, worker_stopped, output_digest,
+             output_size, actor, created_at)
+         VALUES (?1, 1, 'project', 'ext.alpha', '0.1.0', 'task', ?2, 'script', 'run.sh', '[]',
+                 ?3, '[]', '[]', '[]', 10, 'ok', 'ok', 1, 1, '', 0, 'owner', ?4),
+                (?1, 1, 'project', 'ext.alpha', '0.1.0', 'project', 'project-a', 'script',
+                 'run.sh', '[]', ?3, '[]', '[]', '[]', 10, 'ok', 'ok', 1, 1, '', 0, 'owner', ?5)",
+        rusqlite::params![project, task, PREFIX64, base + 70, base + 75],
+    )
+    .expect("seed worker runs");
+}
+
+fn table_rows(db_path: &Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(db_path)
+        .expect("probe")
+        .query_row(sql, [], |row| row.get(0))
+        .expect("count")
+}
+
+#[test]
+fn non_event_prune_is_bounded_dry_run_default_isolated_and_reconciled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("non-event-prune.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create");
+    db.create_task(PROJECT, "other-task", &clock, &empty)
+        .expect("create other task");
+    db.create_task(OTHER, "other-project-task", &clock, &empty)
+        .expect("create other project task");
+    clock.at(T + 10);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    seed_non_event_rows(&db_path, PROJECT, TASK, T);
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("seed other");
+        for (project, task) in [(PROJECT, "other-task"), (OTHER, "other-project-task")] {
+            raw.execute(
+                "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+                 VALUES (?1, ?2, 1, 1, 'failure', 'fp-other', 0, ?3)",
+                rusqlite::params![project, task, T + 20],
+            )
+            .expect("seed other step outcome");
+        }
+    }
+    let events_before = table_rows(&db_path, "SELECT COUNT(*) FROM events");
+    let before = T + 95;
+    let dry = db
+        .prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            false,
+        )
+        .expect("dry run");
+    assert!(dry.dry_run);
+    assert_eq!(dry.pruned_rows, 0);
+    let per_table: Vec<(&str, u64)> = dry
+        .tables
+        .iter()
+        .map(|row| (row.table.as_str(), row.eligible))
+        .collect();
+    assert_eq!(
+        per_table,
+        vec![
+            ("task_attempts", 2),
+            ("task_delegations", 1),
+            ("delegation_receipts", 1),
+            ("checkpoint_delegation_links", 1),
+            ("task_handovers", 1),
+            ("step_outcomes", 1),
+            ("context_cache_observations", 0),
+            ("route_selection_explanations", 0),
+            ("failover_decisions", 0),
+            ("extension_worker_runs", 1),
+        ]
+    );
+    assert_eq!(dry.eligible_rows, 8);
+    assert!(dry.tables.iter().all(|row| row.pruned == 0));
+    // Dry-run deleted nothing.
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_attempts"),
+        4
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        4
+    );
+
+    // Refusals: zero bound, zero max rows, max rows above the fixed bound.
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            0,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            false
+        )),
+        "telemetry_prune_refused"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(PROJECT, TASK, before, 0, false)),
+        "telemetry_prune_refused"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS + 1,
+            false
+        )),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            "bad project!",
+            TASK,
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            false
+        )),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            PROJECT,
+            "missing-task",
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            false
+        )),
+        "task_not_found"
+    );
+
+    // Interrupted transaction: a failing delete trigger rolls back every table.
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_non_event_delete BEFORE DELETE ON step_outcomes
+             BEGIN
+                 SELECT RAISE(ABORT, 'non_event_interrupt');
+             END;",
+        )
+        .expect("trigger");
+    }
+    assert!(
+        db.prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true
+        )
+        .is_err()
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_attempts"),
+        4
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_delegations"),
+        1
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        4
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM extension_worker_runs"),
+        2
+    );
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("DROP TRIGGER fail_non_event_delete;")
+            .expect("drop trigger");
+    }
+
+    // Confirmed prune deletes exactly the eligible rows and leaves newer rows,
+    // other tasks and other projects untouched.
+    let confirmed = db
+        .prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            before,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true,
+        )
+        .expect("confirmed");
+    assert!(!confirmed.dry_run);
+    assert_eq!(confirmed.eligible_rows, 8);
+    assert_eq!(confirmed.pruned_rows, 8);
+    assert!(
+        confirmed
+            .tables
+            .iter()
+            .all(|row| row.pruned == row.eligible)
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_attempts"),
+        2
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_delegations"),
+        0
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM delegation_receipts"),
+        0
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM checkpoint_delegation_links"),
+        0
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_handovers"),
+        0
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        3
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM context_cache_observations"),
+        1
+    );
+    assert_eq!(
+        table_rows(
+            &db_path,
+            "SELECT COUNT(*) FROM route_selection_explanations"
+        ),
+        1
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM failover_decisions"),
+        1
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM extension_worker_runs"),
+        1
+    );
+    assert_eq!(
+        table_rows(
+            &db_path,
+            "SELECT COUNT(*) FROM step_outcomes WHERE task_id = 'other-task' OR project_id = 'project-b'"
+        ),
+        2
+    );
+    // Events, FTS rows and the retention floor are untouched by a non-event prune.
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM events"),
+        events_before
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM events_fts"),
+        events_before
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM retention_floor"),
+        0
+    );
+
+    // A later confirmed call deletes the remaining non-event rows; the report
+    // and trace stay honest: counts over retained rows, lost effort unknown.
+    let later = db
+        .prune_task_non_event_telemetry(
+            PROJECT,
+            TASK,
+            T + 1000,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true,
+        )
+        .expect("later confirmed");
+    assert_eq!(later.pruned_rows, 4);
+    let report = db
+        .task_usage_report(PROJECT, TASK)
+        .expect("report after prune");
+    assert_eq!(report.attempts.value, Some(0));
+    assert_eq!(report.effective_effort.label, TelemetryLabel::Unknown);
+    assert_eq!(report.effective_effort.value, None);
+    assert_eq!(report.subagent_spans.value, Some(0));
+    assert_eq!(report.tool_calls.value, Some(0));
+    let missing = report
+        .missing_evidence
+        .iter()
+        .find(|row| row.flag == "attempt_without_close")
+        .expect("flag");
+    assert_eq!(missing.count.value, Some(0));
+    let trace = db
+        .task_trace(PROJECT, TASK, 256)
+        .expect("trace after prune");
+    assert!(
+        trace
+            .entries
+            .iter()
+            .all(|entry| entry.source == TraceSource::Event)
+    );
+}
+
+#[test]
+fn non_event_prune_refuses_over_bound_boundary_and_counts_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("non-event-limit.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, "limit-task", &clock, &empty)
+        .expect("create");
+    clock.at(T + 10);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("seed");
+        let mut stmt = raw
+            .prepare(
+                "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+                 VALUES (?1, 'limit-task', 1, ?2, 'tool_call', 'fp', 0, ?3)",
+            )
+            .expect("prepare");
+        // 257 rows under one cutoff: one above MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS.
+        for seq in 1..=257 {
+            stmt.execute(rusqlite::params![PROJECT, seq, T + 200])
+                .expect("seed step outcome");
+        }
+    }
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            PROJECT,
+            "limit-task",
+            T + 300,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true
+        )),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        257
+    );
+    // A lower cutoff within the bound is accepted and deletes exactly the row
+    // below it (the initial attempt), leaving the 257 newer step outcomes.
+    let partial = db
+        .prune_task_non_event_telemetry(
+            PROJECT,
+            "limit-task",
+            T + 30,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true,
+        )
+        .expect("partial");
+    assert_eq!(partial.tables[5].eligible, 0);
+    assert_eq!(partial.tables[0].eligible, 1);
+    assert_eq!(partial.pruned_rows, 1);
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        257
+    );
+    assert_eq!(
+        table_rows(
+            &db_path,
+            "SELECT COUNT(*) FROM task_attempts WHERE task_id = 'limit-task'"
+        ),
+        0
+    );
+
+    // Boundary refusal: an attempt older than the cutoff with a delegation of
+    // the task that is not older than the cutoff.
+    db.create_task(PROJECT, "boundary-task", &clock, &empty)
+        .expect("create boundary");
+    clock.at(T + 40);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("seed");
+        raw.execute(
+            "INSERT INTO task_delegations (task_id, slot, project_id, attempt, task_version,
+                 lease_epoch, lease_owner, required, state, started_at, finished_at, parent_slot, depth)
+             VALUES ('boundary-task', 'slot-new', ?1, 1, 1, 1, 'worker-1', 0, 'started', ?2, NULL, NULL, 1)",
+            rusqlite::params![PROJECT, T + 500],
+        )
+        .expect("seed delegation");
+    }
+    assert_eq!(
+        storage_label(db.prune_task_non_event_telemetry(
+            PROJECT,
+            "boundary-task",
+            T + 100,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            true
+        )),
+        "telemetry_prune_refused"
+    );
+    assert_eq!(
+        table_rows(
+            &db_path,
+            "SELECT COUNT(*) FROM task_attempts WHERE task_id = 'boundary-task'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn retention_schedule_is_disabled_by_default_and_ticks_one_bounded_cleanup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("schedule.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create");
+    clock.at(T + 10);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    seed_non_event_rows(&db_path, PROJECT, TASK, T);
+
+    // Disabled by default: no schedule row, tick is a no-op with no writes.
+    assert!(
+        db.telemetry_retention_schedule(PROJECT, TASK)
+            .expect("read")
+            .is_none()
+    );
+    let disabled = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 500,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("disabled tick");
+    assert_eq!(disabled.status.as_str(), "disabled");
+    assert_eq!(disabled.eligible_rows, 0);
+    assert_eq!(disabled.pruned_rows, 0);
+    assert!(disabled.next_due_at.is_none() && disabled.tick_count.is_none());
+    assert!(
+        db.telemetry_retention_schedule(PROJECT, TASK)
+            .expect("read")
+            .is_none()
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        2
+    );
+
+    // Schedule validation refusals.
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule("bad project!", TASK, 100, 60, T)),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, "bad task!", 100, 60, T)),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, TASK, 0, 60, T)),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, TASK, 100, 0, T)),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            MAX_TELEMETRY_RETENTION_AGE_SECONDS + 1,
+            60,
+            T
+        )),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, -1)),
+        "telemetry_schedule"
+    );
+    // The task must exist in the project: no schedule for an absent task.
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, "missing-task", 100, 60, T)),
+        "task_not_found"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule("project-b", TASK, 100, 60, T)),
+        "project_mismatch"
+    );
+    assert!(
+        db.telemetry_retention_schedule(PROJECT, TASK)
+            .expect("read")
+            .is_none()
+    );
+
+    // Set, re-set (version increment) and read.
+    let schedule = db
+        .set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T + 100)
+        .expect("set");
+    assert_eq!(schedule.schedule_version, 1);
+    assert_eq!(schedule.next_due_at, tu(T + 160));
+    assert_eq!(schedule.updated_at, tu(T + 100));
+    assert!(schedule.last_tick_at.is_none());
+    assert_eq!(schedule.tick_count, 0);
+    let reset = db
+        .set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T + 120)
+        .expect("re-set");
+    assert_eq!(reset.schedule_version, 2);
+    assert_eq!(reset.next_due_at, tu(T + 180));
+
+    // Before next_due_at: not due, no writes, no deletion.
+    let not_due = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 170,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("not due");
+    assert_eq!(not_due.status.as_str(), "not_due");
+    assert_eq!(not_due.next_due_at, Some(tu(T + 180)));
+    assert_eq!(not_due.tick_count, Some(0));
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        2
+    );
+
+    // Make the schedule due and tick exactly one bounded cleanup.
+    let due = db
+        .set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T + 180)
+        .expect("re-set due");
+    assert_eq!(due.schedule_version, 3);
+    assert_eq!(due.next_due_at, tu(T + 240));
+    let ticked = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 300,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("ticked");
+    assert_eq!(ticked.status.as_str(), "ticked");
+    assert_eq!(ticked.eligible_rows, 11);
+    assert_eq!(ticked.pruned_rows, 11);
+    assert_eq!(ticked.next_due_at, Some(tu(T + 360)));
+    assert_eq!(ticked.tick_count, Some(1));
+    let advanced = db
+        .telemetry_retention_schedule(PROJECT, TASK)
+        .expect("read")
+        .expect("row");
+    assert_eq!(advanced.last_tick_at, Some(tu(T + 300)));
+    assert_eq!(advanced.next_due_at, tu(T + 360));
+    assert_eq!(advanced.tick_count, 1);
+    assert_eq!(advanced.schedule_version, 3);
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_attempts"),
+        0
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM step_outcomes"),
+        1
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM delegation_receipts"),
+        0
+    );
+    // A second tick before the next due time is not due.
+    let again = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 320,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("not due after tick");
+    assert_eq!(again.status.as_str(), "not_due");
+    assert_eq!(again.next_due_at, Some(tu(T + 360)));
+    // Clock before last_tick_at refuses.
+    assert_eq!(
+        storage_label(db.tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 290,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS
+        )),
+        "telemetry_schedule_refused"
+    );
+
+    // Overdue: one bounded cleanup with no catch-up loop.
+    let overdue = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 3_600,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("overdue tick");
+    assert_eq!(overdue.status.as_str(), "ticked");
+    assert_eq!(overdue.next_due_at, Some(tu(T + 3_660)));
+    assert_eq!(overdue.tick_count, Some(2));
+
+    // Clear and clear-when-absent.
+    assert!(
+        db.clear_telemetry_retention_schedule(PROJECT, TASK)
+            .expect("clear")
+    );
+    assert!(
+        !db.clear_telemetry_retention_schedule(PROJECT, TASK)
+            .expect("clear absent")
+    );
+    assert!(
+        db.telemetry_retention_schedule(PROJECT, TASK)
+            .expect("read")
+            .is_none()
+    );
+
+    // Out-of-band tampering past the table CHECK constraints fails closed.
+    db.set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T)
+        .expect("set for tamper");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_schedules SET schema_version = 2
+             WHERE project_id = ?1 AND task_id = ?2",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("tamper schema_version");
+    }
+    assert_eq!(
+        storage_label(db.telemetry_retention_schedule(PROJECT, TASK)),
+        "telemetry_schedule"
+    );
+    assert_eq!(
+        storage_label(db.tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 1_000,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS
+        )),
+        "telemetry_schedule"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T)),
+        "telemetry_schedule"
+    );
+}
+
+#[test]
+fn retention_schedule_tick_interrupts_cleanly_and_retries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("schedule-interrupt.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create");
+    clock.at(T + 10);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    seed_non_event_rows(&db_path, PROJECT, TASK, T);
+    let schedule = db
+        .set_telemetry_retention_schedule(PROJECT, TASK, 100, 60, T + 100)
+        .expect("set");
+    assert_eq!(schedule.next_due_at, tu(T + 160));
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_tick_delete BEFORE DELETE ON task_handovers
+             BEGIN
+                 SELECT RAISE(ABORT, 'tick_interrupt');
+             END;",
+        )
+        .expect("trigger");
+    }
+    assert!(
+        db.tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 500,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS
+        )
+        .is_err()
+    );
+    // Rows and schedule state are unchanged, so the same tick can be retried.
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_handovers"),
+        1
+    );
+    assert_eq!(
+        table_rows(&db_path, "SELECT COUNT(*) FROM task_attempts"),
+        2
+    );
+    let unchanged = db
+        .telemetry_retention_schedule(PROJECT, TASK)
+        .expect("read")
+        .expect("row");
+    assert_eq!(unchanged.tick_count, 0);
+    assert_eq!(unchanged.last_tick_at, None);
+    assert_eq!(unchanged.next_due_at, tu(T + 160));
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("DROP TRIGGER fail_tick_delete;")
+            .expect("drop trigger");
+    }
+    let retried = db
+        .tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 500,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+        )
+        .expect("retry tick");
+    assert_eq!(retried.status.as_str(), "ticked");
+    assert_eq!(retried.pruned_rows, retried.eligible_rows);
+    assert!(retried.eligible_rows > 0);
+    let advanced = db
+        .telemetry_retention_schedule(PROJECT, TASK)
+        .expect("read")
+        .expect("row");
+    assert_eq!(advanced.tick_count, 1);
+    assert_eq!(advanced.last_tick_at, Some(tu(T + 500)));
+    // A tick above the row bound refuses before any state change.
+    for _ in 0..300 {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute(
+            "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+             VALUES (?1, ?2, 1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM step_outcomes), 'tool_call', 'fp', 0, ?3)",
+            rusqlite::params![PROJECT, TASK, T + 400],
+        )
+        .expect("seed");
+    }
+    assert_eq!(
+        storage_label(db.tick_telemetry_retention_schedule(
+            PROJECT,
+            TASK,
+            T + 2_000,
+            MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS
+        )),
+        "telemetry_limit"
+    );
+    let steady = db
+        .telemetry_retention_schedule(PROJECT, TASK)
+        .expect("read")
+        .expect("row");
+    assert_eq!(steady.tick_count, 1);
+    assert_eq!(steady.next_due_at, tu(T + 560));
 }

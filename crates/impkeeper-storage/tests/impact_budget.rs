@@ -1784,7 +1784,7 @@ fn precedence_emergency_stop_schema_guard_and_transaction_rollback() {
     {
         let raw = Connection::open(&path).expect("raw");
         raw.execute(
-            "UPDATE schema_migrations SET version = 51 WHERE version = 50",
+            "UPDATE schema_migrations SET version = 52 WHERE version = 51",
             [],
         )
         .expect("drift");
@@ -1796,7 +1796,7 @@ fn precedence_emergency_stop_schema_guard_and_transaction_rollback() {
     {
         let raw = Connection::open(&path).expect("raw");
         raw.execute(
-            "UPDATE schema_migrations SET version = 49 WHERE version = 50",
+            "UPDATE schema_migrations SET version = 50 WHERE version = 51",
             [],
         )
         .expect("restore");
@@ -2445,7 +2445,7 @@ fn migration_0036_to_0037_preserves_rows_and_schema_guard_fails_closed() {
     let mut random = DeterministicRandom::new(7);
     let mut upgraded = impkeeper_storage::Database::open_migrated(&path, &clock, &mut random)
         .expect("upgrade to schema 39");
-    assert_eq!(upgraded.schema_version().expect("schema"), 50);
+    assert_eq!(upgraded.schema_version().expect("schema"), 51);
     let kept = upgraded.get_task(PROJECT, "kept").expect("kept preserved");
     assert_eq!(kept.version, claimed.task.version);
     assert_eq!(raw_count(&path, "events"), events_before);

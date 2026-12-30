@@ -1,4 +1,4 @@
-//! WP10 Model Performance Registry (beta D5, telemetry contract 8, ADR 0204):
+//! WP10 Model Performance Registry (beta D5, telemetry contract 9, ADR 0204):
 //! workload-class performance records derived from retained task rows, their
 //! evidence classes, Wilson uncertainty bounds and held-out calibration.
 //! Read-only record shapes and fail-closed validation; no network or provider.

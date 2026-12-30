@@ -3,9 +3,9 @@
 | Field | Value |
 |---|---|
 | Contract | `ORCHESTRATOR_CONTRACT_VERSION = 54`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 50 |
+| SQLite schema | 51 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 54, 2026-12-30: fixed `mcp_oversize` extension MCP failure reason label for oversized tool output plus extension contract 7 (schema 50 unchanged) |
+| Latest change | Version 54, 2026-12-30: fixed `mcp_oversize` extension MCP failure reason label for oversized tool output plus extension contract 7 |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

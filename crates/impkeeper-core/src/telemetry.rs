@@ -1,4 +1,4 @@
-//! WP10 telemetry contract 8: project analytics read model, derived linked task trace, labelled usage report,
+//! WP10 telemetry contract 9: project analytics read model, derived linked task trace, labelled usage report,
 //! redacted export, bounded retention/deletion records and configurable
 //! per-project retention policy records over the existing event ledger and
 //! boundary telemetry (Round 9 Q156, Round 10 Q190). Pure value types and fail-closed
@@ -31,6 +31,9 @@ pub const MAX_TELEMETRY_COST_BUCKETS: usize = 1024;
 /// Upper bound for the number of task events one bounded retention/deletion
 /// call may remove.
 pub const MAX_TELEMETRY_PRUNE_ROWS: u32 = 256;
+/// Upper bound for the number of non-event telemetry rows one bounded
+/// retention/deletion call may remove across all ten tables.
+pub const MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS: u32 = 256;
 /// Upper bound for the number of CLI canary values registered for one export.
 pub const MAX_TELEMETRY_CANARIES: usize = 16;
 /// Upper bound for the characters of one CLI canary value.
@@ -1106,6 +1109,239 @@ impl TelemetryPruneReport {
 
 /// Fail-closed validation of a bounded retention/deletion report.
 pub fn validate_telemetry_prune_report(report: &TelemetryPruneReport) -> Result<(), &'static str> {
+    report.validate()
+}
+
+/// Fixed table order of one bounded non-event prune report and its audit
+/// detail: the eight task-scoped non-event telemetry tables plus the two
+/// delegation dependents that must be removed before their slots.
+pub const TELEMETRY_NON_EVENT_PRUNE_TABLES: [&str; 10] = [
+    "task_attempts",
+    "task_delegations",
+    "delegation_receipts",
+    "checkpoint_delegation_links",
+    "task_handovers",
+    "step_outcomes",
+    "context_cache_observations",
+    "route_selection_explanations",
+    "failover_decisions",
+    "extension_worker_runs",
+];
+
+/// One per-table row of a bounded non-event prune report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NonEventPruneTableRow {
+    pub table: String,
+    pub eligible: u64,
+    pub pruned: u64,
+}
+
+/// Result of one bounded, explicit non-event retention/deletion call over the
+/// non-event telemetry tables of one task. Counts only; a dry-run never
+/// mutates the database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryNonEventPruneReport {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub task_id: String,
+    pub before_unix_seconds: i64,
+    pub max_rows: u32,
+    pub dry_run: bool,
+    pub eligible_rows: u64,
+    pub pruned_rows: u64,
+    pub tables: Vec<NonEventPruneTableRow>,
+}
+
+impl TelemetryNonEventPruneReport {
+    /// Fail-closed validation of every non-event prune report invariant.
+    /// Returns the fixed label `telemetry_prune` for any violation.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !valid_telemetry_token(&self.project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || !valid_telemetry_token(&self.task_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || self.before_unix_seconds <= 0
+            || self.max_rows != MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS
+            || self.eligible_rows > u64::from(MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS)
+            || self.tables.len() != TELEMETRY_NON_EVENT_PRUNE_TABLES.len()
+        {
+            return Err("telemetry_prune");
+        }
+        if self.dry_run {
+            if self.pruned_rows != 0 {
+                return Err("telemetry_prune");
+            }
+        } else if self.pruned_rows != self.eligible_rows {
+            return Err("telemetry_prune");
+        }
+        let mut eligible_sum = 0u64;
+        let mut pruned_sum = 0u64;
+        for (index, row) in self.tables.iter().enumerate() {
+            if row.table != TELEMETRY_NON_EVENT_PRUNE_TABLES[index] {
+                return Err("telemetry_prune");
+            }
+            eligible_sum = eligible_sum
+                .checked_add(row.eligible)
+                .ok_or("telemetry_prune")?;
+            pruned_sum = pruned_sum
+                .checked_add(row.pruned)
+                .ok_or("telemetry_prune")?;
+            let expected_pruned = if self.dry_run { 0 } else { row.eligible };
+            if row.pruned != expected_pruned {
+                return Err("telemetry_prune");
+            }
+        }
+        if eligible_sum != self.eligible_rows || pruned_sum != self.pruned_rows {
+            return Err("telemetry_prune");
+        }
+        Ok(())
+    }
+}
+
+/// Fail-closed validation of a bounded non-event retention/deletion report.
+pub fn validate_telemetry_non_event_prune_report(
+    report: &TelemetryNonEventPruneReport,
+) -> Result<(), &'static str> {
+    report.validate()
+}
+
+/// Opt-in per-task retention schedule record: disabled by default (no row) and
+/// applied only by an explicit bounded single tick. Never runs on a timer or
+/// in the background.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryRetentionSchedule {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub task_id: String,
+    pub max_age_seconds: u64,
+    pub interval_seconds: u64,
+    pub next_due_at: u64,
+    pub last_tick_at: Option<u64>,
+    pub tick_count: u64,
+    pub schedule_version: u64,
+    pub updated_at: u64,
+}
+
+impl TelemetryRetentionSchedule {
+    /// Fail-closed validation of every schedule record invariant. Returns the
+    /// fixed label `telemetry_schedule` for any violation.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !valid_telemetry_token(&self.project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || !valid_telemetry_token(&self.task_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || self.max_age_seconds == 0
+            || self.max_age_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+            || self.interval_seconds == 0
+            || self.interval_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+            || self.schedule_version == 0
+            || self.last_tick_at.is_some() != (self.tick_count > 0)
+        {
+            return Err("telemetry_schedule");
+        }
+        if let Some(last_tick_at) = self.last_tick_at
+            && last_tick_at > self.updated_at
+        {
+            return Err("telemetry_schedule");
+        }
+        if self.updated_at.checked_add(self.interval_seconds) != Some(self.next_due_at) {
+            return Err("telemetry_schedule");
+        }
+        Ok(())
+    }
+}
+
+/// Fail-closed validation of a retention schedule record.
+pub fn validate_telemetry_retention_schedule(
+    schedule: &TelemetryRetentionSchedule,
+) -> Result<(), &'static str> {
+    schedule.validate()
+}
+
+/// Status of one explicit bounded schedule tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleTickStatus {
+    Disabled,
+    NotDue,
+    Ticked,
+}
+
+impl ScheduleTickStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::NotDue => "not_due",
+            Self::Ticked => "ticked",
+        }
+    }
+}
+
+/// Result of one explicit bounded schedule tick: `disabled` without a schedule
+/// row, `not_due` before `next_due_at`, or `ticked` for one bounded non-event
+/// cleanup with the schedule advance committed in the same transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryScheduleTickReport {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub task_id: String,
+    pub now_unix_seconds: u64,
+    pub status: ScheduleTickStatus,
+    pub eligible_rows: u64,
+    pub pruned_rows: u64,
+    pub next_due_at: Option<u64>,
+    pub tick_count: Option<u64>,
+}
+
+impl TelemetryScheduleTickReport {
+    /// Fail-closed validation of one schedule tick report. Returns the fixed
+    /// label `telemetry_schedule` for any violation.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !valid_telemetry_token(&self.project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || !valid_telemetry_token(&self.task_id, MAX_TELEMETRY_CORRELATION_CHARS)
+        {
+            return Err("telemetry_schedule");
+        }
+        match self.status {
+            ScheduleTickStatus::Disabled => {
+                if self.eligible_rows != 0
+                    || self.pruned_rows != 0
+                    || self.next_due_at.is_some()
+                    || self.tick_count.is_some()
+                {
+                    return Err("telemetry_schedule");
+                }
+            }
+            ScheduleTickStatus::NotDue => {
+                if self.eligible_rows != 0
+                    || self.pruned_rows != 0
+                    || self.next_due_at.is_none()
+                    || self.tick_count.is_none()
+                {
+                    return Err("telemetry_schedule");
+                }
+            }
+            ScheduleTickStatus::Ticked => {
+                if self.eligible_rows > u64::from(MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS)
+                    || self.pruned_rows != self.eligible_rows
+                    || self.next_due_at.is_none()
+                    || self.tick_count.is_none_or(|count| count == 0)
+                {
+                    return Err("telemetry_schedule");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fail-closed validation of a schedule tick report.
+pub fn validate_telemetry_schedule_tick_report(
+    report: &TelemetryScheduleTickReport,
+) -> Result<(), &'static str> {
     report.validate()
 }
 
@@ -2946,5 +3182,167 @@ mod tests {
         let mut value = serde_json::to_value(analytics_model()).expect("json");
         value["prompt"] = serde_json::json!("content");
         assert!(serde_json::from_value::<AnalyticsReadModel>(value).is_err());
+    }
+    #[test]
+    fn non_event_prune_schedule_and_tick_reports_validate_fail_closed() {
+        let rows = TELEMETRY_NON_EVENT_PRUNE_TABLES
+            .iter()
+            .map(|table| NonEventPruneTableRow {
+                table: (*table).to_string(),
+                eligible: if *table == "task_attempts" { 2 } else { 0 },
+                pruned: 0,
+            })
+            .collect::<Vec<_>>();
+        let dry = TelemetryNonEventPruneReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-a".to_string(),
+            before_unix_seconds: 100,
+            max_rows: MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS,
+            dry_run: true,
+            eligible_rows: 2,
+            pruned_rows: 0,
+            tables: rows.clone(),
+        };
+        assert_eq!(validate_telemetry_non_event_prune_report(&dry), Ok(()));
+        let mut confirmed = dry.clone();
+        confirmed.dry_run = false;
+        confirmed.pruned_rows = 2;
+        confirmed.tables[0].pruned = 2;
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&confirmed),
+            Ok(())
+        );
+        let mut bad = dry.clone();
+        bad.pruned_rows = 1;
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = dry.clone();
+        bad.eligible_rows = 3;
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = dry.clone();
+        bad.tables.swap(0, 1);
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = dry.clone();
+        bad.eligible_rows = u64::from(MAX_TELEMETRY_NON_EVENT_PRUNE_ROWS) + 1;
+        bad.tables[0].eligible = bad.eligible_rows;
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = dry.clone();
+        bad.before_unix_seconds = 0;
+        assert_eq!(
+            validate_telemetry_non_event_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+
+        let schedule = TelemetryRetentionSchedule {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-a".to_string(),
+            max_age_seconds: 100,
+            interval_seconds: 60,
+            next_due_at: 160,
+            last_tick_at: Some(100),
+            tick_count: 1,
+            schedule_version: 1,
+            updated_at: 100,
+        };
+        assert_eq!(validate_telemetry_retention_schedule(&schedule), Ok(()));
+        let mut bad = schedule.clone();
+        bad.next_due_at = 161;
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = schedule.clone();
+        bad.last_tick_at = None;
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = schedule.clone();
+        bad.last_tick_at = Some(101);
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = schedule.clone();
+        bad.interval_seconds = 0;
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = schedule.clone();
+        bad.interval_seconds = MAX_TELEMETRY_RETENTION_AGE_SECONDS + 1;
+        bad.next_due_at = bad.updated_at + bad.interval_seconds;
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = schedule.clone();
+        bad.schedule_version = 0;
+        assert_eq!(
+            validate_telemetry_retention_schedule(&bad),
+            Err("telemetry_schedule")
+        );
+
+        let disabled = TelemetryScheduleTickReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-a".to_string(),
+            now_unix_seconds: 100,
+            status: ScheduleTickStatus::Disabled,
+            eligible_rows: 0,
+            pruned_rows: 0,
+            next_due_at: None,
+            tick_count: None,
+        };
+        assert_eq!(validate_telemetry_schedule_tick_report(&disabled), Ok(()));
+        let mut bad = disabled.clone();
+        bad.status = ScheduleTickStatus::NotDue;
+        assert_eq!(
+            validate_telemetry_schedule_tick_report(&bad),
+            Err("telemetry_schedule")
+        );
+        let ticked = TelemetryScheduleTickReport {
+            status: ScheduleTickStatus::Ticked,
+            eligible_rows: 3,
+            pruned_rows: 3,
+            next_due_at: Some(160),
+            tick_count: Some(1),
+            ..disabled.clone()
+        };
+        assert_eq!(validate_telemetry_schedule_tick_report(&ticked), Ok(()));
+        let mut bad = ticked.clone();
+        bad.pruned_rows = 2;
+        assert_eq!(
+            validate_telemetry_schedule_tick_report(&bad),
+            Err("telemetry_schedule")
+        );
+        let mut bad = ticked.clone();
+        bad.tick_count = Some(0);
+        assert_eq!(
+            validate_telemetry_schedule_tick_report(&bad),
+            Err("telemetry_schedule")
+        );
+        let not_due = TelemetryScheduleTickReport {
+            status: ScheduleTickStatus::NotDue,
+            eligible_rows: 0,
+            pruned_rows: 0,
+            next_due_at: Some(160),
+            tick_count: Some(0),
+            ..disabled.clone()
+        };
+        assert_eq!(validate_telemetry_schedule_tick_report(&not_due), Ok(()));
     }
 }

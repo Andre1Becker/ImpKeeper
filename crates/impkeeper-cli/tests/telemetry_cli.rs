@@ -740,7 +740,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     let report = json_stdout(&output);
     assert_eq!(sorted_keys(&report), expected_keys(&USAGE_REPORT_KEYS));
-    assert_eq!(report["contract_version"], 8);
+    assert_eq!(report["contract_version"], 9);
     assert_eq!(report["project_id"], PROJECT);
     assert_eq!(report["task_id"], TASK);
     assert_eq!(
@@ -952,7 +952,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper usage report (telemetry contract 8)"));
+    assert!(text.contains("impkeeper usage report (telemetry contract 9)"));
     assert!(text.contains("elapsed_seconds: calculated=200"));
     assert!(text.contains("compression_signals: calculated=0"));
     assert!(text.contains("requested_effort: unknown"));
@@ -1090,7 +1090,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
         "--trace",
         "--json",
     ]));
-    assert_eq!(trace["contract_version"], 8);
+    assert_eq!(trace["contract_version"], 9);
     assert_eq!(trace["limit"], 256);
     assert_eq!(trace["truncated"], false);
     let entries = trace["entries"].as_array().expect("entries");
@@ -1158,7 +1158,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper task trace (telemetry contract 8)"));
+    assert!(text.contains("impkeeper task trace (telemetry contract 9)"));
     assert!(text.contains("entries: 30"));
     assert!(text.contains("truncated: false"));
     assert!(text.contains("phase=waiting"));
@@ -1237,7 +1237,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 8);
+    assert_eq!(report["contract_version"], 9);
 
     let bytes = std::fs::read(&export_path).expect("export file");
     assert!(!bytes.is_empty());
@@ -1255,7 +1255,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
             "usage_report"
         ])
     );
-    assert_eq!(export["contract_version"], 8);
+    assert_eq!(export["contract_version"], 9);
     assert_eq!(export["export_format"], "json");
     assert_eq!(export["project_id"], PROJECT);
     assert_eq!(export["task_id"], TASK);
@@ -1542,7 +1542,7 @@ fn invalid_arguments_missing_database_schema_and_task_refusals_are_fail_closed()
     let mismatch_db = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_db)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 50", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 51", [])
         .expect("downgrade schema marker");
     let out = run(&[
         "usage-report",
@@ -1699,7 +1699,7 @@ fn telemetry_prune_is_dry_run_default_bounded_isolated_and_confirmable() {
             "retention_floor_min_seq"
         ])
     );
-    assert_eq!(dry_report["contract_version"], 8);
+    assert_eq!(dry_report["contract_version"], 9);
     assert_eq!(dry_report["max_rows"], 256);
     assert_eq!(dry_report["dry_run"], true);
     assert_eq!(dry_report["eligible_events"], 9);
@@ -2183,7 +2183,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&show),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(show["contract_version"], 8);
+    assert_eq!(show["contract_version"], 9);
     assert_eq!(show["project_id"], PROJECT);
     assert!(show["policy"].is_null());
     let human = run(&[
@@ -2196,7 +2196,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("impkeeper retention policy (telemetry contract 8)"));
+    assert!(text.contains("impkeeper retention policy (telemetry contract 9)"));
     assert!(text.contains("project: project-a"));
     assert!(text.contains("policy: none"));
     assert!(!text.contains("max_event_age_seconds"));
@@ -2218,7 +2218,7 @@ fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
         sorted_keys(&set),
         expected_keys(&["contract_version", "project_id", "policy"])
     );
-    assert_eq!(set["contract_version"], 8);
+    assert_eq!(set["contract_version"], 9);
     assert_eq!(
         sorted_keys(&set["policy"]),
         expected_keys(&["max_event_age_seconds", "policy_version", "updated_at"])
@@ -2496,7 +2496,7 @@ fn retention_policy_cli_refuses_invalid_inputs_and_missing_schema() {
     let mismatch_path = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_path)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 50", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 51", [])
         .expect("downgrade schema marker");
     let mismatch_arg = mismatch_path.to_str().expect("path");
     for action in [&["--show"][..], &["--set", "3600"][..], &["--clear"][..]] {
@@ -2616,7 +2616,7 @@ fn retention_policy_refusals_and_absent_clear_leave_database_untouched() {
     let mismatch_path = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_path)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 50", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 51", [])
         .expect("downgrade schema marker");
     {
         let conn = Connection::open(&mismatch_path).expect("probe");
@@ -2829,7 +2829,7 @@ fn telemetry_prune_policy_mode_resolves_bound_and_audits_confirmed_deletion() {
             "retention_floor_min_seq",
         ])
     );
-    assert_eq!(old_bound["contract_version"], 8);
+    assert_eq!(old_bound["contract_version"], 9);
     assert_eq!(old_bound["dry_run"], true);
     let resolved = old_bound["before_unix_seconds"]
         .as_i64()
@@ -3229,7 +3229,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
 
     let json_output = run(&[&base[..], &["--json"]].concat());
     let model = json_stdout(&json_output);
-    assert_eq!(model["contract_version"], 8);
+    assert_eq!(model["contract_version"], 9);
     assert_eq!(model["comparison"], Value::Null);
     assert_eq!(
         model["categories"].as_array().expect("categories").len(),
@@ -3243,7 +3243,7 @@ fn analytics_report_prints_labelled_model_read_only_and_refuses_fail_closed() {
     let human = run(&[&base[..], &["--filter", "task_status=completed"]].concat());
     assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
     let text = stdout_text(&human);
-    assert!(text.starts_with("impkeeper analytics report (telemetry contract 8)\n"));
+    assert!(text.starts_with("impkeeper analytics report (telemetry contract 9)\n"));
     assert!(text.contains("filters: task_status=completed"));
     assert!(text.contains("  tasks_completed (count): calculated=1\n"));
 
@@ -3351,7 +3351,7 @@ fn analytics_report_exports_redacted_model_and_refuses_canary_output() {
     assert_eq!(export_bytes, stdout_bytes);
     let export_value: Value = serde_json::from_slice(&export_bytes).expect("export json");
     assert_eq!(export_value, model);
-    assert_eq!(model["contract_version"], 8);
+    assert_eq!(model["contract_version"], 9);
     assert_eq!(
         sorted_keys(&model),
         expected_keys(&[
@@ -3571,7 +3571,7 @@ fn usage_report_counts_active_compression_signals_without_signal_text() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 8);
+    assert_eq!(report["contract_version"], 9);
     assert_eq!(
         report["compression_signals"],
         json!({"label": "calculated", "value": 1})
@@ -3683,7 +3683,7 @@ fn performance_registry_cli_prints_labelled_records_read_only_and_refuses_fail_c
             "truncated",
         ])
     );
-    assert_eq!(registry["contract_version"], 8);
+    assert_eq!(registry["contract_version"], 9);
     assert_eq!(registry["truncated"], false);
     let record = &registry["records"][0];
     assert_eq!(
@@ -3758,7 +3758,7 @@ fn performance_registry_cli_prints_labelled_records_read_only_and_refuses_fail_c
     let human = run(&base);
     assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
     let text = stdout_text(&human);
-    assert!(text.starts_with("impkeeper performance registry (telemetry contract 8)\n"));
+    assert!(text.starts_with("impkeeper performance registry (telemetry contract 9)\n"));
     assert!(text.contains("evidence_class=developing"));
     assert!(text.contains(
         "calibration workload_class=general status=miscalibrated estimated_success_percent=calculated=100"
@@ -3837,4 +3837,972 @@ fn performance_registry_cli_prints_labelled_records_read_only_and_refuses_fail_c
     assert!(!missing_path.exists());
 
     assert_eq!(std::fs::read(&db_path).expect("read db"), bytes_before);
+}
+
+// ---- D7: non-event prune and opt-in retention schedule CLI ----
+
+fn seed_worker_install(path: &Path, project: &str, at: i64) {
+    let raw = Connection::open(path).expect("raw");
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    raw.execute(
+        "INSERT INTO extension_installs (install_seq, install_scope, project_id, extension_id,
+             version, extension_type, integrity_digest, permission_digest, origin_kind, state,
+             manifest_json, instruction_body, file_count, installed_by, installed_at)
+         VALUES (1, 'project', ?1, 'ext.alpha', '0.1.0', 'tool', ?2, ?2, 'manual',
+                 'installed_disabled', '{}', '', 0, 'owner', ?3)",
+        rusqlite::params![project, digest, at],
+    )
+    .expect("install");
+    raw.execute(
+        "INSERT INTO extension_worker_runs (project_id, install_seq, install_scope, extension_id,
+             version, scope_kind, scope_id, entry_point_kind, entry_point_path, input_names_json,
+             input_digest, env_names_json, credential_names_json, config_keys_json,
+             timeout_seconds, outcome, reason, worker_started, worker_stopped, output_digest,
+             output_size, actor, created_at)
+         VALUES (?1, 1, 'project', 'ext.alpha', '0.1.0', 'task', ?2, 'script', 'run.sh', '[]',
+                 ?3, '[]', '[]', '[]', 10, 'ok', 'ok', 1, 1, '', 0, 'owner', ?4)",
+        rusqlite::params![project, TASK, digest, at - 5],
+    )
+    .expect("worker run");
+}
+
+fn canary_absent(path: &Path, canary: &str) -> bool {
+    let mut paths = vec![path.to_path_buf()];
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    if wal.exists() {
+        paths.push(wal);
+    }
+    paths.iter().all(|file| !contains_bytes(file, canary))
+}
+
+#[test]
+fn telemetry_non_event_prune_cli_is_dry_run_default_audited_and_isolated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    seed_worker_install(&db_path, PROJECT, T);
+    {
+        // Another task in another project must stay untouched.
+        let raw = Connection::open(&db_path).expect("raw");
+        raw.execute(
+            "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+             VALUES ('project-b', 'other-task', 1, 1, 'failure', 'fp-other', 0, ?1)",
+            rusqlite::params![T + 5],
+        )
+        .expect("other step outcome");
+    }
+    let events_before = db_event_count(&db_path);
+    let audit_before = db_audit_rows(&db_path);
+    let before = (T + 100_000).to_string();
+    let dry_state = db_file_state(&db_path);
+    let dry_journal = db_journal_mode(&db_path);
+    let dry = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+        "--json",
+    ]);
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr_text(&dry));
+    let dry_json = json_stdout(&dry);
+    assert_eq!(dry_json["contract_version"], 9);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["pruned_rows"], 0);
+    let eligible = dry_json["eligible_rows"].as_u64().expect("eligible");
+    assert!(eligible > 0);
+    let tables = dry_json["tables"].as_array().expect("tables");
+    assert_eq!(tables.len(), 10);
+    assert!(tables.iter().all(|row| row["pruned"] == 0));
+    assert_eq!(tables[0]["table"], "task_attempts");
+    assert_eq!(tables[9]["table"], "extension_worker_runs");
+    // Dry-run deleted nothing and wrote no audit row; the file was not opened writable.
+    assert_eq!(db_event_count(&db_path), events_before);
+    assert_eq!(db_audit_rows(&db_path), audit_before);
+    assert!(db_row_count(&db_path, "task_attempts") > 0);
+    assert_eq!(db_file_state(&db_path), dry_state);
+    assert_eq!(db_journal_mode(&db_path), dry_journal);
+
+    // Human dry-run output.
+    let human = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+    ]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr_text(&human));
+    let text = stdout_text(&human);
+    assert!(text.starts_with("impkeeper telemetry non-event prune (telemetry contract 9)"));
+    assert!(text.contains("mode: dry_run"));
+    assert!(text.contains("table task_attempts eligible="));
+
+    // Confirmed prune: one metadata-only audit row, deleted rows, untouched
+    // events, untouched other project.
+    let confirmed = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+        "--confirm",
+        "--json",
+    ]);
+    assert_eq!(
+        confirmed.status.code(),
+        Some(0),
+        "{}",
+        stderr_text(&confirmed)
+    );
+    let confirmed_json = json_stdout(&confirmed);
+    assert_eq!(confirmed_json["dry_run"], false);
+    assert_eq!(confirmed_json["eligible_rows"], eligible);
+    assert_eq!(confirmed_json["pruned_rows"], eligible);
+    assert!(
+        confirmed_json["tables"]
+            .as_array()
+            .expect("tables")
+            .iter()
+            .all(|row| row["pruned"] == row["eligible"])
+    );
+    for table in [
+        "task_attempts",
+        "task_delegations",
+        "delegation_receipts",
+        "checkpoint_delegation_links",
+        "task_handovers",
+        "context_cache_observations",
+        "route_selection_explanations",
+        "failover_decisions",
+        "extension_worker_runs",
+    ] {
+        assert_eq!(db_row_count(&db_path, table), 0, "{table} must be pruned");
+    }
+    let project_one_outcomes: i64 = Connection::open(&db_path)
+        .expect("probe")
+        .query_row(
+            "SELECT COUNT(*) FROM step_outcomes WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+            |row| row.get(0),
+        )
+        .expect("count project outcomes");
+    assert_eq!(project_one_outcomes, 0);
+    assert_eq!(db_event_count(&db_path), events_before);
+    let audit_after = db_audit_rows(&db_path);
+    assert_eq!(audit_after.len(), audit_before.len() + 1);
+    let last = audit_after.last().expect("audit row");
+    assert_eq!(last.0, "operator");
+    // Reuses the existing `telemetry_prune` action; the non-event prune row is
+    // identified by its `eligible_rows`/`tables` detail keys.
+    assert_eq!(last.1, "telemetry_prune");
+    assert_eq!(last.2, TASK);
+    assert_eq!(last.3, "confirmed");
+    let detail: Value = serde_json::from_str(&last.4).expect("detail");
+    assert_eq!(
+        sorted_keys(&detail),
+        expected_keys(&["before_unix_seconds", "eligible_rows", "tables"])
+    );
+    assert_eq!(detail["eligible_rows"], eligible);
+    assert_eq!(detail["tables"].as_object().expect("tables").len(), 10);
+    assert!(!last.4.contains("fixture"));
+    verify_audit_chain(&db_path);
+
+    // The other project's row survived: project isolation.
+    let other: i64 = Connection::open(&db_path)
+        .expect("probe")
+        .query_row(
+            "SELECT COUNT(*) FROM step_outcomes WHERE project_id = 'project-b'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count other");
+    assert_eq!(other, 1);
+
+    // Refusals: non-positive before, missing task, invalid identity carrying a
+    // canary, missing database and a schema mismatch.
+    let refused = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        "0",
+    ]);
+    assert_failure(&refused, "telemetry_prune_refused");
+    let refused = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        "missing-task",
+        "--before",
+        &before,
+    ]);
+    assert_failure(&refused, "task_not_found");
+    let canary_project = format!("bad project {CANARY}");
+    let refused = cli()
+        .args([
+            "telemetry-prune-non-event",
+            "--db",
+            db_path.to_str().expect("path"),
+            "--project",
+            &canary_project,
+            "--task",
+            TASK,
+            "--before",
+            &before,
+            "--confirm",
+        ])
+        .output()
+        .expect("run");
+    assert_failure(&refused, "telemetry_identity");
+    assert!(canary_absent(&db_path, CANARY));
+    let refused = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        dir.path().join("missing.sqlite").to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+    ]);
+    assert_failure(&refused, "telemetry_database");
+    let stale = dir.path().join("schema-51-stale.sqlite");
+    std::fs::copy(&db_path, &stale).expect("copy");
+    Connection::open(&stale)
+        .expect("probe")
+        .execute("DELETE FROM schema_migrations WHERE version = 51", [])
+        .expect("marker");
+    let refused = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        stale.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+    ]);
+    assert_failure(&refused, "telemetry_schema");
+
+    // Policy mode resolves the bound from the stored policy and refuses when absent.
+    let no_policy = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+    ]);
+    assert_failure(&no_policy, "telemetry_policy_missing");
+    let set_policy = run(&[
+        "retention-policy",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--set",
+        "3600",
+    ]);
+    assert_eq!(set_policy.status.code(), Some(0));
+    let with_policy = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+        "--json",
+    ]);
+    assert_eq!(
+        with_policy.status.code(),
+        Some(0),
+        "{}",
+        stderr_text(&with_policy)
+    );
+    let policy_json = json_stdout(&with_policy);
+    assert_eq!(policy_json["max_rows"], 256);
+    assert_eq!(policy_json["pruned_rows"], 0);
+}
+
+#[test]
+fn telemetry_non_event_prune_cli_refuses_over_the_row_bound_without_deletion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    {
+        let raw = Connection::open(&db_path).expect("raw");
+        let mut stmt = raw
+            .prepare(
+                "INSERT INTO step_outcomes (project_id, task_id, attempt, seq, kind, fingerprint, step, recorded_at)
+                 VALUES (?1, ?2, 1, ?3, 'tool_call', 'fp', 0, ?4)",
+            )
+            .expect("prepare");
+        for seq in 300..560 {
+            stmt.execute(rusqlite::params![PROJECT, TASK, seq, T + 20])
+                .expect("seed");
+        }
+    }
+    let audit_before = db_audit_rows(&db_path);
+    let before = (T + 100_000).to_string();
+    let refused = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--before",
+        &before,
+        "--confirm",
+    ]);
+    assert_failure(&refused, "telemetry_limit");
+    assert_eq!(db_audit_rows(&db_path), audit_before);
+    assert!(db_row_count(&db_path, "step_outcomes") > 256);
+    assert!(db_row_count(&db_path, "task_attempts") > 0);
+    // Missing --task and a wrong flag combination.
+    let missing_task = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--before",
+        &before,
+    ]);
+    assert_failure(&missing_task, "telemetry_identity");
+    let usage = run(&[
+        "telemetry-prune-non-event",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+    ]);
+    assert_eq!(usage.status.code(), Some(2));
+}
+
+#[test]
+fn retention_schedule_cli_is_disabled_by_default_and_ticks_with_audit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    seed_worker_install(&db_path, PROJECT, T);
+    let audit_before = db_audit_rows(&db_path);
+    let show = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+        "--json",
+    ]);
+    assert_eq!(show.status.code(), Some(0), "{}", stderr_text(&show));
+    let show_json = json_stdout(&show);
+    assert_eq!(
+        sorted_keys(&show_json),
+        expected_keys(&["contract_version", "project_id", "task_id", "schedule"])
+    );
+    assert_eq!(show_json["contract_version"], 9);
+    assert_eq!(show_json["schedule"], Value::Null);
+    let show_human = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+    ]);
+    assert_eq!(show_human.status.code(), Some(0));
+    let human_text = stdout_text(&show_human);
+    assert!(human_text.starts_with("impkeeper retention schedule (telemetry contract 9)"));
+    assert!(human_text.contains("schedule: none"));
+
+    // Disabled default: a tick is a no-op with zero rows deleted and zero audit rows.
+    let state_before = db_file_state(&db_path);
+    let journal_before = db_journal_mode(&db_path);
+    let disabled = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--tick",
+        "--json",
+    ]);
+    assert_eq!(
+        disabled.status.code(),
+        Some(0),
+        "{}",
+        stderr_text(&disabled)
+    );
+    let disabled_json = json_stdout(&disabled);
+    assert_eq!(
+        sorted_keys(&disabled_json),
+        expected_keys(&[
+            "contract_version",
+            "eligible_rows",
+            "next_due_at",
+            "now_unix_seconds",
+            "pruned_rows",
+            "project_id",
+            "status",
+            "task_id",
+            "tick_count",
+        ])
+    );
+    assert_eq!(disabled_json["contract_version"], 9);
+    assert_eq!(disabled_json["status"], "disabled");
+    assert_eq!(disabled_json["eligible_rows"], 0);
+    assert_eq!(disabled_json["pruned_rows"], 0);
+    assert_eq!(disabled_json["next_due_at"], Value::Null);
+    assert_eq!(disabled_json["tick_count"], Value::Null);
+    assert_eq!(db_audit_rows(&db_path), audit_before);
+    assert_eq!(db_journal_mode(&db_path), journal_before);
+    assert!(db_row_count(&db_path, "step_outcomes") > 0);
+    let _ = state_before;
+
+    // Invalid schedule inputs.
+    let usage = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "100",
+    ]);
+    assert_eq!(usage.status.code(), Some(2));
+    let zero_age = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "0",
+        "--set-interval",
+        "60",
+    ]);
+    assert_failure(&zero_age, "telemetry_limit");
+    let missing_task = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--show",
+    ]);
+    assert_failure(&missing_task, "telemetry_identity");
+    let canary_project = format!("bad project {CANARY}");
+    let refused = cli()
+        .args([
+            "retention-schedule",
+            "--db",
+            db_path.to_str().expect("path"),
+            "--project",
+            &canary_project,
+            "--task",
+            TASK,
+            "--set-age",
+            "100",
+            "--set-interval",
+            "60",
+        ])
+        .output()
+        .expect("run");
+    assert_failure(&refused, "telemetry_identity");
+    assert!(canary_absent(&db_path, CANARY));
+
+    // A set for an absent task refuses fail-closed before any audit row and
+    // stores no schedule row.
+    let missing_target = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        "missing-task",
+        "--set-age",
+        "100",
+        "--set-interval",
+        "60",
+    ]);
+    assert_failure(&missing_target, "task_not_found");
+    assert_eq!(db_audit_rows(&db_path), audit_before);
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_schedules"), 0);
+
+    // Set the schedule and inspect the record and audit row.
+    let set = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "100",
+        "--set-interval",
+        "60",
+        "--json",
+    ]);
+    assert_eq!(set.status.code(), Some(0), "{}", stderr_text(&set));
+    let set_json = json_stdout(&set);
+    assert_eq!(
+        sorted_keys(&set_json),
+        expected_keys(&["contract_version", "project_id", "schedule", "task_id"])
+    );
+    let schedule = &set_json["schedule"];
+    assert_eq!(
+        sorted_keys(schedule),
+        expected_keys(&[
+            "interval_seconds",
+            "last_tick_at",
+            "max_age_seconds",
+            "next_due_at",
+            "schedule_version",
+            "tick_count",
+        ])
+    );
+    assert_eq!(schedule["max_age_seconds"], 100);
+    assert_eq!(schedule["interval_seconds"], 60);
+    assert_eq!(schedule["schedule_version"], 1);
+    assert_eq!(schedule["last_tick_at"], Value::Null);
+    assert_eq!(schedule["tick_count"], 0);
+    let audit_after_set = db_audit_rows(&db_path);
+    assert_eq!(audit_after_set.len(), audit_before.len() + 1);
+    let set_row = audit_after_set.last().expect("audit");
+    // Reuses the existing `policy_change` action with the task as target.
+    assert_eq!(set_row.1, "policy_change");
+    assert_eq!(set_row.2, TASK);
+    assert_eq!(set_row.3, "set");
+    let set_detail: Value = serde_json::from_str(&set_row.4).expect("detail");
+    assert_eq!(
+        sorted_keys(&set_detail),
+        expected_keys(&[
+            "interval_seconds",
+            "max_age_seconds",
+            "next_due_at",
+            "schedule_version",
+        ])
+    );
+    assert_eq!(set_detail["schedule_version"], 1);
+    verify_audit_chain(&db_path);
+
+    // Immediately after set the schedule is not due: no audit row, no write.
+    let not_due = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--tick",
+        "--json",
+    ]);
+    assert_eq!(not_due.status.code(), Some(0), "{}", stderr_text(&not_due));
+    let not_due_json = json_stdout(&not_due);
+    assert_eq!(not_due_json["status"], "not_due");
+    assert_eq!(not_due_json["pruned_rows"], 0);
+    assert_eq!(not_due_json["tick_count"], 0);
+    assert_eq!(db_audit_rows(&db_path), audit_after_set);
+    assert!(db_row_count(&db_path, "step_outcomes") > 0);
+
+    // Force the schedule due past the table CHECK constraints are respected:
+    // updated_at and next_due_at move together.
+    let now = SystemClock.now_unix_seconds();
+    Connection::open(&db_path)
+        .expect("probe")
+        .execute(
+            "UPDATE telemetry_retention_schedules
+             SET updated_at = ?1, next_due_at = ?2
+             WHERE project_id = ?3 AND task_id = ?4",
+            rusqlite::params![now - 120, now - 60, PROJECT, TASK],
+        )
+        .expect("force due");
+    let ticked = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--tick",
+        "--json",
+    ]);
+    assert_eq!(ticked.status.code(), Some(0), "{}", stderr_text(&ticked));
+    let ticked_json = json_stdout(&ticked);
+    assert_eq!(ticked_json["status"], "ticked");
+    let tick_eligible = ticked_json["eligible_rows"].as_u64().expect("eligible");
+    assert!(tick_eligible > 0);
+    assert_eq!(ticked_json["pruned_rows"], tick_eligible);
+    assert_eq!(ticked_json["tick_count"], 1);
+    assert!(
+        ticked_json["next_due_at"].as_u64().expect("next_due")
+            >= u64::try_from(now + 59).expect("u64")
+    );
+    for table in [
+        "task_attempts",
+        "task_delegations",
+        "delegation_receipts",
+        "checkpoint_delegation_links",
+        "task_handovers",
+        "step_outcomes",
+        "context_cache_observations",
+        "route_selection_explanations",
+        "failover_decisions",
+        "extension_worker_runs",
+    ] {
+        assert_eq!(db_row_count(&db_path, table), 0, "{table} must be pruned");
+    }
+    let audit_after_tick = db_audit_rows(&db_path);
+    assert_eq!(audit_after_tick.len(), audit_after_set.len() + 1);
+    let tick_row = audit_after_tick.last().expect("audit");
+    assert_eq!(tick_row.1, "policy_change");
+    assert_eq!(tick_row.2, TASK);
+    assert_eq!(tick_row.3, "tick");
+    let tick_detail: Value = serde_json::from_str(&tick_row.4).expect("detail");
+    assert_eq!(
+        sorted_keys(&tick_detail),
+        expected_keys(&[
+            "before_unix_seconds",
+            "eligible_rows",
+            "next_due_at",
+            "tick_count",
+        ])
+    );
+    assert_eq!(tick_detail["eligible_rows"], tick_eligible);
+    assert_eq!(tick_detail["tick_count"], 1);
+    verify_audit_chain(&db_path);
+
+    // A clock before last_tick_at refuses fail-closed with no side effects.
+    Connection::open(&db_path)
+        .expect("probe")
+        .execute(
+            "UPDATE telemetry_retention_schedules
+             SET last_tick_at = ?1, updated_at = ?1, next_due_at = ?2
+             WHERE project_id = ?3 AND task_id = ?4",
+            rusqlite::params![now + 100_000, now + 100_060, PROJECT, TASK],
+        )
+        .expect("future tick");
+    let backwards = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--tick",
+    ]);
+    assert_failure(&backwards, "telemetry_schedule_refused");
+    assert_eq!(db_audit_rows(&db_path), audit_after_tick);
+
+    // Restore a valid row, then clear it twice: the absent clear writes no audit row.
+    Connection::open(&db_path)
+        .expect("probe")
+        .execute(
+            "UPDATE telemetry_retention_schedules
+             SET last_tick_at = NULL, tick_count = 0, updated_at = ?1, next_due_at = ?2
+             WHERE project_id = ?3 AND task_id = ?4",
+            rusqlite::params![now, now + 60, PROJECT, TASK],
+        )
+        .expect("restore");
+    let cleared = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--clear",
+        "--json",
+    ]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", stderr_text(&cleared));
+    assert_eq!(json_stdout(&cleared)["schedule"], Value::Null);
+    let audit_after_clear = db_audit_rows(&db_path);
+    assert_eq!(audit_after_clear.len(), audit_after_tick.len() + 1);
+    let clear_row = audit_after_clear.last().expect("audit");
+    assert_eq!(clear_row.3, "cleared");
+    let clear_detail: Value = serde_json::from_str(&clear_row.4).expect("detail");
+    assert_eq!(
+        sorted_keys(&clear_detail),
+        expected_keys(&["schedule_version"])
+    );
+    assert_eq!(clear_detail["schedule_version"], 1);
+    verify_audit_chain(&db_path);
+    let cleared_again = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--clear",
+    ]);
+    assert_eq!(cleared_again.status.code(), Some(0));
+    assert_eq!(db_audit_rows(&db_path), audit_after_clear);
+
+    // Invalid stored schedule row and schema mismatch fail closed.
+    let set_again = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "100",
+        "--set-interval",
+        "60",
+    ]);
+    assert_eq!(set_again.status.code(), Some(0));
+    {
+        let raw = Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_schedules SET schema_version = 2
+             WHERE project_id = ?1 AND task_id = ?2",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("tamper");
+    }
+    let tampered = run(&[
+        "retention-schedule",
+        "--db",
+        db_path.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+    ]);
+    assert_failure(&tampered, "telemetry_schedule");
+    let stale = dir.path().join("schedule-stale.sqlite");
+    std::fs::copy(&db_path, &stale).expect("copy");
+    Connection::open(&stale)
+        .expect("probe")
+        .execute("DELETE FROM schema_migrations WHERE version = 51", [])
+        .expect("marker");
+    let refused = run(&[
+        "retention-schedule",
+        "--db",
+        stale.to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+    ]);
+    assert_failure(&refused, "telemetry_schema");
+    let missing_db = run(&[
+        "retention-schedule",
+        "--db",
+        dir.path().join("missing.sqlite").to_str().expect("path"),
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+    ]);
+    assert_failure(&missing_db, "telemetry_database");
+}
+
+#[test]
+fn non_event_prune_and_schedule_refuse_broken_audit_chain_without_side_effects() {
+    let before = (T + 100_000).to_string();
+
+    // Broken chain: a confirmed non-event prune refuses telemetry_audit after
+    // the audit-first append and deletes no rows.
+    let prune_dir = tempfile::tempdir().expect("tempdir");
+    let prune_path = build_fixture(&prune_dir);
+    seed_worker_install(&prune_path, PROJECT, T);
+    insert_tampered_audit_row(&prune_path, 1);
+    let audits_before = db_audit_rows(&prune_path).len();
+    let attempts_before = db_row_count(&prune_path, "task_attempts");
+    assert_failure(
+        &run(&[
+            "telemetry-prune-non-event",
+            "--db",
+            prune_path.to_str().expect("path"),
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--before",
+            &before,
+            "--confirm",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(db_row_count(&prune_path, "task_attempts"), attempts_before);
+    assert_eq!(db_audit_rows(&prune_path).len(), audits_before + 1);
+
+    // Broken chain: schedule set refuses telemetry_audit and stores no row.
+    assert_failure(
+        &run(&[
+            "retention-schedule",
+            "--db",
+            prune_path.to_str().expect("path"),
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--set-age",
+            "100",
+            "--set-interval",
+            "60",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(
+        db_row_count(&prune_path, "telemetry_retention_schedules"),
+        0
+    );
+
+    // Broken chain: schedule clear refuses telemetry_audit and keeps the row.
+    let clear_dir = tempfile::tempdir().expect("tempdir");
+    let clear_path = build_fixture(&clear_dir);
+    let clear_arg = clear_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-schedule",
+        "--db",
+        clear_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "100",
+        "--set-interval",
+        "60",
+        "--json",
+    ]));
+    assert_eq!(set["schedule"]["schedule_version"], 1);
+    insert_tampered_audit_row(&clear_path, 2);
+    assert_failure(
+        &run(&[
+            "retention-schedule",
+            "--db",
+            clear_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--clear",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(
+        db_row_count(&clear_path, "telemetry_retention_schedules"),
+        1
+    );
+
+    // Broken chain: a due schedule tick refuses telemetry_audit and deletes
+    // nothing, leaving the schedule state unchanged.
+    let tick_dir = tempfile::tempdir().expect("tempdir");
+    let tick_path = build_fixture(&tick_dir);
+    seed_worker_install(&tick_path, PROJECT, T);
+    let tick_arg = tick_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-schedule",
+        "--db",
+        tick_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--set-age",
+        "100",
+        "--set-interval",
+        "60",
+        "--json",
+    ]));
+    assert_eq!(set["schedule"]["schedule_version"], 1);
+    let now = SystemClock.now_unix_seconds();
+    Connection::open(&tick_path)
+        .expect("probe")
+        .execute(
+            "UPDATE telemetry_retention_schedules
+             SET updated_at = ?1, next_due_at = ?2
+             WHERE project_id = ?3 AND task_id = ?4",
+            rusqlite::params![now - 120, now - 60, PROJECT, TASK],
+        )
+        .expect("force due");
+    insert_tampered_audit_row(&tick_path, 3);
+    let attempts_before = db_row_count(&tick_path, "task_attempts");
+    assert_failure(
+        &run(&[
+            "retention-schedule",
+            "--db",
+            tick_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--tick",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(db_row_count(&tick_path, "task_attempts"), attempts_before);
+    assert!(db_row_count(&tick_path, "step_outcomes") > 0);
+    let unchanged = json_stdout(&run(&[
+        "retention-schedule",
+        "--db",
+        tick_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--show",
+        "--json",
+    ]));
+    assert_eq!(unchanged["schedule"]["tick_count"], 0);
+    assert_eq!(unchanged["schedule"]["last_tick_at"], Value::Null);
 }

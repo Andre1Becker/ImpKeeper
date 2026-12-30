@@ -27,6 +27,7 @@ mod handoff_fixture;
 mod live_smoke;
 mod live_smoke_fixture;
 mod mcp_fixture;
+mod non_event_prune;
 mod orchestrator_fixture;
 mod pair;
 mod performance_registry;
@@ -36,6 +37,7 @@ mod provider_consent;
 mod provider_fixture;
 mod provider_route;
 mod registry_command;
+mod retention_schedule;
 mod run;
 mod runtime_fixture;
 mod security_fixture;
@@ -228,8 +230,12 @@ enum Command {
     PerformanceRegistry(performance_registry::PerformanceRegistryArgs),
     /// Dry-run or confirm a bounded WP10 task-event retention deletion over the existing retention floor.
     TelemetryPrune(telemetry_prune::TelemetryPruneArgs),
+    /// Dry-run or confirm a bounded WP10 task non-event retention deletion over the ten non-event telemetry tables.
+    TelemetryPruneNonEvent(non_event_prune::NonEventPruneArgs),
     /// Set, clear or show the per-project WP10 telemetry retention policy (`--set`, `--clear` or `--show`).
     RetentionPolicy(telemetry_policy::RetentionPolicyArgs),
+    /// Set, clear, show or tick the opt-in per-task WP10 non-event retention schedule.
+    RetentionSchedule(retention_schedule::RetentionScheduleArgs),
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
         #[arg(long)]
@@ -482,8 +488,14 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::TelemetryPrune(args) => {
             return Ok(telemetry_prune::telemetry_prune_command(&args));
         }
+        Command::TelemetryPruneNonEvent(args) => {
+            return Ok(non_event_prune::non_event_prune_command(&args));
+        }
         Command::RetentionPolicy(args) => {
             return Ok(telemetry_policy::retention_policy_command(&args));
+        }
+        Command::RetentionSchedule(args) => {
+            return Ok(retention_schedule::retention_schedule_command(&args));
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;
