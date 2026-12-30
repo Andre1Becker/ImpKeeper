@@ -1,6 +1,6 @@
 # ADR 0201 — Experience records with provenance, verification and source invalidation
 
-- Status: proposed 2026-12-29 for beta D1 (WP08); knowledge contract 6, orchestrator contract 52, schema 50 via migration `0050_knowledge_experience.sql`
+- Status: accepted 2026-12-30 for beta D1 (WP08); implementation `e7d1b04` with follow-up `e7c0615f`, CI run [52640939959](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52640939959) green on all four jobs and fixture evidence in [records-02](../packages/evidence/WP08/records-02.md#slice--experience-provenance-verification-and-source-invalidation-beta-d1); knowledge contract 6, orchestrator contract 52, schema 50 via migration `0050_knowledge_experience.sql`
 - Decision scope: WP08 beta D1; knowledge contract 6, orchestrator contract 52, schema 50; no event type, no new crate, no UI.
 
 ## Context

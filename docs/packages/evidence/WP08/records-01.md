@@ -11,6 +11,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP08 sl
 - [Accepted slice — memory lifecycle, provenance and promotion](evidence-03.md#accepted-slice--memory-lifecycle-provenance-and-promotion)
 - [Accepted slice — branch/worktree maintenance, rebuild integrity and semantic boundary](evidence-04.md#accepted-slice--branchworktree-maintenance-rebuild-integrity-and-semantic-boundary)
 - [Accepted slice — fixture-backed project index and scope-first retrieval](evidence-04.md#accepted-slice--fixture-backed-project-index-and-scope-first-retrieval)
+- [Accepted slice — experience provenance, verification and source invalidation (beta D1)](records-02.md#slice--experience-provenance-verification-and-source-invalidation-beta-d1)
 
 ## Result
 
