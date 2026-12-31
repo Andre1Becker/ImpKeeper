@@ -1,6 +1,6 @@
 # ADR 0214 — Project analytics read model behind an owner-only product API read route served verbatim
 
-- Status: proposed (standing owner approval for beta U5; implementation pending)
+- Status: accepted partial (standing owner approval for beta U5; fixture/loopback evidence 2026-12-31; implementation `a620eee0`, CI run 52984722880)
 - Decision scope: WP13/WP12/WP10 beta U5; product API contract 31, interface contract 64; telemetry contract 9 and no schema change
 
 ## Context
