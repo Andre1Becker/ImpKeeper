@@ -11,4 +11,5 @@
 - [Slice history; Result](evidence/WP04/records-01.md)
 - [Task-bound tool dispatch (beta B3, partial)](evidence/WP04/records-02.md)
 - [Pinned extension isolation and bounded MCP output (beta D3, accepted with fixture evidence)](evidence/WP09/records-04.md)
+- [Slice proposal — U2 bounded redacted file-change diffs in the service (beta U2; partial scope, live-view rendering open)](evidence/WP04/records-03.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

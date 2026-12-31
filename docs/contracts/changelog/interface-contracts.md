@@ -100,3 +100,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 58 | 2026-12-29 | — | First-run setup views in the live view (beta S6) | `bc05746`, CI run 52439117583 |
 | 59 | 2026-12-29 | — | A decided approval stays visible at its chat task after a reload; product API mirror 27 (beta H3) | `9dabf5b`, CI run 52491469955 |
 | 60 | 2026-12-29 | [0196](../../adr/0196-wp01-doctor-report-route.md) | Doctor report of an activated install in the live view; product API mirror 28 (beta S6) | `290fef7`, CI run 52509062124 |
+| 61 | 2026-12-31 | [0212](../../adr/0212-wp04-bounded-file-change-diff-route.md) | Mirror `LIVE_PRODUCT_API_CONTRACT_VERSION = 29` for the file-change diff read route; the live view renders and calls nothing new (beta U2 partial) | pending (filled by the acceptance commit) |
