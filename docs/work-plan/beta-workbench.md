@@ -6,7 +6,7 @@ Start independent [interface](interface.md) work against stable API shapes only.
 
 | ID | Packages (lead first) | Needs | Deliverable and exit test |
 |---|---|---|---|
-| U1 | [WP12](../packages/WP12-interface.md) [WP13](../packages/WP13-live-ui-dashboards.md) | H3 B4 | Close replay gaps on disconnect, cursor expiry and revocation. Keep pending approvals and steering consistent without repeating a command. |
+| U1 | [WP12](../packages/WP12-interface.md) [WP13](../packages/WP13-live-ui-dashboards.md) | H3 B4 | Close replay gaps on disconnect, cursor expiry and revocation. Keep pending approvals and steering consistent without repeating a command. [Slice proposal recorded](../packages/evidence/WP13/records-05.md#slice-proposal--u1-close-replay-gaps-on-disconnect-cursor-expiry-and-revocation-beta-u1) 2026-12-31; implementation pending. |
 | U2 | [WP04](../packages/WP04-runtime-tools.md) [WP13](../packages/WP13-live-ui-dashboards.md) [WP12](../packages/WP12-interface.md) | C1 U1 | Produce bounded redacted diffs in the service and replay them in the live view. A denied file produces no preview. |
 | U3 | [WP13](../packages/WP13-live-ui-dashboards.md) [WP12](../packages/WP12-interface.md) [WP02](../packages/WP02-security-vault.md) | U1 | Bind vault lock/unlock, grants, device and policy controls. Verify masking, confirmation, audit and refusal on revoked sessions. |
 | U4 | [WP13](../packages/WP13-live-ui-dashboards.md) [WP12](../packages/WP12-interface.md) | D3 U1 | Bind provider, model, quota, extension, project and profile management. Reject stale writes and show authoritative read-back after changes. |

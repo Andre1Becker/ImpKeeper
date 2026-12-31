@@ -14,6 +14,7 @@
 - [Result](evidence/WP13/records-02.md)
 - [Accepted slice — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
 - [Accepted slice — real-browser first-connect resume against a loopback service (beta S6 follow-up)](evidence/WP13/records-04.md)
+- [Slice proposal — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1)](evidence/WP13/records-05.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence; data side, UI binding deferred to U5)](evidence/WP10/records-05.md)
 - [Cross-link — WP11 D11 per-task advisory recommendation record and preview (accepted with fixture evidence; data side, composer display binding deferred to U6)](evidence/WP11/records-03.md#result-accepted-with-fixture-evidence)
 - [Evidence by topic](evidence/WP13-live-ui-dashboards-slices.md)

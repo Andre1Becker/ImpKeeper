@@ -13,3 +13,4 @@
 - [Slice history](evidence/WP12/records-01.md)
 - [Result](evidence/WP12/records-02.md)
 - [Evidence by topic](evidence/WP12-interface-slices.md)
+- [Cross-link — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; WP13 lead, live UI fixture evidence only)](evidence/WP13/records-05.md)
