@@ -19,6 +19,7 @@ use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::cursor::encode_cursor;
 use impkeeper_core::event::{EventType, NewEvent};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::quota::{LimitScope, QuotaLabel, QuotaWindow};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::TaskStatus;
 use impkeeper_security::approvals::{ApprovalScope, ApprovalStore};
@@ -32,7 +33,7 @@ use impkeeper_security::remote::{
     BindMode, RemoteConfig, RunningServer, start_server_with_product_api,
     start_server_with_product_data,
 };
-use impkeeper_storage::{Database, Transition};
+use impkeeper_storage::{Database, QuotaSnapshotDraft, Transition};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -364,6 +365,86 @@ fn seed_golden_extensions(db_path: &std::path::Path) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Seeds the project's latest recorded plan-quota snapshots for the
+/// contract-version-10 quota-usage read route: one row per label, including
+/// an `unknown` row with null limit, used value and reset time so the UI can
+/// prove an unknown row is never rendered as zero.
+fn seed_golden_quota(
+    writer: &mut Database,
+    clock: &dyn Clock,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut record = |scope_ref: &str,
+                      window: QuotaWindow,
+                      label: QuotaLabel,
+                      limit: Option<u64>,
+                      used: Option<u64>,
+                      reset_at: Option<i64>,
+                      window_label: Option<&str>|
+     -> Result<(), Box<dyn std::error::Error>> {
+        writer.record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: PROJECT,
+                scope: LimitScope::Account,
+                scope_ref,
+                window,
+                label,
+                limit_value: limit,
+                used_value: used,
+                reset_at,
+                window_label,
+            },
+            clock,
+        )?;
+        Ok(())
+    };
+    record(
+        "openai:acct-1",
+        QuotaWindow::Session,
+        QuotaLabel::Reported,
+        Some(10_000),
+        Some(300),
+        Some(NOW + 3600),
+        Some("5h"),
+    )?;
+    record(
+        "openai:acct-1",
+        QuotaWindow::Weekly,
+        QuotaLabel::Reported,
+        Some(10_000),
+        Some(20),
+        None,
+        Some("Weekly"),
+    )?;
+    record(
+        "anthropic:acct-2",
+        QuotaWindow::Session,
+        QuotaLabel::Calculated,
+        Some(10_000),
+        Some(50),
+        None,
+        None,
+    )?;
+    record(
+        "local:acct-3",
+        QuotaWindow::Weekly,
+        QuotaLabel::Estimated,
+        Some(20_000),
+        Some(500),
+        Some(NOW + 7200),
+        None,
+    )?;
+    record(
+        "gemini:acct-4",
+        QuotaWindow::Session,
+        QuotaLabel::Unknown,
+        None,
+        None,
+        None,
+        Some("5h"),
+    )?;
+    Ok(())
+}
+
 /// Real write-route wire responses from a durable WP02 loopback product server
 /// with both the product data and product control sources.
 fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>> {
@@ -378,6 +459,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     writer.activate_setup(NOW)?;
     writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
     seed_golden_extensions(&db_path)?;
+    seed_golden_quota(&mut writer, clock.as_ref())?;
     let read_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
     let control_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
     let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
@@ -1571,6 +1653,41 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     let setup = get(addr, "/api/v1/setup", Some(&cookie), None);
     assert_eq!(setup.status, 200, "setup progress");
 
+    let quota_usage_list = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/quota-usage"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(quota_usage_list.status, 200, "quota usage list");
+    let quota_usage_value = json_body(&quota_usage_list);
+    assert_eq!(
+        quota_usage_value["contract_version"],
+        json!(impkeeper_security::product_api::PRODUCT_API_CONTRACT_VERSION)
+    );
+    let quota_rows = quota_usage_value["snapshots"]
+        .as_array()
+        .expect("quota snapshot rows");
+    assert_eq!(quota_rows.len(), 5, "golden quota snapshots");
+    for label in ["reported", "calculated", "estimated", "unknown"] {
+        assert!(
+            quota_rows
+                .iter()
+                .any(|row| row["label"].as_str() == Some(label)),
+            "golden quota snapshots cover the {label} label"
+        );
+    }
+    let unknown_row = quota_rows
+        .iter()
+        .find(|row| row["label"].as_str() == Some("unknown"))
+        .expect("golden unknown quota row");
+    assert!(
+        unknown_row["limit_value"].is_null(),
+        "unknown limit is null"
+    );
+    assert!(unknown_row["used_value"].is_null(), "unknown used is null");
+    assert!(unknown_row["reset_at"].is_null(), "unknown reset is null");
+
     server.shutdown();
     Ok(json!({
         "setup": response_record(&setup),
@@ -1648,6 +1765,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "route_scope_pin_mismatch": response_record(&route_scope_pin_mismatch),
         "route_scope_pin_consumed": response_record(&route_scope_pin_consumed),
         "extensions_list": response_record(&extensions_list),
+        "quota_usage_list": response_record(&quota_usage_list),
         "route_scope_set_approved": response_record(&route_scope_set_approved),
     }))
 }

@@ -208,6 +208,7 @@ describe('live product API workspace', () => {
       'Approval inbox',
       'Route scope',
       'Extensions',
+      'Quota usage',
       'Emergency stop',
     ]) {
       expect(inPane('Inspector', region)).toBe(true);
@@ -285,6 +286,70 @@ describe('live product API workspace', () => {
     expect(vaultCalls[2]!.init.method).toBe('POST');
     expect(vaultCalls[2]!.init.headers).toMatchObject({ 'X-CSRF-Token': CSRF2 });
     expect(screen.getByTestId('live-vault-state').textContent).toContain('Unlocked');
+  });
+
+  it('mounts the live quota usage panel and starts it fresh for a new session', async () => {
+    const base = apiHarness(() => streamResponse([], true));
+    const CSRF2 = 'csrf-3-abcdef0123456789';
+    let enrollments = 0;
+    const quotaCalls: Call[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollments += 1;
+        return enrollments === 1
+          ? jsonResponse(200, {
+              session_id: 'session-2',
+              cookie_value: 'tok-2',
+              csrf_token: CSRF,
+            })
+          : jsonResponse(200, {
+              session_id: 'session-3',
+              cookie_value: 'tok-3',
+              csrf_token: CSRF2,
+            });
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/quota-usage`)) {
+        quotaCalls.push({ url, init });
+        return jsonResponse(200, golden.write.quota_usage_list!.body);
+      }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const region = screen.getByRole('region', { name: 'Quota usage' });
+    expect(region.getAttribute('data-testid')).toBe('live-quota-usage');
+    expect(region.getAttribute('data-live-source')).toBe('live');
+    // No quota request on connect or mount; the panel loads only on demand.
+    expect(quotaCalls).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('live-quota-usage-load'));
+    await settle();
+    expect(quotaCalls).toHaveLength(1);
+    expect(quotaCalls[0]!.init.method).toBe('GET');
+    expect(quotaCalls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(screen.getAllByTestId(/^live-quota-snapshot-/)).toHaveLength(5);
+
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    await settle();
+    expect(screen.queryByRole('region', { name: 'Quota usage' })).toBeNull();
+    connectForm();
+    await settle();
+    // A new session mounts a fresh panel: no carried rows and nothing fetched
+    // until the explicit load.
+    expect(screen.getByRole('region', { name: 'Quota usage' })).toBeTruthy();
+    expect(screen.queryAllByTestId(/^live-quota-snapshot-/)).toHaveLength(0);
+    expect(quotaCalls).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('live-quota-usage-load'));
+    await settle();
+    expect(quotaCalls).toHaveLength(2);
+    expect(screen.getAllByTestId(/^live-quota-snapshot-/)).toHaveLength(5);
   });
 
   it('marks the emergency-stop indicator unconfirmed after a failed write until the next read', async () => {

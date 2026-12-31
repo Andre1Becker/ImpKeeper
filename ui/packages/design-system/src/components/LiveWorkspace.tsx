@@ -99,6 +99,7 @@ import { approvalErrorText, LiveApprovalCard, LiveApprovalConfirm } from './Live
 import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
 import { LiveVault } from './LiveVault';
+import { LiveQuotaUsage } from './LiveQuotaUsage';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveSetupNotice } from './LiveSetupNotice';
 import { LiveTaskListSection } from './LiveTaskListSection';
@@ -3819,6 +3820,15 @@ export function LiveWorkspace({
                   </div>
                 ) : null}
               </section>
+
+              {connectedProject !== null ? (
+                <LiveQuotaUsage
+                  key={`quota:${sessionId}:${connectedProject}`}
+                  apiBase={base}
+                  project={connectedProject}
+                  fetchImpl={sessionFetch}
+                />
+              ) : null}
 
               <section
                 className="sb-live-card"

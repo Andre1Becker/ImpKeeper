@@ -630,6 +630,72 @@
       "content_type": "application/json",
       "status": 200
     },
+    "quota_usage_list": {
+      "body": {
+        "contract_version": 30,
+        "project_id": "golden-project",
+        "snapshots": [
+          {
+            "label": "calculated",
+            "limit_value": 10000,
+            "recorded_at": 1767225600,
+            "reset_at": null,
+            "scope": "account",
+            "scope_ref": "anthropic:acct-2",
+            "used_value": 50,
+            "window": "session",
+            "window_label": null
+          },
+          {
+            "label": "unknown",
+            "limit_value": null,
+            "recorded_at": 1767225600,
+            "reset_at": null,
+            "scope": "account",
+            "scope_ref": "gemini:acct-4",
+            "used_value": null,
+            "window": "session",
+            "window_label": "5h"
+          },
+          {
+            "label": "estimated",
+            "limit_value": 20000,
+            "recorded_at": 1767225600,
+            "reset_at": 1767232800,
+            "scope": "account",
+            "scope_ref": "local:acct-3",
+            "used_value": 500,
+            "window": "weekly",
+            "window_label": null
+          },
+          {
+            "label": "reported",
+            "limit_value": 10000,
+            "recorded_at": 1767225600,
+            "reset_at": 1767229200,
+            "scope": "account",
+            "scope_ref": "openai:acct-1",
+            "used_value": 300,
+            "window": "session",
+            "window_label": "5h"
+          },
+          {
+            "label": "reported",
+            "limit_value": 10000,
+            "recorded_at": 1767225600,
+            "reset_at": null,
+            "scope": "account",
+            "scope_ref": "openai:acct-1",
+            "used_value": 20,
+            "window": "weekly",
+            "window_label": "Weekly"
+          }
+        ],
+        "truncated": false
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
     "route_scope_clear": {
       "body": {
         "action": "clear",
