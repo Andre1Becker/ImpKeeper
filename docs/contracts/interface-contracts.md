@@ -2,7 +2,7 @@
 
 The interface contract is version 65 and the live product API mirror is version 32 (see the field table below). [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet.
 
-**Interface contract 65 (2026-12-31, [ADR 0215](../adr/0215-wp13-recommendation-preview-route.md)):** the live product API mirror is version 32 for the owner-only, project-scoped recommendation preview route; the live view renders and calls nothing new (the composer has no model or effort input and no recommendation client or panel exists; the composer recommendation display and accept flow stay open; beta U6 partial: proposed 2026-12-31 under the standing owner approval).
+**Interface contract 65 (2026-12-31, [ADR 0215](../adr/0215-wp13-recommendation-preview-route.md)):** the live product API mirror is version 32 for the owner-only, project-scoped recommendation preview route; the live view renders and calls nothing new (the composer has no model or effort input and no recommendation client or panel exists; the composer recommendation display and accept flow stay open; beta U6 partial: accepted 2026-12-31 with fixture/loopback evidence, implementation `36cf18c9`, CI run 53001361866).
 
 **Interface contract 64 (2026-12-31, [ADR 0214](../adr/0214-wp13-analytics-read-route.md)):** the live view binds the read-only project analytics read model in a `LiveAnalytics` inspector panel loaded on demand through `fetchLiveAnalytics` over the [contract-version-31 analytics read route](product-api-contracts.md#project-analytics-read-route-contract-version-31), with a strict parser of the exact three-key wrapper and telemetry-contract-9 model, a project-echo check, labels preserved and `unknown` never shown as `0`; the live product API mirror is version 31 (beta U5 partial: accepted 2026-12-31 with fixture/loopback evidence, implementation `a620eee0`, CI run 52984722880).
 
@@ -46,7 +46,7 @@ The interface contract is version 65 and the live product API mirror is version 
 | Interface contract | `UI_CONTRACT_VERSION = 65` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 32` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 65, 2026-12-31: mirror-only bump to the contract-version-32 recommendation preview route; the live view renders and calls nothing new; composer recommendation binding open (beta U6 partial, proposed) |
+| Latest change | Version 65, 2026-12-31: mirror-only bump to the contract-version-32 recommendation preview route; the live view renders and calls nothing new; composer recommendation binding open (beta U6 partial: accepted 2026-12-31, implementation `36cf18c9`, CI run 53001361866) |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 

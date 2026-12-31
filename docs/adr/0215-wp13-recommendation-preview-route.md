@@ -1,6 +1,6 @@
 # ADR 0215 — Per-task advisory recommendation preview behind an owner-only non-mutating product API route
 
-- Status: proposed (standing owner approval for beta U6; implementation pending)
+- Status: accepted partial (standing owner approval for beta U6; fixture/loopback evidence 2026-12-31; implementation `36cf18c9`, CI run 53001361866); composer UI binding open
 - Decision scope: WP12/WP13/WP11 beta U6; product API contract 32, interface contract 65 (mirror-only); adaptive routing contract 3 and SQLite schema 51 unchanged
 
 ## Context
