@@ -63,6 +63,8 @@ Review: independent read-only review round 1 returned block with 1 BLOCKING (res
 
 Limits: fixture/loopback evidence only; no live second-device run (U9 open); the mid-drain remaining-batch window stays scoped by the contract wording; pending-approval continuity is fixture/loopback evidence; downstream U2–U11, WP13 closure and Gate D remain open.
 
+Review and acceptance CI: acceptance commit `babde6a` CI run [52930996113](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52930996113) passed on all four jobs (commit-policy, checks, ui, desktop).
+
 ## Open / carried forward
 
 | Item | Status | Evidence and remainder |
