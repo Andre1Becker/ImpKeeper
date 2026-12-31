@@ -229,7 +229,7 @@ No partial model is returned. The projection writes no row, event or audit entry
 
 ### Carried forward
 
-Product API and UI binding with a mapping to the WP12 parser payload (the analytics view contract v1 is unchanged); window-aware `elapsed_seconds` and `waiting_seconds`; `worker_runs`, `optimization_proposals`, `resource_seconds`; per-model or per-provider token, cost and event attribution (no stored link on `cost_evidence_recorded`, cache observations, step outcomes or attempts); `agent`, `tool`, `extension` and skill attribution; a row or time bound for large projects; live evidence.
+Product API binding delivered by the contract-version-31 read route and the WP13 `LiveAnalytics` panel (proposal, beta U5); the mapping to the WP12 parser payload stays carried forward (the analytics view contract v1 is unchanged); window-aware `elapsed_seconds` and `waiting_seconds`; `worker_runs`, `optimization_proposals`, `resource_seconds`; per-model or per-provider token, cost and event attribution (no stored link on `cost_evidence_recorded`, cache observations, step outcomes or attempts); `agent`, `tool`, `extension` and skill attribution; a row or time bound for large projects; live evidence.
 
 ## Model Performance Registry (v7)
 

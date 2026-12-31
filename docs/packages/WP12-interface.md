@@ -16,4 +16,5 @@
 - [Cross-link — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; WP13 lead, accepted with fixture/loopback evidence)](evidence/WP13/records-05.md)
 - [Cross-link — live vault lock/unlock controls with masking, confirmation, audit and revoked-session refusal (beta U3 partial accepted; live vault lock/unlock, grants binding open)](evidence/WP13/records-06.md)
 - [Cross-link — U4 live quota-usage read-only panel and management binding gap analysis (beta U4 partial accepted; live quota-usage read panel delivered, management writes and stale-write tokens open)](evidence/WP13/records-07.md)
+- [Slice proposal — U5 live analytics read route and inspector binding with per-surface gap analysis (beta U5 partial; proposal, context/compression/subagent/wait/ETA surfaces recorded open)](evidence/WP13/records-08.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead, interface mirror only, live-view diff replay open)](evidence/WP04/records-03.md)

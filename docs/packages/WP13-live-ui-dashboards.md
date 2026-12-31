@@ -17,6 +17,7 @@
 - [Accepted slice — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; fixture/loopback evidence)](evidence/WP13/records-05.md)
 - [Accepted partial slice — U3 live vault lock/unlock controls with masking, confirmation, audit and refused revoked sessions (beta U3; fixture/loopback evidence; grant binding open)](evidence/WP13/records-06.md)
 - [Accepted partial slice — U4 live quota-usage read-only panel with Rust-produced golden capture and per-family gap analysis (beta U4; fixture/loopback evidence; other management families open)](evidence/WP13/records-07.md)
+- [Slice proposal — U5 live analytics read route and inspector binding with per-surface gap analysis (beta U5; WP13 lead, proposal, other five surfaces recorded open)](evidence/WP13/records-08.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead; product API read shape, live-view replay open)](evidence/WP04/records-03.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence; data side, UI binding deferred to U5)](evidence/WP10/records-05.md)
 - [Cross-link — WP11 D11 per-task advisory recommendation record and preview (accepted with fixture evidence; data side, composer display binding deferred to U6)](evidence/WP11/records-03.md#result-accepted-with-fixture-evidence)
