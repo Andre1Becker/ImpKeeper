@@ -1,6 +1,6 @@
 # ADR 0216 — Signature default template, Settings → Layout visible elements, persisted safety bar and bounded contextual surfacing
 
-- Status: proposed (standing owner approval for beta U8; implementation pending)
+- Status: accepted partial (standing owner approval for beta U8; implementation `d7914285`, CI run 53026407464; full Agent OS layout parity, pin/mute, plop motion and remaining surfacing open)
 - Decision scope: WP12 beta U8; interface contract 66; product API 32, SQLite schema 51 and all other contracts unchanged
 
 ## Context
