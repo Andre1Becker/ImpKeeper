@@ -1077,6 +1077,251 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     );
 }
 
+#[test]
+fn cli_serve_reconnect_replay_keeps_steering_state_and_refuses_a_repeated_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("replay-api.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, format!("{ENROLL_TOKEN}\n")).expect("token file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    // A long poll interval keeps the submitted task queued through the stream
+    // assertions; the stop file ends the service afterwards.
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        10_000,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        "http://127.0.0.1:9",
+        false,
+        true,
+    );
+    let address = srv.address;
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+
+    let (status, created) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        r#"{"task_id":"task-1","goal":"Replay fixture goal"}"#,
+    );
+    assert_eq!(status, 201, "submit task: {created}");
+    assert_eq!(created["task"]["task_id"], "task-1");
+    assert_eq!(created["task"]["status"], "queued");
+    let version = created["task"]["version"].as_u64().expect("task version");
+    assert_eq!(version, 2, "submission stores the goal checkpoint");
+
+    // First connection: replay from the start, then disconnect.
+    let stream_path = "/api/v1/projects/project-a/tasks/task-1/events";
+    let mut first = SseClient::open(address, stream_path, &cookie, &csrf, ORIGIN);
+    let initial = wait_frames(
+        &mut first,
+        |frames| frames.len() >= 2,
+        Duration::from_secs(10),
+    );
+    let initial_seqs: Vec<i64> = initial
+        .iter()
+        .map(|frame| frame["event"]["seq"].as_i64().expect("initial seq"))
+        .collect();
+    let last_cursor = initial
+        .last()
+        .expect("initial frames")
+        .get("cursor")
+        .and_then(Value::as_str)
+        .expect("initial cursor")
+        .to_string();
+    drop(first);
+
+    // The command runs while the browser is disconnected: one steering request.
+    let steer_body = format!(
+        r#"{{"expected_version":{version},"from_step":0,"invalidated_steps":[0],"invalidated_approvals":[]}}"#
+    );
+    let steer_path = "/api/v1/projects/project-a/tasks/task-1/steer";
+    let (status, steered) = post_with_session(address, steer_path, &cookie, &csrf, &steer_body);
+    assert_eq!(status, 200, "steer: {steered}");
+    assert_eq!(steered["task"]["version"], version + 1);
+    let steer_seq = initial_seqs.last().expect("initial seq") + 1;
+
+    // Reconnecting with the last cursor replays exactly the steering event once.
+    let resumed_path = format!("{stream_path}?cursor={last_cursor}");
+    let mut resumed = SseClient::open(address, &resumed_path, &cookie, &csrf, ORIGIN);
+    let mut replayed = wait_frames(
+        &mut resumed,
+        |frames| !frames.is_empty(),
+        Duration::from_secs(10),
+    );
+    let quiet_until = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < quiet_until {
+        replayed.extend(resumed.poll_frames());
+    }
+    assert_eq!(
+        replayed.len(),
+        1,
+        "reconnect carries the stored steering event once: {replayed:?}"
+    );
+    assert_exact_keys(&replayed[0], &FRAME_KEYS, "replayed frame");
+    assert_exact_keys(&replayed[0]["event"], &EVENT_KEYS, "replayed event");
+    assert_eq!(replayed[0]["event"]["type"], "task_steered");
+    assert_eq!(replayed[0]["event"]["seq"], steer_seq);
+    assert_eq!(
+        replayed[0]["event"]["payload"],
+        json!({
+            "steering_version": 1,
+            "from_step": 0,
+            "invalidated_steps": [0],
+            "invalidated_approvals": [],
+            "note": null,
+        }),
+        "the replayed steering event carries steering_version 1"
+    );
+
+    // The replayed event is the tail of the full snapshot: a fresh stream from
+    // sequence 0 lists the same events once, in the same order.
+    let mut snapshot_client = SseClient::open(address, stream_path, &cookie, &csrf, ORIGIN);
+    let mut snapshot = wait_frames(
+        &mut snapshot_client,
+        |frames| frames.len() >= 3,
+        Duration::from_secs(10),
+    );
+    let quiet_until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < quiet_until {
+        snapshot.extend(snapshot_client.poll_frames());
+    }
+    let snapshot_seqs: Vec<i64> = snapshot
+        .iter()
+        .map(|frame| frame["event"]["seq"].as_i64().expect("snapshot seq"))
+        .collect();
+    let mut expected = initial_seqs.clone();
+    expected.push(steer_seq);
+    assert_eq!(
+        snapshot_seqs, expected,
+        "full snapshot equals the initial replay plus the reconnected replay"
+    );
+    assert_eq!(initial.len(), 2, "initial replay has two events");
+    assert_eq!(snapshot.len(), 3, "full snapshot has three events");
+    assert_eq!(
+        &snapshot[..2],
+        &initial[..],
+        "full snapshot prefix equals the initial replay frames"
+    );
+    assert_eq!(
+        snapshot[2], replayed[0],
+        "full snapshot tail equals the reconnected replay frame"
+    );
+    assert_eq!(
+        snapshot
+            .iter()
+            .filter(|frame| frame["event"]["type"] == "task_steered")
+            .count(),
+        1,
+        "one steering event in the full snapshot"
+    );
+
+    // Repeating the identical command after the reconnect is refused and records
+    // no second steering event.
+    let (status, repeated) = post_with_session(address, steer_path, &cookie, &csrf, &steer_body);
+    assert_eq!(status, 409, "repeated steering command: {repeated}");
+    assert_eq!(repeated, json!({"error": "version_conflict"}));
+    let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
+    assert_eq!(status, 200, "task detail: {detail}");
+    assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
+    assert_eq!(
+        detail["task"]["version"],
+        version + 1,
+        "the refused repeat leaves the version unchanged"
+    );
+    let mut after_client = SseClient::open(address, stream_path, &cookie, &csrf, ORIGIN);
+    let mut after = wait_frames(
+        &mut after_client,
+        |frames| frames.len() >= 3,
+        Duration::from_secs(10),
+    );
+    let quiet_until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < quiet_until {
+        after.extend(after_client.poll_frames());
+    }
+    let after_seqs: Vec<i64> = after
+        .iter()
+        .map(|frame| frame["event"]["seq"].as_i64().expect("after seq"))
+        .collect();
+    assert_eq!(
+        after_seqs, snapshot_seqs,
+        "the refused repeat appends no event to the stream"
+    );
+    assert_eq!(
+        after, snapshot,
+        "the refused repeat leaves every frame identical to the full snapshot"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|frame| frame["event"]["type"] == "task_steered")
+            .count(),
+        1,
+        "still one steering event after the refused repeat"
+    );
+
+    // Revoking the session closes the open reconnected stream and refuses a
+    // cursor replay with 401, without an event frame.
+    let session_request = format!(
+        "GET /api/v1/auth/session HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: impkeeper_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &session_request);
+    assert_eq!(status, 200, "session read: {body}");
+    let session_id = serde_json::from_str::<Value>(&body).expect("session JSON")["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (status, revoked) = post_with_session(
+        address,
+        "/api/v1/auth/revoke-session",
+        &cookie,
+        &csrf,
+        &format!(r#"{{"session_id":"{session_id}"}}"#),
+    );
+    assert_eq!(status, 200, "session revocation: {revoked}");
+    let revoked_at = Instant::now();
+    let deadline = revoked_at + Duration::from_secs(5);
+    while !resumed.eof {
+        assert!(
+            Instant::now() < deadline,
+            "the revoked session's stream must close promptly"
+        );
+        let _ = resumed.poll_frames();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        revoked_at.elapsed() < Duration::from_secs(5),
+        "revocation closes the active stream promptly"
+    );
+    let replay_request = format!(
+        "GET {resumed_path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: impkeeper_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &replay_request);
+    assert_eq!(status, 401, "revoked cursor replay is refused: {body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("refusal JSON"),
+        json!({"error": "session expired or revoked"})
+    );
+    assert!(
+        !body.contains("data:"),
+        "a refused replay returns no event frame: {body}"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = srv.child.wait();
+    assert!(exit.success(), "serve must exit zero: {exit:?}");
+}
+
 fn valid_api_command(dir: &tempfile::TempDir, db: &Path, root: &Path, addr: &str) -> Vec<String> {
     let token_file = dir.path().join("valid.token");
     let audit_db = dir.path().join("audit.db");

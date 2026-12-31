@@ -517,6 +517,222 @@ describe('live product API workspace', () => {
     expect(screen.getAllByTestId(/^live-event-\d+$/)).toHaveLength(1);
   });
 
+  it('replays a steering event once across a reconnect and reloads the full snapshot after resync without sending a command', async () => {
+    const blocks = goldenFrameBlocks();
+    const firstFrame = JSON.parse(
+      blocks.first
+        .split('\n')
+        .find((line) => line.startsWith('data: '))!
+        .slice('data: '.length),
+    ) as { cursor: string };
+    const secondFrame = JSON.parse(
+      blocks.second
+        .split('\n')
+        .find((line) => line.startsWith('data: '))!
+        .slice('data: '.length),
+    ) as { event: Record<string, unknown> };
+    // The steering event recorded while the browser was disconnected.
+    const steered = `id: 2\nevent: task_event\ndata: ${JSON.stringify({
+      contract_version: 28,
+      cursor: 'v1.synthetic-cursor-steer-2',
+      event: {
+        ...secondFrame.event,
+        seq: 2,
+        type: 'task_steered',
+        state_version: 2,
+        payload: {
+          steering_version: 1,
+          from_step: 0,
+          invalidated_steps: [0],
+          invalidated_approvals: [],
+          note: null,
+        },
+      },
+    })}\n\n`;
+    const commands = (calls: Call[]) =>
+      calls.filter(
+        (call) => call.init.method === 'POST' && !call.url.endsWith('/api/v1/auth/enroll'),
+      );
+
+    const { calls, fetchImpl } = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([blocks.first]);
+      }
+      return streamResponse([steered], true);
+    });
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(80);
+    const streamCalls = calls.filter((call) => call.url.includes('/events'));
+    expect(streamCalls[0]!.url).not.toContain('cursor=');
+    expect(streamCalls[1]!.url).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events?cursor=${encodeURIComponent(firstFrame.cursor)}`,
+    );
+    // The replayed steering event appears once and no command is sent.
+    expect(screen.getAllByTestId(/^live-event-\d+$/).map((row) => row.dataset.testid)).toEqual([
+      'live-event-1',
+      'live-event-2',
+    ]);
+    expect(screen.getByTestId('live-event-2').textContent).toContain('Task steered');
+    expect(commands(calls)).toEqual([]);
+    cleanup();
+
+    // A stored cursor the service rejects with resync_required is cleared, and
+    // Restart stream opens the fresh full snapshot from sequence 0 once.
+    const CURSOR_KEY = `impkeeper.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+    const resyncStorage = memoryStorage();
+    resyncStorage.map.set(CURSOR_KEY, JSON.stringify({ version: 1, cursor: 'v1.stale-cursor' }));
+    const { calls: resyncCalls, fetchImpl: resyncFetch } = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return jsonResponse(409, { error: 'resync_required', min_seq: 2 });
+      }
+      return streamResponse([blocks.first, blocks.second, blocks.third], true);
+    });
+    render(
+      <LiveWorkspace
+        storage={resyncStorage}
+        fetchImpl={resyncFetch}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('resync');
+    expect(screen.getByTestId('live-resync').textContent).toContain('sequence 2');
+    expect(resyncStorage.map.has(CURSOR_KEY)).toBe(false);
+    fireEvent.click(screen.getByTestId('live-restart-stream'));
+    await settle(80);
+    const restarted = resyncCalls.filter((call) => call.url.includes('/events'));
+    expect(restarted.length).toBe(2);
+    expect(restarted[restarted.length - 1]!.url).not.toContain('cursor=');
+    expect(screen.getAllByTestId(/^live-event-\d+$/).map((row) => row.dataset.testid)).toEqual([
+      'live-event-1',
+      'live-event-2',
+      'live-event-3',
+    ]);
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('live');
+    expect(commands(resyncCalls)).toEqual([]);
+  });
+
+  it('shows a pending approval once across a stream reconnect and decides it once without resubmitting', async () => {
+    const blocks = goldenFrameBlocks();
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let approvalListCalls = 0;
+    let decisionCalls = 0;
+    let decided = false;
+    const approvalBody = golden.write.approvals_list!.body as {
+      contract_version: number;
+      project_id: string;
+      approvals: Array<Record<string, unknown>>;
+      truncated: boolean;
+    };
+    const approvalRows = approvalBody.approvals as Array<{
+      approval_id: string;
+      scope_hash: string;
+    }>;
+    const target = approvalRows[0]!;
+    const decidedBody = golden.write.approval_decision_approve!.body as {
+      contract_version: number;
+      approval: { approval_id: string; status: string };
+    };
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        const streamCalls = calls.filter((call) => call.url.includes('/events')).length;
+        if (streamCalls === 1) {
+          return streamResponse([blocks.first]);
+        }
+        return streamResponse([blocks.second], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/approvals`)) {
+        approvalListCalls += 1;
+        return jsonResponse(200, {
+          ...approvalBody,
+          approvals: decided
+            ? approvalBody.approvals.filter(
+                (row) => (row as { approval_id: string }).approval_id !== target.approval_id,
+              )
+            : approvalBody.approvals,
+        });
+      }
+      if (/\/approvals\/[^/]+\/decision$/.test(url)) {
+        decisionCalls += 1;
+        decided = true;
+        return jsonResponse(200, decidedBody);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    // The stream already ended once and reconnected with the stored cursor: the
+    // reconnect neither reads the inbox nor sends any approval decision.
+    const streamCalls = calls.filter((call) => call.url.includes('/events'));
+    expect(streamCalls).toHaveLength(2);
+    expect(streamCalls[0]!.url).not.toContain('cursor=');
+    expect(streamCalls[1]!.url).toContain('cursor=');
+    expect(approvalListCalls).toBe(0);
+    expect(decisionCalls).toBe(0);
+    // The explicit load lists the pending approval exactly once across the
+    // reconnect; nothing is duplicated and nothing is sent.
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    expect(approvalListCalls).toBe(1);
+    expect(screen.getAllByTestId(`live-approval-${target.approval_id}`)).toHaveLength(1);
+    expect(screen.getAllByTestId(/^live-approval-approval-\d+$/)).toHaveLength(4);
+    expect(decisionCalls).toBe(0);
+    // One confirmation sends exactly one decision for the shown scope hash.
+    fireEvent.click(screen.getByTestId(`live-approval-approve-${target.approval_id}`));
+    expect(decisionCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-approval-confirm'));
+    await settle();
+    expect(decisionCalls).toBe(1);
+    const decisionCall = calls.filter((call) => /\/approvals\/[^/]+\/decision$/.test(call.url));
+    expect(decisionCall).toHaveLength(1);
+    expect(JSON.parse(String(decisionCall[0]!.init.body))).toEqual({
+      decision: 'approve',
+      expected_scope_hash: target.scope_hash,
+    });
+    expect(screen.queryByTestId(`live-approval-${target.approval_id}`)).toBeNull();
+    expect(screen.getByTestId('live-approval-status').textContent).toBe(
+      `Approval ${target.approval_id} approved.`,
+    );
+    // A later inbox read after the reconnect shows the decided approval gone
+    // once and never resubmits the decision.
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    expect(approvalListCalls).toBe(2);
+    expect(decisionCalls).toBe(1);
+    expect(screen.queryByTestId(`live-approval-${target.approval_id}`)).toBeNull();
+    expect(screen.getAllByTestId(/^live-approval-approval-\d+$/)).toHaveLength(3);
+  });
+
   it('keeps composer drafts per task across remounts and reports malformed storage', async () => {
     const storage = memoryStorage();
     const { fetchImpl } = apiHarness(() => streamResponse([], true));

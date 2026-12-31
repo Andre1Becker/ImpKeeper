@@ -2558,6 +2558,37 @@ fn product_resync_frame(redactor: &Redactor, min_seq: i64) -> Result<String, ()>
     Ok(format!("event: resync\ndata: {body}\n\n"))
 }
 
+/// Reports whether the stream session ended (revoked, expired or shutting
+/// down) and audits the closure. Called after every `replay_events` return so
+/// a batch, resync frame or pre-stream refusal returned by a poll that was in
+/// flight when the session ended is never written.
+fn stream_session_ended(
+    shared: &Arc<Shared>,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> bool {
+    let now = shared.clock.now_unix_seconds();
+    let still_active = shared.session_active(&auth.session.id, now);
+    if still_active && !shared.shutdown.load(Ordering::SeqCst) {
+        return false;
+    }
+    let reason = if still_active {
+        "shutdown"
+    } else {
+        "session_inactive"
+    };
+    shared.audit(
+        Some(project_id),
+        &auth.session.device_id,
+        AuditAction::SessionRevoked,
+        path,
+        "stream_closed",
+        json!({"reason": reason}),
+    );
+    true
+}
+
 fn handle_product_stream(
     shared: &Arc<Shared>,
     stream: &mut Connection,
@@ -2584,7 +2615,13 @@ fn handle_product_stream(
         }
     };
     let mut current_cursor = cursor;
-    let mut pending = match product.replay_events(project_id, task_id, current_cursor.as_deref()) {
+    let initial_replay = product.replay_events(project_id, task_id, current_cursor.as_deref());
+    // A session revoked while the pre-stream replay ran receives neither the
+    // stream headers, an event batch nor the pre-stream resync refusal.
+    if stream_session_ended(shared, auth, project_id, request.path.as_str()) {
+        return;
+    }
+    let mut pending = match initial_replay {
         Ok(ProductReplay::Events {
             events,
             next_cursor,
@@ -2622,6 +2659,11 @@ fn handle_product_stream(
     }
     let mut last_sent: Option<i64> = None;
     loop {
+        // A session revoked or expired while the previous replay poll ran must
+        // not receive the batch that poll returned.
+        if stream_session_ended(shared, auth, project_id, request.path.as_str()) {
+            return;
+        }
         for event in pending.drain(..) {
             if last_sent.is_some_and(|last| event.seq <= last) {
                 shared.audit(
@@ -2662,37 +2704,19 @@ fn handle_product_stream(
                 }
             }
         }
-        let now = shared.clock.now_unix_seconds();
-        let still_active = shared.session_active(&auth.session.id, now);
-        if !still_active || shared.shutdown.load(Ordering::SeqCst) {
-            let reason = if still_active {
-                "shutdown"
-            } else {
-                "session_inactive"
-            };
-            shared.audit(
-                Some(project_id),
-                &auth.session.device_id,
-                AuditAction::SessionRevoked,
-                request.path.as_str(),
-                "stream_closed",
-                json!({"reason": reason}),
-            );
-            return;
-        }
         std::thread::sleep(Duration::from_millis(20));
-        if shared.shutdown.load(Ordering::SeqCst) {
-            shared.audit(
-                Some(project_id),
-                &auth.session.device_id,
-                AuditAction::SessionRevoked,
-                request.path.as_str(),
-                "stream_closed",
-                json!({"reason": "shutdown"}),
-            );
+        // Re-check before polling: a revoked or expired session gets neither a
+        // new event batch nor a resync frame after this point.
+        if stream_session_ended(shared, auth, project_id, request.path.as_str()) {
             return;
         }
-        match product.replay_events(project_id, task_id, current_cursor.as_deref()) {
+        let replay = product.replay_events(project_id, task_id, current_cursor.as_deref());
+        // Re-check after the poll returns: a session revoked while the poll was
+        // in flight receives neither the returned batch nor a resync frame.
+        if stream_session_ended(shared, auth, project_id, request.path.as_str()) {
+            return;
+        }
+        match replay {
             Ok(ProductReplay::Events {
                 events,
                 next_cursor,
@@ -8493,6 +8517,295 @@ mod tests {
             server.shutdown();
         }
 
+        /// A product source whose second replay call waits until the test has
+        /// revoked the session, then returns one more event. A revoked session
+        /// must never receive that event (the batch was returned after the
+        /// session stopped being active).
+        struct RevokeDuringReplaySource {
+            calls: Mutex<usize>,
+            secret: Vec<u8>,
+            entered: Arc<(Mutex<bool>, Condvar)>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+
+        impl ProductDataSource for RevokeDuringReplaySource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Ok(Vec::new())
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::NotFound)
+            }
+
+            fn replay_events(
+                &self,
+                project_id: &str,
+                task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                let seq = if *calls == 1 {
+                    1
+                } else {
+                    let (entered, signal) = &*self.entered;
+                    *entered.lock().unwrap() = true;
+                    signal.notify_all();
+                    let (release, signal) = &*self.release;
+                    let mut open = release.lock().unwrap();
+                    while !*open {
+                        open = signal.wait(open).unwrap();
+                    }
+                    2
+                };
+                let cursor = encode_cursor(&self.secret, project_id, task_id, seq).unwrap();
+                Ok(ProductReplay::Events {
+                    events: vec![ProductEvent {
+                        seq,
+                        project_id: project_id.to_string(),
+                        task_id: task_id.to_string(),
+                        event_type: "task_created".to_string(),
+                        payload: json!({"n": seq}),
+                        state_version: 1,
+                        created_at: NOW,
+                        schema_version: 1,
+                        cursor: cursor.clone(),
+                    }],
+                    next_cursor: Some(cursor),
+                })
+            }
+        }
+
+        #[test]
+        fn product_api_stream_emits_nothing_after_revocation() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let entered = Arc::new((Mutex::new(false), Condvar::new()));
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let source = Arc::new(RevokeDuringReplaySource {
+                calls: Mutex::new(0),
+                secret: b"scripted-revoke-cursor-secret".to_vec(),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            });
+            let (server, cert_dir, audit_dir) = start_product_server(clock, source, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let (collected, handle) =
+                open_stream(&client, "/api/v1/projects/project-a/tasks/task-1/events");
+            wait_until(|| !frames(&collected).is_empty(), 9000);
+            // The second replay call is now in flight; revoke the session before
+            // it returns its event.
+            let (seen, signal) = &*entered;
+            let mut entered_now = seen.lock().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(9);
+            while !*entered_now {
+                let (guard, _) = signal
+                    .wait_timeout(entered_now, Duration::from_millis(50))
+                    .unwrap();
+                entered_now = guard;
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "second replay call was never entered"
+                );
+            }
+            drop(entered_now);
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/auth/revoke-session",
+                &[],
+                json!({"session_id": owner.session_id})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 200, "session revocation");
+            {
+                let (open, signal) = &*release;
+                *open.lock().unwrap() = true;
+                signal.notify_all();
+            }
+            join_with_timeout(handle, 5000);
+            let text = collected.lock().unwrap().clone();
+            let parsed = frames(&collected);
+            assert_eq!(
+                parsed.len(),
+                1,
+                "only the frame written before the revocation: {text:?}"
+            );
+            assert_eq!(parsed[0]["event"]["seq"], 1);
+            assert!(
+                !text.contains("\"seq\":2"),
+                "no event may be emitted after revocation: {text:?}"
+            );
+            assert!(
+                text.starts_with("HTTP/1.1 200 OK"),
+                "stream opened: {text:?}"
+            );
+            assert_eq!(
+                stream_closed_audit_rows(&audit_dir.path().join("audit.db"), "session_inactive"),
+                1,
+                "revocation closes the stream with exactly one session_inactive audit row"
+            );
+            server.shutdown();
+        }
+
+        /// A product source whose `block_on_call`-th replay call waits until the
+        /// test has revoked the session and then reports `ResyncRequired`: the
+        /// first call returns one event unless the first call itself blocks. A
+        /// revoked session must never receive a resync frame or a pre-stream
+        /// `409 resync_required` refusal returned by an in-flight poll.
+        struct RevokeDuringResyncSource {
+            calls: Mutex<usize>,
+            secret: Vec<u8>,
+            entered: Arc<(Mutex<bool>, Condvar)>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+            block_on_call: usize,
+        }
+
+        impl ProductDataSource for RevokeDuringResyncSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Ok(Vec::new())
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::NotFound)
+            }
+
+            fn replay_events(
+                &self,
+                project_id: &str,
+                task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                let call = {
+                    let mut calls = self.calls.lock().unwrap();
+                    *calls += 1;
+                    *calls
+                };
+                if call == self.block_on_call {
+                    let (entered, signal) = &*self.entered;
+                    *entered.lock().unwrap() = true;
+                    signal.notify_all();
+                    let (release, signal) = &*self.release;
+                    let mut open = release.lock().unwrap();
+                    while !*open {
+                        open = signal.wait(open).unwrap();
+                    }
+                    return Ok(ProductReplay::ResyncRequired { min_seq: 5 });
+                }
+                let cursor = encode_cursor(&self.secret, project_id, task_id, 1).unwrap();
+                Ok(ProductReplay::Events {
+                    events: vec![ProductEvent {
+                        seq: 1,
+                        project_id: project_id.to_string(),
+                        task_id: task_id.to_string(),
+                        event_type: "task_created".to_string(),
+                        payload: json!({"n": 1}),
+                        state_version: 1,
+                        created_at: NOW,
+                        schema_version: 1,
+                        cursor: cursor.clone(),
+                    }],
+                    next_cursor: Some(cursor),
+                })
+            }
+        }
+
+        #[test]
+        fn product_api_stream_withholds_resync_after_revocation() {
+            for (block_on_call, label) in
+                [(2usize, "in-stream resync"), (1usize, "pre-stream resync")]
+            {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let entered = Arc::new((Mutex::new(false), Condvar::new()));
+                let release = Arc::new((Mutex::new(false), Condvar::new()));
+                let source = Arc::new(RevokeDuringResyncSource {
+                    calls: Mutex::new(0),
+                    secret: b"scripted-resync-revoke-cursor-secret".to_vec(),
+                    entered: Arc::clone(&entered),
+                    release: Arc::clone(&release),
+                    block_on_call,
+                });
+                let (server, cert_dir, audit_dir) = start_product_server(clock, source, &[CANARY]);
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let client = subscriber(&owner, &server, cert_dir.path());
+                let (collected, handle) =
+                    open_stream(&client, "/api/v1/projects/project-a/tasks/task-1/events");
+                // The revoking replay call is now in flight; revoke the session
+                // before it returns its resync signal.
+                wait_until(|| *entered.0.lock().unwrap(), 9000);
+                let (status, _, _) = owner.send_raw(
+                    "POST",
+                    "/api/v1/auth/revoke-session",
+                    &[],
+                    json!({"session_id": owner.session_id})
+                        .to_string()
+                        .as_bytes(),
+                );
+                assert_eq!(status, 200, "{label}: session revocation");
+                {
+                    let (open, signal) = &*release;
+                    *open.lock().unwrap() = true;
+                    signal.notify_all();
+                }
+                join_with_timeout(handle, 5000);
+                let text = collected.lock().unwrap().clone();
+                assert!(
+                    !text.contains("event: resync"),
+                    "{label}: no resync frame after revocation: {text:?}"
+                );
+                assert!(
+                    !text.contains("resync_required"),
+                    "{label}: no resync refusal after revocation: {text:?}"
+                );
+                assert!(
+                    !text.contains("min_seq"),
+                    "{label}: no resync payload after revocation: {text:?}"
+                );
+                assert_eq!(
+                    stream_closed_audit_rows(
+                        &audit_dir.path().join("audit.db"),
+                        "session_inactive"
+                    ),
+                    1,
+                    "{label}: exactly one session_inactive audit row"
+                );
+                if block_on_call == 2 {
+                    let parsed = frames(&collected);
+                    assert_eq!(
+                        parsed.len(),
+                        1,
+                        "{label}: only the frame written before the revocation: {text:?}"
+                    );
+                    assert_eq!(parsed[0]["event"]["seq"], 1);
+                    assert!(
+                        text.starts_with("HTTP/1.1 200 OK"),
+                        "{label}: stream opened: {text:?}"
+                    );
+                } else {
+                    assert!(
+                        !text.contains("HTTP/1.1"),
+                        "{label}: no response written after revocation: {text:?}"
+                    );
+                    assert_eq!(
+                        frames(&collected).len(),
+                        0,
+                        "{label}: no frame written after revocation: {text:?}"
+                    );
+                }
+                server.shutdown();
+            }
+        }
+
         #[test]
         fn product_api_stream_fails_closed_when_identity_would_be_redacted() {
             let clock = Arc::new(FixedClock::new(NOW));
@@ -10544,6 +10857,22 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("count allowed audit rows")
+        }
+
+        /// Counts session-revoked stream closures with the given fixed reason
+        /// label (`session_inactive` or `shutdown`).
+        fn stream_closed_audit_rows(path: &std::path::Path, reason: &str) -> i64 {
+            let conn = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .expect("open audit db");
+            conn.query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'session_revoked' AND outcome = 'stream_closed' AND detail_json LIKE '%\"reason\":\"' || ?1 || '\"%'",
+                [reason],
+                |row| row.get(0),
+            )
+            .expect("count stream closed audit rows")
         }
 
         #[test]
@@ -15632,6 +15961,153 @@ mod tests {
                     .unwrap();
                 assert!(count >= 1, "missing audit reason {reason}");
             }
+            server.shutdown();
+        }
+
+        /// Pending-approval continuity across a stream disconnect and reconnect:
+        /// the pending approval is listed once, survives the reconnect, one
+        /// decision is accepted, an identical repeat is refused without a second
+        /// decision or event, and the inbox is empty afterwards.
+        #[test]
+        fn product_api_pending_approval_survives_reconnect_and_refuses_a_repeated_decision() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope = approval_scope(
+                "project-a",
+                "task-1",
+                RiskTier::R1Low,
+                json!({"report": "reconnect.txt"}),
+            );
+            let approval_id = store.submit(scope.clone(), None, true).unwrap();
+            let scope_hash = scope.request_hash();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let secret = {
+                let mut writer = open_writer(&clock, &db_path, 71);
+                seed_task(
+                    &mut writer,
+                    &clock,
+                    "project-a",
+                    "task-1",
+                    json!({"note": "waiting approval"}),
+                );
+                writer.cursor_secret().unwrap()
+            };
+            let (server, cert_dir, audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let stream_path = "/api/v1/projects/project-a/tasks/task-1/events";
+            let inbox_path = "/api/v1/projects/project-a/approvals";
+            let (collected, _handle) = open_stream(&client, stream_path);
+            wait_until(|| frames(&collected).len() >= 2, 9000);
+            assert_eq!(
+                frames(&collected).len(),
+                2,
+                "initial replay of the seed task"
+            );
+            // The pending approval is shown exactly once before the disconnect.
+            let (status, _, body) = owner.send_raw("GET", inbox_path, &[], b"");
+            assert_eq!(status, 200, "inbox before reconnect");
+            let inbox: Value = serde_json::from_slice(&body).unwrap();
+            let listed = inbox["approvals"].as_array().unwrap();
+            assert_eq!(listed.len(), 1, "one pending approval before reconnect");
+            assert_eq!(listed[0]["approval_id"], approval_id.as_str());
+            assert_eq!(listed[0]["status"], "pending");
+
+            // Reconnect with the last cursor: no duplicate event is replayed and
+            // the pending approval is still listed once.
+            let cursor = encode_cursor(&secret, "project-a", "task-1", 2).unwrap();
+            let (resumed, _resumed_handle) =
+                open_stream(&client, &format!("{stream_path}?cursor={cursor}"));
+            wait_until(
+                || resumed.lock().unwrap().starts_with("HTTP/1.1 200 OK"),
+                9000,
+            );
+            assert_eq!(
+                frames(&resumed).len(),
+                0,
+                "cursor reconnect replays no duplicate event"
+            );
+            let (status, _, body) = owner.send_raw("GET", inbox_path, &[], b"");
+            assert_eq!(status, 200, "inbox after reconnect");
+            let inbox: Value = serde_json::from_slice(&body).unwrap();
+            let listed = inbox["approvals"].as_array().unwrap();
+            assert_eq!(
+                listed.len(),
+                1,
+                "still one pending approval after reconnect"
+            );
+            assert_eq!(listed[0]["approval_id"], approval_id.as_str());
+
+            // One decision is accepted.
+            let (status, decided, raw) = approval_decision(
+                &mut owner,
+                "project-a",
+                &approval_id,
+                "approve",
+                &scope_hash,
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+            assert_eq!(decided["approval"]["status"], "approved");
+            assert!(matches!(
+                store.get(&approval_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+            // The identical repeat is refused and records no second decision.
+            let (status, refused, raw) = approval_decision(
+                &mut owner,
+                "project-a",
+                &approval_id,
+                "approve",
+                &scope_hash,
+            );
+            assert_eq!(status, 409, "{}", String::from_utf8_lossy(&raw));
+            assert_eq!(refused, json!({"error": "invalid_transition"}));
+            assert!(matches!(
+                store.get(&approval_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let decisions: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"approval_approve\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(decisions, 1, "exactly one accepted decision audit row");
+            let refusals: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"invalid_transition\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(refusals, 1, "the repeat refusal is audited once");
+            // The inbox is empty and the task stream is unchanged: the decision
+            // and the refused repeat appended no event and no resubmission.
+            let (status, _, body) = owner.send_raw("GET", inbox_path, &[], b"");
+            assert_eq!(status, 200, "inbox after decision");
+            let inbox: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(inbox["approvals"], json!([]));
+            let (snapshot, _snapshot_handle) = open_stream(&client, stream_path);
+            wait_until(|| frames(&snapshot).len() >= 2, 9000);
+            let snapshot_frames = frames(&snapshot);
+            assert_eq!(
+                snapshot_frames.len(),
+                2,
+                "the decision and the refused repeat append no task event"
+            );
+            assert_eq!(snapshot_frames[0]["event"]["seq"], 1);
+            assert_eq!(snapshot_frames[1]["event"]["seq"], 2);
             server.shutdown();
         }
 
