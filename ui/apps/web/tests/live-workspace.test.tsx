@@ -5990,6 +5990,38 @@ describe('live Workbench layout', () => {
     expect(calls).toHaveLength(requests);
   });
 
+  it('keeps approvals and emergency stop outside the panes when stored visible elements are hidden', async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      LAYOUT_STORAGE_KEY,
+      serializeLayoutState({
+        ...defaultLayoutState(),
+        visible: { projectList: false, inspector: false, activity: false },
+      }),
+    );
+    await connected(storage);
+    const stored = parseLayoutState(storage.getItem(LAYOUT_STORAGE_KEY));
+    expect(stored.error).toBeNull();
+    expect(stored.state.template).toBe('signature');
+    expect(stored.state.visible).toEqual({
+      projectList: false,
+      inspector: false,
+      activity: false,
+    });
+    for (const testId of ['live-goto-approvals', 'live-goto-emergency']) {
+      const goto = screen.getByTestId(testId);
+      expect(right().contains(goto)).toBe(false);
+      expect(left().contains(goto)).toBe(false);
+    }
+    fireEvent.click(toggle('inspector'));
+    expect(right().hidden).toBe(true);
+    expect(screen.getByTestId('live-goto-approvals').textContent).toBe('Approvals: not loaded');
+    expect(screen.getByTestId('live-goto-emergency').textContent).toBe(
+      'Emergency stop: not loaded',
+    );
+    expect(left().hidden).toBe(false);
+  });
+
   it('resizes by keyboard, persists only panel fields and restores them', async () => {
     const storage = memoryStorage();
     storage.setItem(

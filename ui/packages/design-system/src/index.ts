@@ -5,6 +5,7 @@ export * from './motion';
 export * from './shortcuts';
 export * from './storage';
 export * from './layout';
+export * from './surfacing';
 export * from './events';
 export * from './live-devices';
 export * from './components/LiveDevices';

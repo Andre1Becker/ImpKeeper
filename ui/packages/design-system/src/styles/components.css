@@ -94,6 +94,30 @@ pre {
   flex-direction: column;
   min-width: 0;
 }
+.sb-safety-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 4px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+.sb-safety-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.sb-safety-label {
+  font-weight: 600;
+}
+.sb-safety-sub {
+  color: var(--muted);
+}
 .sb-topbar {
   display: flex;
   align-items: center;
@@ -327,6 +351,36 @@ pre {
 }
 .sb-card--resync strong {
   color: var(--danger);
+}
+
+/* ---------- contextual surfacing zone ----------
+ * The zone is an absolute, non-reflowing overlay inside the conversation's
+ * reserved inline-end header space (see `.sb-conv-head` and
+ * `.sb-session-model` below), so it never reflows the reading area and never
+ * overlaps the header title, status pill or session model row. */
+.sb-surfacing-zone {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(240px, 60%);
+  pointer-events: none;
+}
+.sb-surfacing-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  box-shadow: var(--shadow);
 }
 
 /* ---------- layout presets over the same views ---------- */
@@ -582,6 +636,9 @@ pre {
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px 12px;
+  /* Inline-end space reserved for the absolute surfacing zone (240px chip
+   * plus the 12px inset and a 12px gap) so header controls stay clear. */
+  padding-inline-end: 264px;
   border-bottom: 1px solid var(--line);
 }
 .sb-conv-head > div {
@@ -814,6 +871,11 @@ pre {
   accent-color: var(--accent);
   width: 15px;
   height: 15px;
+}
+.sb-visible-elements {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .sb-accent-row {
   display: flex;
@@ -1204,6 +1266,9 @@ pre {
   align-items: center;
   gap: 6px 12px;
   padding: 8px 20px;
+  /* Same reserved inline-end space as the conversation head for the
+   * absolute surfacing zone. */
+  padding-inline-end: 264px;
   border-bottom: 1px solid var(--line);
   font-size: 11.5px;
   color: var(--text);

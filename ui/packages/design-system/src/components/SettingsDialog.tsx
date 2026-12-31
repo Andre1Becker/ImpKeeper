@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { checkCustomAccent } from '../contrast';
-import { PANEL_BOUNDS, type AppearanceSetting, type ShellLayoutState } from '../layout';
+import {
+  LAYOUT_TEMPLATE_LABELS,
+  LAYOUT_VISIBLE_ELEMENTS,
+  LAYOUT_VISIBLE_ELEMENT_LABELS,
+  PANEL_BOUNDS,
+  setElementVisible,
+  type AppearanceSetting,
+  type ShellLayoutState,
+} from '../layout';
 import type { MotionResolution } from '../motion';
 import {
   DEFAULT_SHORTCUTS,
@@ -287,28 +295,57 @@ export function SettingsDialog({
             ) : null}
 
             {section === 'layout' ? (
-              <section aria-label="Panel sizes">
-                <h3>Panel sizes</h3>
-                <p className="sb-muted-note" data-testid="panel-sizes">
-                  Projects {layout.panels.leftWidth}px ({PANEL_BOUNDS.left.min}–
-                  {PANEL_BOUNDS.left.max}){' · '}Inspector {layout.panels.rightWidth}px (
-                  {PANEL_BOUNDS.right.min}–{PANEL_BOUNDS.right.max})
-                </p>
-                <p className="sb-muted-note">
-                  Drag the panel edges to resize. Reset restores the default layout state, including
-                  appearance, motion and shortcuts.
-                </p>
-                <div className="sb-button-row">
-                  <button
-                    type="button"
-                    className="sb-ghost-btn"
-                    data-testid="settings-reset-layout"
-                    onClick={onResetLayout}
-                  >
-                    Reset layout state
-                  </button>
-                </div>
-              </section>
+              <>
+                <section aria-label="Layout template and visible elements">
+                  <h3>Layout</h3>
+                  <p className="sb-muted-note" data-testid="layout-template">
+                    Template: {LAYOUT_TEMPLATE_LABELS[layout.template]} · saved on this device
+                    (profile-local)
+                  </p>
+                  <span className="sb-field-label">Visible elements</span>
+                  <div className="sb-visible-elements" role="group" aria-label="Visible elements">
+                    {LAYOUT_VISIBLE_ELEMENTS.map((element) => (
+                      <label key={element} className="sb-check">
+                        <input
+                          type="checkbox"
+                          data-testid={`layout-visible-${element}`}
+                          checked={layout.visible[element]}
+                          onChange={(event) =>
+                            onChange(setElementVisible(layout, element, event.target.checked))
+                          }
+                        />
+                        {LAYOUT_VISIBLE_ELEMENT_LABELS[element]}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="sb-muted-note" data-testid="layout-safety-note">
+                    Project identity, run state, pending approvals and emergency stop stay available
+                    regardless of visible elements.
+                  </p>
+                </section>
+                <section aria-label="Panel sizes">
+                  <h3>Panel sizes</h3>
+                  <p className="sb-muted-note" data-testid="panel-sizes">
+                    Projects {layout.panels.leftWidth}px ({PANEL_BOUNDS.left.min}–
+                    {PANEL_BOUNDS.left.max}){' · '}Inspector {layout.panels.rightWidth}px (
+                    {PANEL_BOUNDS.right.min}–{PANEL_BOUNDS.right.max})
+                  </p>
+                  <p className="sb-muted-note">
+                    Drag the panel edges to resize. Restore layout defaults restores the Signature
+                    default layout state, including appearance, motion and shortcuts.
+                  </p>
+                  <div className="sb-button-row">
+                    <button
+                      type="button"
+                      className="sb-ghost-btn"
+                      data-testid="settings-reset-layout"
+                      onClick={onResetLayout}
+                    >
+                      Restore layout defaults
+                    </button>
+                  </div>
+                </section>
+              </>
             ) : null}
 
             {section === 'shortcuts' ? (

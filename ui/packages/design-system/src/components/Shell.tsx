@@ -44,6 +44,14 @@ import {
   type LayoutParseResult,
   type ShellLayoutState,
 } from '../layout';
+import {
+  backedSurfacingItems,
+  EMPTY_SURFACING_MEMORY,
+  surfacingAnnouncement,
+  updateSurfacingMemory,
+  type SurfacedItem,
+  type SurfacingMemory,
+} from '../surfacing';
 import { readWithLegacyTakeover, removeLegacyStorageKey } from '../storage';
 import {
   resolveMotion,
@@ -160,9 +168,46 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+/**
+ * Contextual surfacing memory: backed items appear immediately and stay for
+ * the hysteresis delay after their backing state ends. When the home
+ * inspector is visible the memory is cleared at once so no chip duplicates the
+ * visible inspector. Never takes focus and never opens a panel.
+ */
+function useSurfacedItems(backed: SurfacedItem[], homeVisible: boolean): SurfacedItem[] {
+  const [visible, setVisible] = useState<SurfacedItem[]>([]);
+  const memoryRef = useRef<SurfacingMemory>(EMPTY_SURFACING_MEMORY);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const apply = () => {
+      const now = Date.now();
+      const update = updateSurfacingMemory(memoryRef.current, backed, now, undefined, {
+        homeVisible,
+      });
+      memoryRef.current = update.memory;
+      setVisible(update.visible);
+      if (update.nextExpiryMs !== null) {
+        timer = setTimeout(apply, Math.max(0, update.nextExpiryMs - now));
+      }
+    };
+    apply();
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [backed, homeVisible]);
+  return visible;
+}
+
 export function Shell({ fixture, timeZone }: ShellProps) {
   const [layoutResult, setLayoutResult] = useState<LayoutParseResult>(() => readStoredLayout());
   const layout = layoutResult.state;
+  const projectListVisible = layout.visible.projectList;
+  const inspectorVisible = layout.visible.inspector;
+  const activityVisible = layout.visible.activity;
+  const navHidden = layout.panels.leftCollapsed || !projectListVisible;
+  const inspectorHidden = layout.panels.rightCollapsed || !inspectorVisible;
   const updateLayout = useCallback((next: ShellLayoutState) => {
     setLayoutResult({ state: next, error: null });
   }, []);
@@ -185,6 +230,16 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   );
   const selectedTask =
     scenario?.tasks.find((task) => task.id === selectedTaskId) ?? scenario?.tasks[0];
+
+  const surfacingItems = useMemo(
+    () =>
+      backedSurfacingItems({
+        inspectorVisible: !inspectorHidden,
+        changedFileCount: scenario?.changedFiles.length ?? 0,
+      }),
+    [inspectorHidden, scenario],
+  );
+  const surfacedItems = useSurfacedItems(surfacingItems, !inspectorHidden);
 
   const [taskView, setTaskView] = useState<TaskViewId>(DEFAULT_TASK_VIEW);
   const [viewMorph, setViewMorph] = useState<{
@@ -410,8 +465,8 @@ export function Shell({ fixture, timeZone }: ShellProps) {
 
   const rootStyle = {
     ...theme.variables,
-    '--left-track': layout.panels.leftCollapsed ? '0px' : `${layout.panels.leftWidth}px`,
-    '--right-track': layout.panels.rightCollapsed ? '0px' : `${layout.panels.rightWidth}px`,
+    '--left-track': navHidden ? '0px' : `${layout.panels.leftWidth}px`,
+    '--right-track': inspectorHidden ? '0px' : `${layout.panels.rightWidth}px`,
   } as CSSProperties;
 
   useEffect(() => {
@@ -419,16 +474,25 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     root.setAttribute(THEME_ATTRIBUTES.family, theme.family);
     root.setAttribute(THEME_ATTRIBUTES.appearance, theme.appearance);
     root.setAttribute(THEME_ATTRIBUTES.layout, layout.preset);
+    root.setAttribute(THEME_ATTRIBUTES.template, layout.template);
     root.setAttribute(THEME_ATTRIBUTES.motion, motion.catalogue);
     root.setAttribute(THEME_ATTRIBUTES.reduceMotion, motion.reducedMotion ? 'true' : 'false');
     return () => {
       root.removeAttribute(THEME_ATTRIBUTES.family);
       root.removeAttribute(THEME_ATTRIBUTES.appearance);
       root.removeAttribute(THEME_ATTRIBUTES.layout);
+      root.removeAttribute(THEME_ATTRIBUTES.template);
       root.removeAttribute(THEME_ATTRIBUTES.motion);
       root.removeAttribute(THEME_ATTRIBUTES.reduceMotion);
     };
-  }, [layout.preset, motion.catalogue, motion.reducedMotion, theme.appearance, theme.family]);
+  }, [
+    layout.preset,
+    layout.template,
+    motion.catalogue,
+    motion.reducedMotion,
+    theme.appearance,
+    theme.family,
+  ]);
 
   useEffect(() => {
     if (searchFocusTick > 0 && !layout.panels.leftCollapsed) {
@@ -503,10 +567,17 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       if (action === 'palette') {
         openPalette();
       } else if (action === 'toggleSidebar') {
-        updateLayout(togglePanel(layout, 'left'));
+        if (projectListVisible) {
+          updateLayout(togglePanel(layout, 'left'));
+        }
       } else if (action === 'toggleInspector') {
-        updateLayout(togglePanel(layout, 'right'));
+        if (inspectorVisible) {
+          updateLayout(togglePanel(layout, 'right'));
+        }
       } else if (action === 'search') {
+        if (!projectListVisible) {
+          return;
+        }
         if (layout.panels.leftCollapsed) {
           updateLayout(setPanelCollapsed(layout, 'left', false));
         }
@@ -522,9 +593,11 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     closePalette,
     closeReview,
     closeSettings,
+    inspectorVisible,
     layout,
     openPalette,
     paletteOpen,
+    projectListVisible,
     resetViewMorph,
     reviewOpen,
     settingsOpen,
@@ -894,31 +967,35 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         run: () => updateLayout({ ...layout, motion: catalogue }),
       });
     }
-    list.push(
-      {
-        id: 'open-settings',
-        group: 'Settings',
-        label: 'Open settings',
-        run: () => openSettings(previousFocusRef.current),
-      },
-      {
+    list.push({
+      id: 'open-settings',
+      group: 'Settings',
+      label: 'Open settings',
+      run: () => openSettings(previousFocusRef.current),
+    });
+    if (projectListVisible) {
+      list.push({
         id: 'toggle-sidebar',
         group: 'Panels',
         label: 'Toggle projects panel',
         hint: layout.shortcuts.toggleSidebar,
         run: () => updateLayout(togglePanel(layout, 'left')),
-      },
-      {
+      });
+    }
+    if (inspectorVisible) {
+      list.push({
         id: 'toggle-inspector',
         group: 'Panels',
         label: 'Toggle inspector panel',
         hint: layout.shortcuts.toggleInspector,
         run: () => updateLayout(togglePanel(layout, 'right')),
-      },
+      });
+    }
+    list.push(
       {
         id: 'reset-layout',
         group: 'Layout',
-        label: 'Reset layout state',
+        label: 'Restore layout defaults',
         hint: layout.shortcuts.resetLayout,
         run: () => {
           resetViewMorph();
@@ -960,6 +1037,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         [THEME_ATTRIBUTES.family]: theme.family,
         [THEME_ATTRIBUTES.appearance]: theme.appearance,
         [THEME_ATTRIBUTES.layout]: layout.preset,
+        [THEME_ATTRIBUTES.template]: layout.template,
         [THEME_ATTRIBUTES.motion]: motion.catalogue,
         [THEME_ATTRIBUTES.reduceMotion]: motion.reducedMotion ? 'true' : 'false',
       }}
@@ -1012,9 +1090,14 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             className="sb-icon-btn"
             data-testid="toggle-left"
             aria-controls="projects-panel"
-            aria-expanded={!layout.panels.leftCollapsed}
+            aria-expanded={!navHidden}
             aria-label="Toggle projects panel"
-            title={`Toggle projects (${layout.shortcuts.toggleSidebar})`}
+            title={
+              projectListVisible
+                ? `Toggle projects (${layout.shortcuts.toggleSidebar})`
+                : 'Project list hidden in Settings → Layout'
+            }
+            disabled={!projectListVisible}
             onClick={() => updateLayout(togglePanel(layout, 'left'))}
           >
             <span className="ph ph-sidebar-simple" aria-hidden="true" />
@@ -1080,14 +1163,54 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             className="sb-icon-btn sb-right-toggle"
             data-testid="toggle-right"
             aria-controls="inspector-panel"
-            aria-expanded={!layout.panels.rightCollapsed}
+            aria-expanded={!inspectorHidden}
             aria-label="Toggle inspector panel"
-            title={`Toggle inspector (${layout.shortcuts.toggleInspector})`}
+            title={
+              inspectorVisible
+                ? `Toggle inspector (${layout.shortcuts.toggleInspector})`
+                : 'Inspector hidden in Settings → Layout'
+            }
+            disabled={!inspectorVisible}
             onClick={() => updateLayout(togglePanel(layout, 'right'))}
           >
             <span className="ph ph-sidebar-simple sb-flip" aria-hidden="true" />
           </button>
         </header>
+
+        <div
+          className="sb-safety-bar"
+          role="group"
+          aria-label="Project and safety"
+          data-testid="safety-bar"
+        >
+          <span className="sb-safety-item" data-testid="safety-project">
+            <span className="ph ph-folder-simple" aria-hidden="true" />
+            {fixture.projectName}
+            <span className="sb-safety-sub">{fixture.branch}</span>
+          </span>
+          <span className="sb-safety-item" data-testid="safety-run-state">
+            <span className="sb-safety-label">Run state</span>
+            {selectedTask ? (
+              <StatusPill status={selectedTask.status} waitReason={selectedTask.waitReason} />
+            ) : (
+              <StatusPill status="unknown" />
+            )}
+          </span>
+          <span
+            className="sb-safety-item"
+            data-testid="safety-approvals"
+            data-pending={scenario?.pendingApproval ? 'true' : 'false'}
+          >
+            <span className="ph ph-hand-palm" aria-hidden="true" />
+            {scenario?.pendingApproval
+              ? `Pending approval ${scenario.pendingApproval.id}`
+              : 'No pending approval'}
+          </span>
+          <span className="sb-safety-item" data-testid="safety-emergency">
+            <span className="ph ph-warning-octagon" aria-hidden="true" />
+            Emergency stop: live view only
+          </span>
+        </div>
 
         {profileMenuOpen ? (
           <ProfileMenu
@@ -1140,7 +1263,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           className="sb-panel sb-nav"
           data-testid="project-nav"
           aria-label="Projects and conversations"
-          hidden={layout.panels.leftCollapsed}
+          hidden={navHidden}
         >
           <div className="sb-panel-inner">
             <div className="sb-side-head">
@@ -1250,6 +1373,29 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           aria-label="Conversation"
           tabIndex={-1}
         >
+          {surfacedItems.length > 0 ? (
+            <div className="sb-surfacing-zone" data-testid="surfacing-zone" aria-hidden="true">
+              {surfacedItems.map((item) => (
+                <span
+                  key={item.id}
+                  className="sb-surfacing-chip"
+                  data-testid={`surfaced-${item.id}`}
+                >
+                  <span className="ph ph-file-text" aria-hidden="true" />
+                  {item.label} · {item.detail}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <p
+            className="sb-sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="surfacing-announcement"
+          >
+            {surfacingAnnouncement(surfacedItems)}
+          </p>
           {achievementsOpen ? (
             <AchievementsPage
               page={achievementPage}
@@ -1435,7 +1581,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                         </div>
                       </section>
                     ) : null}
-                    <ActivityPanel groups={groups} />
+                    {activityVisible ? <ActivityPanel groups={groups} /> : null}
                     <ModelDisplay
                       modelDisplay={fixture.modelDisplay ?? null}
                       activeAccountId={activeModelAccountId}
@@ -1536,7 +1682,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           className="sb-panel sb-inspector"
           data-testid="inspector"
           aria-label="Task details"
-          hidden={layout.panels.rightCollapsed}
+          hidden={inspectorHidden}
         >
           <div className="sb-panel-inner">
             <div className="sb-side-head">

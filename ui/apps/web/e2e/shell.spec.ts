@@ -531,3 +531,96 @@ test('small viewports avoid horizontal overflow and reduced motion disables tran
   await page.getByTestId('reduce-motion-sim').check();
   await expect(page.getByTestId('motion-state')).toContainText('Reduced motion active');
 });
+
+test('signature layout defaults, layout visible elements and contextual surfacing stay permission-neutral', async ({
+  page,
+}) => {
+  const root = page.getByTestId('shell-root');
+  await expect(root).toHaveAttribute('data-template', 'signature');
+
+  await openSettings(page, 'layout');
+  await expect(page.getByTestId('layout-template')).toContainText('Signature');
+  await expect(page.getByTestId('layout-template')).toContainText('profile-local');
+  for (const element of ['projectList', 'inspector', 'activity']) {
+    await expect(page.getByTestId(`layout-visible-${element}`)).toBeChecked();
+  }
+  await closeSettings(page);
+
+  await page.getByTestId('scenario-coding').click();
+  await expect(page.getByTestId('pending-approval')).toContainText('Pending approval');
+  await expect(page.getByTestId('surfacing-zone')).toHaveCount(0);
+  const simBefore = await root.getAttribute('data-scenario-sim');
+  expect(simBefore).toBeTruthy();
+
+  await openSettings(page, 'layout');
+  for (const element of ['projectList', 'inspector', 'activity']) {
+    await page.getByTestId(`layout-visible-${element}`).uncheck();
+  }
+  await closeSettings(page);
+  await expect(page.getByTestId('project-nav')).toBeHidden();
+  await expect(page.getByTestId('inspector')).toBeHidden();
+  await expect(page.getByRole('region', { name: 'Grouped activity' })).toHaveCount(0);
+  expect(await root.getAttribute('data-scenario-sim')).toBe(simBefore);
+
+  const safety = page.getByTestId('safety-bar');
+  await expect(safety).toBeVisible();
+  await expect(page.getByTestId('safety-project')).toContainText('Tidepool');
+  await expect(page.getByTestId('safety-run-state')).toContainText('Waiting for approval');
+  await expect(page.getByTestId('safety-approvals')).toHaveAttribute('data-pending', 'true');
+  await expect(page.getByTestId('safety-emergency')).toContainText('Emergency stop');
+  await expect(
+    page.getByRole('button', { name: /^(approve|deny|pause|stop|cancel|steer)/i }),
+  ).toHaveCount(0);
+
+  const chip = page.getByTestId('surfaced-changedFiles');
+  await expect(chip).toBeVisible();
+  await expect(chip).toContainText('Changed files');
+  await expect(
+    page.getByTestId('surfacing-zone').locator('button, a, input, select, textarea, [tabindex]'),
+  ).toHaveCount(0);
+  expect(
+    await page
+      .getByTestId('surfacing-zone')
+      .evaluate((element) => getComputedStyle(element).position),
+  ).toBe('absolute');
+  await expect(page.getByTestId('surfacing-announcement')).toHaveAttribute('aria-live', 'polite');
+  await expect(page.getByTestId('surfacing-announcement')).toHaveText(
+    'Surfaced: Changed files: 2 changed',
+  );
+  await expect(page.getByTestId('inspector')).toBeHidden();
+  await expect(chip).toHaveCount(1);
+
+  const stored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}'),
+  );
+  expect(stored.template).toBe('signature');
+  expect(stored.visible).toEqual({ projectList: false, inspector: false, activity: false });
+  expect(stored.scenarioId).toBeUndefined();
+  expect(stored.pendingApproval).toBeUndefined();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toHaveAttribute('data-template', 'signature');
+  await expect(page.getByTestId('project-nav')).toBeHidden();
+  await expect(page.getByTestId('inspector')).toBeHidden();
+  await expect(page.getByTestId('safety-bar')).toBeVisible();
+  // The project nav is hidden, so select the coding scenario through the
+  // command palette to give the hidden-inspector chip its backing state.
+  await page.getByTestId('open-palette').click();
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByLabel('Filter commands').fill('Keep tide readings fresh');
+  await palette.getByLabel('Filter commands').press('Enter');
+  await expect(page.getByTestId('surfaced-changedFiles')).toBeVisible();
+
+  await openSettings(page, 'layout');
+  await page.getByTestId('settings-reset-layout').click();
+  await closeSettings(page);
+  await expect(page.getByTestId('project-nav')).toBeVisible();
+  await expect(page.getByTestId('inspector')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Grouped activity' })).toHaveCount(1);
+  await expect(page.getByTestId('surfaced-changedFiles')).toHaveCount(0);
+  const restored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}'),
+  );
+  expect(restored.template).toBe('signature');
+  expect(restored.visible).toEqual({ projectList: true, inspector: true, activity: true });
+});

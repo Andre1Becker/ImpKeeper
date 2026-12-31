@@ -194,7 +194,15 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
       ],
     ],
     ['motion', ['motion-expressive', 'motion-calm', 'reduce-motion-sim']],
-    ['layout', ['settings-reset-layout']],
+    [
+      'layout',
+      [
+        'settings-reset-layout',
+        'layout-visible-projectList',
+        'layout-visible-inspector',
+        'layout-visible-activity',
+      ],
+    ],
     [
       'shortcuts',
       ['palette', 'toggleSidebar', 'toggleInspector', 'search', 'resetLayout'].map(

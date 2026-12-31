@@ -360,14 +360,14 @@ describe('shared-element view morphing in jsdom', () => {
     expect(document.querySelector('[data-morph-active]')).toBeNull();
     expect(animations.length).toBe(3);
 
-    // Reset layout state through the command palette clears to idle without an animation.
+    // Restore layout defaults through the command palette clears to idle without an animation.
     fireEvent.click(screen.getByTestId('view-list'));
     fireEvent.click(screen.getByTestId('view-board'));
     expect(animations.length).toBe(4);
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const dialog = screen.getByRole('dialog', { name: 'Command palette' });
     const input = within(dialog).getByLabelText('Filter commands');
-    fireEvent.change(input, { target: { value: 'Reset layout' } });
+    fireEvent.change(input, { target: { value: 'Restore layout defaults' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(root.getAttribute('data-view-morph')).toBe('idle');
     expect(root.getAttribute('data-view-morph-reason')).toBeNull();
@@ -375,7 +375,7 @@ describe('shared-element view morphing in jsdom', () => {
     expect(document.querySelector('[data-morph-active]')).toBeNull();
     expect(animations.length).toBe(4);
 
-    // The Reset layout keyboard shortcut takes the same reset path.
+    // The Restore layout defaults keyboard shortcut takes the same reset path.
     fireEvent.click(screen.getByTestId('view-list'));
     expect(animations.length).toBe(5);
     fireEvent.click(screen.getByTestId('view-board'));

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SHORTCUTS,
+  DEFAULT_TEMPLATE,
+  LAYOUT_PRESETS,
   LAYOUT_STATE_INVALID,
   LAYOUT_STORAGE_KEY,
+  LAYOUT_TEMPLATES,
+  LAYOUT_VISIBLE_ELEMENTS,
   PANEL_BOUNDS,
   PANEL_KEYBOARD_STEP,
   SHORTCUT_CONFLICT,
@@ -15,17 +19,23 @@ import {
   resizePanel,
   resizePanelByKey,
   serializeLayoutState,
+  setElementVisible,
   setLayoutPreset,
+  setPanelCollapsed,
   shortcutFromEvent,
   togglePanel,
   validateShortcutMap,
 } from '../src/index';
 
 describe('layout state', () => {
-  it('starts on Workbench with Relay dark and documented panel bounds', () => {
+  it('starts on the Signature template, Workbench preset, Relay dark and documented panel bounds', () => {
     const state = defaultLayoutState();
     expect(state.version).toBe(1);
+    expect(state.template).toBe('signature');
+    expect(DEFAULT_TEMPLATE).toBe('signature');
+    expect([...LAYOUT_TEMPLATES]).toEqual(['signature']);
     expect(state.preset).toBe('workbench');
+    expect([...LAYOUT_PRESETS]).toEqual(['workbench', 'focus', 'control-center']);
     expect(state.family).toBe('relay');
     expect(state.appearance).toBe('dark');
     expect(state.motion).toBe('expressive');
@@ -36,7 +46,32 @@ describe('layout state', () => {
       leftCollapsed: false,
       rightCollapsed: false,
     });
+    expect([...LAYOUT_VISIBLE_ELEMENTS]).toEqual(['projectList', 'inspector', 'activity']);
+    expect(state.visible).toEqual({ projectList: true, inspector: true, activity: true });
     expect(LAYOUT_STORAGE_KEY).toBe('impkeeper.shell.layout.v1');
+  });
+
+  it('toggles visible elements as a permission-neutral layout-only operation', () => {
+    const state = resizePanel(setPanelCollapsed(defaultLayoutState(), 'right', true), 'left', 321);
+    const hidden = setElementVisible(state, 'inspector', false);
+    expect(hidden.visible).toEqual({ projectList: true, inspector: false, activity: true });
+    expect(hidden.preset).toBe(state.preset);
+    expect(hidden.template).toBe('signature');
+    expect(hidden.panels).toEqual(state.panels);
+    expect(hidden.family).toBe(state.family);
+    expect(hidden.appearance).toBe(state.appearance);
+    expect(hidden.motion).toBe(state.motion);
+    expect(hidden.shortcuts).toEqual(state.shortcuts);
+    expect(state.visible.inspector).toBe(true);
+    const allHidden = setElementVisible(
+      setElementVisible(setElementVisible(state, 'projectList', false), 'inspector', false),
+      'activity',
+      false,
+    );
+    expect(allHidden.visible).toEqual({ projectList: false, inspector: false, activity: false });
+    expect(allHidden.panels).toEqual(state.panels);
+    expect(serializeLayoutState(allHidden)).not.toContain('scenario');
+    expect(serializeLayoutState(allHidden)).not.toContain('pendingApproval');
   });
 
   it('clamps panel widths and applies keyboard resize steps within bounds', () => {
@@ -84,6 +119,8 @@ describe('layout state', () => {
     const parsed = parseLayoutState(serialized);
     expect(parsed.error).toBeNull();
     expect(parsed.state.preset).toBe('focus');
+    expect(parsed.state.template).toBe('signature');
+    expect(parsed.state.visible).toEqual({ projectList: true, inspector: true, activity: true });
     expect(parsed.state.customAccent).toBe('#A7C7FF');
     expect(serializeLayoutState(parsed.state)).toBe(
       serializeLayoutState({ ...state, customAccent: '#A7C7FF' }),
@@ -102,6 +139,13 @@ describe('layout state', () => {
       JSON.stringify({ ...valid, shortcuts: { ...valid.shortcuts, palette: 123 } }),
       JSON.stringify({ ...valid, shortcuts: { palette: valid.shortcuts.palette } }),
       JSON.stringify({ ...valid, version: 2 }),
+      JSON.stringify({ ...valid, template: 'minimal' }),
+      JSON.stringify({ ...valid, template: null }),
+      JSON.stringify({ ...valid, visible: null }),
+      JSON.stringify({ ...valid, visible: [] }),
+      JSON.stringify({ ...valid, visible: { ...valid.visible, inspector: 'no' } }),
+      JSON.stringify({ ...valid, visible: { projectList: true, inspector: true } }),
+      JSON.stringify({ ...valid, visible: { ...valid.visible, sidebar: true } }),
       JSON.stringify({ ...valid, preset: 'grid' }),
       JSON.stringify({ ...valid, family: 'ember' }),
       JSON.stringify({ ...valid, appearance: 'sepia' }),
@@ -121,6 +165,31 @@ describe('layout state', () => {
     );
     expect(clamped.error).toBeNull();
     expect(clamped.state.panels.leftWidth).toBe(PANEL_BOUNDS.left.max);
+
+    const legacy = { ...valid, preset: 'focus' as const } as Record<string, unknown>;
+    delete legacy.template;
+    delete legacy.visible;
+    const missingFields = parseLayoutState(JSON.stringify(legacy));
+    expect(missingFields.error).toBeNull();
+    expect(missingFields.state.template).toBe('signature');
+    expect(missingFields.state.visible).toEqual({
+      projectList: true,
+      inspector: true,
+      activity: true,
+    });
+    expect(missingFields.state.preset).toBe('focus');
+    const storedHidden = parseLayoutState(
+      JSON.stringify({
+        ...valid,
+        visible: { projectList: false, inspector: false, activity: false },
+      }),
+    );
+    expect(storedHidden.error).toBeNull();
+    expect(storedHidden.state.visible).toEqual({
+      projectList: false,
+      inspector: false,
+      activity: false,
+    });
   });
 });
 

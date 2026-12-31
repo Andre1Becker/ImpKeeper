@@ -30,7 +30,7 @@ export const SHORTCUT_ACTION_LABELS: Record<ShortcutAction, string> = {
   toggleSidebar: 'Collapse or expand projects panel',
   toggleInspector: 'Collapse or expand inspector panel',
   search: 'Focus project search',
-  resetLayout: 'Reset layout state',
+  resetLayout: 'Restore layout defaults',
 };
 
 export const SHORTCUT_INVALID = 'interface_shortcut_invalid';

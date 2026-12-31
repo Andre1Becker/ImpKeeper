@@ -17,6 +17,7 @@
     "renders the labelled fixture shell without hidden reasoning or network access",
     "compact status bar stays visible in the viewport with and without banners",
     "layout presets are permission-neutral over the same views and preserve scenario state",
+    "signature layout defaults, layout visible elements and contextual surfacing stay permission-neutral",
     "palette, appearance and custom accent follow the Round 11 rules",
     "panels resize by keyboard, collapse by shortcut and restore layout state on reload",
     "command palette, search shortcut and shortcut remapping work with Esc confined to dismissal",

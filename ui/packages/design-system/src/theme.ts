@@ -26,6 +26,7 @@ export const THEME_ATTRIBUTES = {
   appearance: 'data-resolved',
   motion: 'data-motion',
   layout: 'data-layout',
+  template: 'data-template',
   reduceMotion: 'data-reduce-motion',
 } as const;
 

@@ -30,6 +30,26 @@ export const LAYOUT_PRESET_LABELS: Record<LayoutPreset, string> = {
   'control-center': 'Control Center',
 };
 
+/** Round 34 Q359: Signature is the settled default layout template. */
+export const LAYOUT_TEMPLATES = ['signature'] as const;
+export type LayoutTemplate = (typeof LAYOUT_TEMPLATES)[number];
+export const DEFAULT_TEMPLATE: LayoutTemplate = 'signature';
+
+export const LAYOUT_TEMPLATE_LABELS: Record<LayoutTemplate, string> = {
+  signature: 'Signature',
+};
+
+/** Round 34 Q356: users choose visible elements under Settings -> Layout. */
+export const LAYOUT_VISIBLE_ELEMENTS = ['projectList', 'inspector', 'activity'] as const;
+export type LayoutVisibleElement = (typeof LAYOUT_VISIBLE_ELEMENTS)[number];
+export type LayoutVisibleElements = Record<LayoutVisibleElement, boolean>;
+
+export const LAYOUT_VISIBLE_ELEMENT_LABELS: Record<LayoutVisibleElement, string> = {
+  projectList: 'Project list',
+  inspector: 'Inspector',
+  activity: 'Activity',
+};
+
 export type PanelSide = 'left' | 'right';
 
 export const PANEL_BOUNDS: Record<PanelSide, { min: number; max: number; default: number }> = {
@@ -50,8 +70,10 @@ export type AppearanceSetting = Appearance | 'system';
 
 export interface ShellLayoutState {
   version: 1;
+  template: LayoutTemplate;
   preset: LayoutPreset;
   panels: PanelState;
+  visible: LayoutVisibleElements;
   family: PaletteFamily;
   appearance: AppearanceSetting;
   motion: MotionCatalogue;
@@ -66,12 +88,18 @@ export const LAYOUT_STATE_INVALID = 'interface_layout_state';
 export function defaultLayoutState(): ShellLayoutState {
   return {
     version: 1,
+    template: DEFAULT_TEMPLATE,
     preset: DEFAULT_LAYOUT,
     panels: {
       leftWidth: PANEL_BOUNDS.left.default,
       rightWidth: PANEL_BOUNDS.right.default,
       leftCollapsed: false,
       rightCollapsed: false,
+    },
+    visible: {
+      projectList: true,
+      inspector: true,
+      activity: true,
     },
     family: DEFAULT_FAMILY,
     appearance: 'dark',
@@ -156,6 +184,19 @@ export function setLayoutPreset(state: ShellLayoutState, preset: LayoutPreset): 
   return { ...state, preset };
 }
 
+/**
+ * Toggling an optional visible element changes presentation only. The stored
+ * panel width and collapse flag are preserved and no scenario, approval or
+ * authority field is part of this operation.
+ */
+export function setElementVisible(
+  state: ShellLayoutState,
+  element: LayoutVisibleElement,
+  visible: boolean,
+): ShellLayoutState {
+  return { ...state, visible: { ...state.visible, [element]: visible } };
+}
+
 export function serializeLayoutState(state: ShellLayoutState): string {
   return JSON.stringify(state);
 }
@@ -170,9 +211,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Restores persisted layout state fail-closed. Malformed JSON or invalid
- * fields fall back to defaults and report `interface_layout_state`; the
- * caller never receives a partially valid authoritative state.
+ * Restores persisted layout state fail-closed. Malformed JSON, an unknown
+ * template, an invalid or unknown visible element or any invalid field falls
+ * back to the Signature defaults and reports `interface_layout_state`; the
+ * caller never receives a partially valid authoritative state. An entry
+ * written before `template`/`visible` existed defaults those absent fields to
+ * the Signature defaults without an error; explicit invalid values still fail
+ * closed.
  */
 export function parseLayoutState(raw: string | null): LayoutParseResult {
   const fallback = defaultLayoutState();
@@ -189,6 +234,12 @@ export function parseLayoutState(raw: string | null): LayoutParseResult {
     return { state: fallback, error: LAYOUT_STATE_INVALID };
   }
   if (!isRecord(parsed) || parsed.version !== 1) {
+    return { state: fallback, error: LAYOUT_STATE_INVALID };
+  }
+  if (
+    parsed.template !== undefined &&
+    !LAYOUT_TEMPLATES.includes(parsed.template as LayoutTemplate)
+  ) {
     return { state: fallback, error: LAYOUT_STATE_INVALID };
   }
   if (!LAYOUT_PRESETS.includes(parsed.preset as LayoutPreset)) {
@@ -216,6 +267,30 @@ export function parseLayoutState(raw: string | null): LayoutParseResult {
   if (typeof parsed.simulateReducedMotion !== 'boolean') {
     return { state: fallback, error: LAYOUT_STATE_INVALID };
   }
+  const visibleRaw = parsed.visible;
+  let visible: LayoutVisibleElements;
+  if (visibleRaw === undefined) {
+    visible = defaultLayoutState().visible;
+  } else {
+    if (!isRecord(visibleRaw)) {
+      return { state: fallback, error: LAYOUT_STATE_INVALID };
+    }
+    for (const key of Object.keys(visibleRaw)) {
+      if (!LAYOUT_VISIBLE_ELEMENTS.includes(key as LayoutVisibleElement)) {
+        return { state: fallback, error: LAYOUT_STATE_INVALID };
+      }
+    }
+    for (const element of LAYOUT_VISIBLE_ELEMENTS) {
+      if (typeof visibleRaw[element] !== 'boolean') {
+        return { state: fallback, error: LAYOUT_STATE_INVALID };
+      }
+    }
+    visible = {
+      projectList: visibleRaw.projectList as boolean,
+      inspector: visibleRaw.inspector as boolean,
+      activity: visibleRaw.activity as boolean,
+    };
+  }
   let customAccent: string | null = null;
   if (parsed.customAccent !== null) {
     if (typeof parsed.customAccent !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(parsed.customAccent)) {
@@ -241,6 +316,8 @@ export function parseLayoutState(raw: string | null): LayoutParseResult {
     error: null,
     state: {
       version: 1,
+      template:
+        parsed.template === undefined ? DEFAULT_TEMPLATE : (parsed.template as LayoutTemplate),
       preset: parsed.preset as LayoutPreset,
       panels: {
         leftWidth: clampPanelWidth('left', panels.leftWidth),
@@ -248,6 +325,7 @@ export function parseLayoutState(raw: string | null): LayoutParseResult {
         leftCollapsed: panels.leftCollapsed,
         rightCollapsed: panels.rightCollapsed,
       },
+      visible,
       family: parsed.family as PaletteFamily,
       appearance: parsed.appearance as AppearanceSetting,
       motion: parsed.motion as MotionCatalogue,

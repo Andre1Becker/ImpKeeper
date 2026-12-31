@@ -302,13 +302,13 @@ test('shared-element morphing skips unanchored views, resets to idle and passes 
   await expect(root).toHaveAttribute('data-view-morph', 'idle');
   await expect(page.getByTestId('view-conversation')).toHaveAttribute('aria-pressed', 'true');
 
-  // Reset layout state via the palette clears to idle without an animation.
+  // Restore layout defaults via the palette clears to idle without an animation.
   await page.getByTestId('view-list').click();
   await page.getByTestId('view-board').click();
   const beforeResetLayout = (await recordedMorphs(page)).length;
   await page.keyboard.press('Control+k');
   const dialog = page.getByRole('dialog', { name: 'Command palette' });
-  await dialog.getByLabel('Filter commands').fill('Reset layout');
+  await dialog.getByLabel('Filter commands').fill('Restore layout defaults');
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(root).toHaveAttribute('data-view-morph', 'idle');

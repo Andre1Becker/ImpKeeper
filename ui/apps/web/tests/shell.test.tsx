@@ -4,6 +4,7 @@ import {
   ActivityPanel,
   Shell,
   StatusPill,
+  SURFACING_HYSTERESIS_MS,
   defaultLayoutState,
   groupActivity,
   validateShellFixture,
@@ -1090,6 +1091,173 @@ describe('settings window in jsdom', () => {
     fireEvent.change(input, { target: { value: 'open settings' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Settings' }));
+  });
+});
+
+describe('signature layout template, visible elements and contextual surfacing in jsdom', () => {
+  it('starts a fresh profile on the Signature template with every default element visible', () => {
+    render(<Shell fixture={fixture} />);
+    const root = screen.getByTestId('shell-root');
+    expect(root.getAttribute('data-template')).toBe('signature');
+    expect(defaultLayoutState().template).toBe('signature');
+    expect(defaultLayoutState().visible).toEqual({
+      projectList: true,
+      inspector: true,
+      activity: true,
+    });
+    openSettings('layout');
+    expect(screen.getByTestId('layout-template').textContent).toContain('Signature');
+    expect(screen.getByTestId('layout-template').textContent).toContain('profile-local');
+    for (const element of ['projectList', 'inspector', 'activity']) {
+      expect((screen.getByTestId(`layout-visible-${element}`) as HTMLInputElement).checked).toBe(
+        true,
+      );
+    }
+    expect(screen.getByTestId('layout-safety-note').textContent).toContain('pending approvals');
+  });
+
+  it('persists visible-element choices and restores Signature defaults', () => {
+    render(<Shell fixture={fixture} />);
+    const nav = screen.getByTestId('project-nav');
+    const inspector = screen.getByTestId('inspector');
+    expect(screen.getByRole('region', { name: 'Grouped activity' })).toBeTruthy();
+    openSettings('layout');
+    fireEvent.click(screen.getByTestId('layout-visible-projectList'));
+    fireEvent.click(screen.getByTestId('layout-visible-inspector'));
+    fireEvent.click(screen.getByTestId('layout-visible-activity'));
+    expect(nav.hidden).toBe(true);
+    expect(inspector.hidden).toBe(true);
+    expect(screen.queryByRole('region', { name: 'Grouped activity' })).toBeNull();
+    expect((screen.getByTestId('toggle-left') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('toggle-right') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId('toggle-left').getAttribute('aria-expanded')).toBe('false');
+    const stored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
+    expect(stored.template).toBe('signature');
+    expect(stored.visible).toEqual({ projectList: false, inspector: false, activity: false });
+    expect(stored.panels.leftCollapsed).toBe(false);
+    expect(stored.scenarioId).toBeUndefined();
+    expect(stored.pendingApproval).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId('settings-reset-layout'));
+    expect(nav.hidden).toBe(false);
+    expect(inspector.hidden).toBe(false);
+    expect(screen.getByRole('region', { name: 'Grouped activity' })).toBeTruthy();
+    expect((screen.getByTestId('toggle-left') as HTMLButtonElement).disabled).toBe(false);
+    const restored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
+    expect(restored.template).toBe('signature');
+    expect(restored.visible).toEqual({ projectList: true, inspector: true, activity: true });
+    expect(screen.getByTestId('shell-root').getAttribute('data-template')).toBe('signature');
+  });
+
+  it('keeps project identity, run state, pending approvals and emergency-stop availability when every optional element is hidden', () => {
+    const stored = {
+      ...defaultLayoutState(),
+      visible: { projectList: false, inspector: false, activity: false },
+    };
+    localStorage.setItem('impkeeper.shell.layout.v1', JSON.stringify(stored));
+    render(<Shell fixture={fixture} />);
+    const root = screen.getByTestId('shell-root');
+    expect(root.getAttribute('data-template')).toBe('signature');
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    expect(screen.getByTestId('project-nav').hidden).toBe(true);
+    expect(screen.getByTestId('inspector').hidden).toBe(true);
+    expect(screen.getByTestId('safety-bar').textContent).toContain('Tidepool');
+    expect(screen.getByTestId('safety-run-state').textContent).toContain('Waiting for approval');
+    expect(screen.getByTestId('safety-approvals').getAttribute('data-pending')).toBe('true');
+    expect(screen.getByTestId('safety-approvals').textContent).toContain('Pending approval');
+    expect(screen.getByTestId('safety-emergency').textContent).toContain('Emergency stop');
+    expect(screen.getByTestId('safety-emergency').textContent).toContain('live view only');
+    expect(
+      screen.queryAllByRole('button', { name: /^(approve|deny|pause|stop|cancel|steer)/i }),
+    ).toHaveLength(0);
+    expect(screen.getByTestId('simulation-tag').textContent).toContain('Local simulation');
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'i', ctrlKey: true });
+    expect(screen.getByTestId('project-nav').hidden).toBe(true);
+    expect(screen.getByTestId('inspector').hidden).toBe(true);
+    expect(screen.getByTestId('safety-bar').textContent).toContain('Pending approval');
+    const simBefore = root.getAttribute('data-scenario-sim');
+    expect(simBefore).toBeTruthy();
+    openSettings('layout');
+    for (const element of ['projectList', 'inspector', 'activity']) {
+      fireEvent.click(screen.getByTestId(`layout-visible-${element}`));
+    }
+    for (const element of ['projectList', 'inspector', 'activity']) {
+      fireEvent.click(screen.getByTestId(`layout-visible-${element}`));
+    }
+    expect(root.getAttribute('data-scenario-sim')).toBe(simBefore);
+    expect(screen.getByTestId('safety-bar').textContent).toContain('Pending approval');
+  });
+
+  it('falls back to Signature defaults on an unknown template or an invalid visible preference', () => {
+    for (const invalid of [
+      { ...defaultLayoutState(), template: 'minimal' },
+      {
+        ...defaultLayoutState(),
+        visible: { projectList: false, inspector: false, activity: false, sidebar: true },
+      },
+      { ...defaultLayoutState(), visible: null },
+      { ...defaultLayoutState(), visible: { projectList: false } },
+    ]) {
+      localStorage.setItem('impkeeper.shell.layout.v1', JSON.stringify(invalid));
+      const { unmount } = render(<Shell fixture={fixture} />);
+      expect(screen.getByTestId('layout-error').textContent).toContain('interface_layout_state');
+      expect(screen.getByTestId('shell-root').getAttribute('data-template')).toBe('signature');
+      expect(screen.getByTestId('project-nav').hidden).toBe(false);
+      expect(screen.getByTestId('inspector').hidden).toBe(false);
+      expect(screen.getByTestId('safety-bar')).toBeTruthy();
+      unmount();
+      localStorage.clear();
+    }
+  });
+
+  it('surfaces changed files only while the inspector is hidden and keeps it for the hysteresis delay', () => {
+    vi.useFakeTimers();
+    const { container } = render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    expect(screen.queryByTestId('surfaced-changedFiles')).toBeNull();
+    expect(screen.getByTestId('surfacing-announcement').textContent).toBe('');
+
+    openSettings('layout');
+    fireEvent.click(screen.getByTestId('layout-visible-inspector'));
+    closeSettings();
+    expect(screen.getByTestId('inspector').hidden).toBe(true);
+    const chip = screen.getByTestId('surfaced-changedFiles');
+    expect(chip.textContent).toContain('Changed files');
+    expect(chip.textContent).toContain('2 changed');
+    const zone = screen.getByTestId('surfacing-zone');
+    expect(zone.querySelectorAll('button, a, input, select, textarea, [tabindex]')).toHaveLength(0);
+    const announcement = screen.getByTestId('surfacing-announcement');
+    expect(announcement.getAttribute('aria-live')).toBe('polite');
+    expect(announcement.textContent).toBe('Surfaced: Changed files: 2 changed');
+    expect(screen.getByTestId('inspector').hidden).toBe(true);
+
+    // Re-showing the inspector clears the chip and its announcement at once
+    // instead of holding a duplicate for the hysteresis delay.
+    openSettings('layout');
+    fireEvent.click(screen.getByTestId('layout-visible-inspector'));
+    closeSettings();
+    expect(screen.getByTestId('inspector').hidden).toBe(false);
+    expect(screen.queryByTestId('surfaced-changedFiles')).toBeNull();
+    expect(screen.getByTestId('surfacing-announcement').textContent).toBe('');
+    openSettings('layout');
+    fireEvent.click(screen.getByTestId('layout-visible-inspector'));
+    closeSettings();
+    expect(screen.getByTestId('inspector').hidden).toBe(true);
+    expect(screen.getByTestId('surfaced-changedFiles')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('scenario-question'));
+    expect(screen.getByTestId('surfaced-changedFiles')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(SURFACING_HYSTERESIS_MS - 1);
+    });
+    expect(screen.getByTestId('surfaced-changedFiles')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByTestId('surfaced-changedFiles')).toBeNull();
+    expect(screen.getByTestId('surfacing-announcement').textContent).toBe('');
+    expect(container.querySelector('.sb-surfacing-zone')).toBeNull();
   });
 });
 
