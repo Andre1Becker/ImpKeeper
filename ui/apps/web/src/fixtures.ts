@@ -1759,7 +1759,7 @@ export const fixture: ShellFixture = {
       },
     ],
     quotaUsage: {
-      contract_version: 29,
+      contract_version: 30,
       project_id: PROJECT_ID,
       snapshots: [
         {

@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: In progress. Open remainder: Live Workbench binding remainder (diffs in the live view);  live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; Signature layout implementation, configurable panels and contextual surfacing (Rounds 28 and 34); closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP12/evidence-01.md#status-history).
+- Status: In progress. Open remainder: Live Workbench binding remainder (diffs in the live view); live management-view binding and controls; grant UI binding (interactive grants); manual accessibility, keyboard and zoom checks; packaged installers; Signature layout implementation, configurable panels and contextual surfacing (Rounds 28 and 34); closure and Gate D. Live vault unlock/lock is bound live under beta U3 ([records-06](evidence/WP13/records-06.md)). Status history and per-slice evidence are in the [slice evidence](evidence/WP12/evidence-01.md#status-history).
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
@@ -14,5 +14,5 @@
 - [Result](evidence/WP12/records-02.md)
 - [Evidence by topic](evidence/WP12-interface-slices.md)
 - [Cross-link — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; WP13 lead, accepted with fixture/loopback evidence)](evidence/WP13/records-05.md)
-- [Slice proposal — live vault lock/unlock controls with masking, confirmation, audit and revoked-session refusal (beta U3 partial; proposal, grants binding open)](evidence/WP13/records-06.md)
+- [Slice proposal — live vault lock/unlock controls with masking, confirmation, audit and revoked-session refusal (beta U3 partial; implemented pending acceptance, grants binding open)](evidence/WP13/records-06.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead, interface mirror only, live-view diff replay open)](evidence/WP04/records-03.md)

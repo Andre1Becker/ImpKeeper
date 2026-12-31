@@ -98,6 +98,7 @@ import { LiveEventList } from './LiveEventList';
 import { approvalErrorText, LiveApprovalCard, LiveApprovalConfirm } from './LiveApproval';
 import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
+import { LiveVault } from './LiveVault';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveSetupNotice } from './LiveSetupNotice';
 import { LiveTaskListSection } from './LiveTaskListSection';
@@ -2534,6 +2535,14 @@ export function LiveWorkspace({
                   csrfToken={csrfToken}
                   fetchImpl={sessionFetch}
                   onRevokedSelf={disconnect}
+                />
+              ) : null}
+              {csrfToken !== null ? (
+                <LiveVault
+                  key={`vault:${sessionId}`}
+                  apiBase={base}
+                  csrfToken={csrfToken}
+                  fetchImpl={sessionFetch}
                 />
               ) : null}
               <details className="sb-live-about">

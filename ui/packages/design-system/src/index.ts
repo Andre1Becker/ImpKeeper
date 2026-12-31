@@ -8,6 +8,8 @@ export * from './layout';
 export * from './events';
 export * from './live-devices';
 export * from './components/LiveDevices';
+export * from './live-vault';
+export * from './components/LiveVault';
 export * from './live-registry';
 export * from './live-setup';
 export * from './live-doctor';

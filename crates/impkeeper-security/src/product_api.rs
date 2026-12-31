@@ -73,7 +73,13 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 29;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 30;
+/// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
+/// the live lock state only, never a credential, passphrase or vault path.
+pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
+/// Longest accepted unlock passphrase body value, mirroring the shared vault
+/// passphrase rule (`validate_passphrase_text`).
+pub const PRODUCT_VAULT_MAX_PASSPHRASE_BYTES: usize = 512;
 /// Contract-version-29 bounded file-change diff limits
 /// ([ADR 0212](../adr/0212-wp04-bounded-file-change-diff-route.md)).
 pub const PRODUCT_FILE_DIFF_MAX_SOURCE_LINES: usize = 2048;
@@ -500,6 +506,9 @@ pub const PRODUCT_ERROR_PIN_APPROVAL_CONSUMED: &str = "pin_approval_consumed";
 pub const PRODUCT_ERROR_PIN_APPROVAL_MISMATCH: &str = "pin_approval_mismatch";
 pub const PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME: &str = "pin_approval_not_one_time";
 pub const PRODUCT_ERROR_PIN_APPROVAL_LIMIT: &str = "pin_approval_limit";
+/// The presented passphrase did not unlock the served vault; the lock state is
+/// unchanged.
+pub const PRODUCT_ERROR_VAULT_UNLOCK_FAILED: &str = "vault_unlock_failed";
 
 /// Exact approval-summary keys shared by the contract-version-4 inbox listing
 /// and decision response. `decided_at` and `decided_by` are `null` unless the
@@ -1229,6 +1238,77 @@ pub const PRODUCT_DOCTOR_MAX_TEXT_CHARS: usize = 2048;
 /// JSON report of its own `doctor` command (ADR 0196).
 pub trait ProductDoctorSource: Send + Sync {
     fn report(&self) -> Result<Value, ProductDataError>;
+}
+
+/// Failure of one served-vault control call ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductVaultError {
+    /// The served vault could not be read or changed.
+    Unavailable,
+    /// The presented passphrase did not unlock the vault.
+    UnlockFailed,
+}
+
+impl ProductVaultError {
+    pub fn status(self) -> u16 {
+        match self {
+            Self::Unavailable => 503,
+            Self::UnlockFailed => 400,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+            Self::UnlockFailed => PRODUCT_ERROR_VAULT_UNLOCK_FAILED,
+        }
+    }
+}
+
+/// Live lock state of the vault the served installation uses for provider
+/// credentials. Contract version 30 exposes it as an owner-only status read
+/// and two writes; no implementation may return a credential or passphrase.
+pub trait ProductVaultSource: Send + Sync {
+    /// True while the served vault is locked.
+    fn locked(&self) -> Result<bool, ProductVaultError>;
+    /// Locks the served vault.
+    fn lock(&self) -> Result<(), ProductVaultError>;
+    /// Unlocks the served vault with the shared passphrase rule text.
+    fn unlock(&self, passphrase: &[u8]) -> Result<(), ProductVaultError>;
+}
+
+/// Serves the WP02 broker vault the write-capable service already holds. The
+/// broker owns the lock state and its own `vault_locked`/`vault_unlocked`
+/// audit rows; this source adds no vault engine, crypto or stored shape.
+pub struct BrokerVaultSource {
+    broker: Arc<Broker>,
+}
+
+impl BrokerVaultSource {
+    pub fn new(broker: Arc<Broker>) -> Self {
+        Self { broker }
+    }
+}
+
+impl ProductVaultSource for BrokerVaultSource {
+    fn locked(&self) -> Result<bool, ProductVaultError> {
+        Ok(self.broker.vault_locked())
+    }
+
+    fn lock(&self) -> Result<(), ProductVaultError> {
+        self.broker.lock_vault();
+        Ok(())
+    }
+
+    fn unlock(&self, passphrase: &[u8]) -> Result<(), ProductVaultError> {
+        match self.broker.unlock_vault(passphrase) {
+            Ok(()) => Ok(()),
+            Err(crate::broker::BrokerError::Vault(
+                crate::vault::VaultError::AuthenticationFailed,
+            )) => Err(ProductVaultError::UnlockFailed),
+            Err(_) => Err(ProductVaultError::Unavailable),
+        }
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]

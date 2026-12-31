@@ -53,15 +53,16 @@ use crate::product_api::{
     PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
     PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_SETUP_KEYS,
     PRODUCT_SETUP_REVIEW_KEYS, PRODUCT_SETUP_WRITE_KEYS, PRODUCT_TASK_ID_MAX_BYTES,
-    PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval,
+    PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_VAULT_MAX_PASSPHRASE_BYTES,
+    PRODUCT_VAULT_RESPONSE_KEYS, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval,
     ProductApprovalDecision, ProductApprovalDecisionRequest, ProductApprovalError,
     ProductApprovalPage, ProductApprovalSource, ProductChatSource, ProductControlAction,
     ProductControlError, ProductControlSource, ProductDataError, ProductDataSource,
     ProductDoctorSource, ProductEmergencyReport, ProductEvent, ProductExtensionsList,
     ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay,
     ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource,
-    ProductSteerUpdate, ProductTask, RegistryCollection, has_exact_keys, passes_redaction,
-    pin_change_approval_scope, product_doctor_body, valid_product_goal,
+    ProductSteerUpdate, ProductTask, ProductVaultSource, RegistryCollection, has_exact_keys,
+    passes_redaction, pin_change_approval_scope, product_doctor_body, valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -457,6 +458,9 @@ struct Shared {
     chat: OnceLock<Arc<dyn ProductChatSource>>,
     setup: OnceLock<Arc<dyn ProductSetupSource>>,
     doctor: OnceLock<Arc<dyn ProductDoctorSource>>,
+    /// Optional served-vault control source (contract version 30). When absent
+    /// the vault routes answer `503 source_unavailable`.
+    vault: OnceLock<Arc<dyn ProductVaultSource>>,
     /// Per-read and per-write timeout of accepted TCP sockets. Always
     /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
     socket_timeout_ms: AtomicU64,
@@ -592,6 +596,13 @@ impl RunningServer {
     /// `source_unavailable`. `false` when a source is already attached.
     pub fn attach_doctor(&self, doctor: Arc<dyn ProductDoctorSource>) -> bool {
         self.shared.doctor.set(doctor).is_ok()
+    }
+
+    /// Serves the contract-version-30 vault status and lock/unlock routes;
+    /// without it they answer `source_unavailable`. `false` when a source is
+    /// already attached.
+    pub fn attach_vault(&self, vault: Arc<dyn ProductVaultSource>) -> bool {
+        self.shared.vault.set(vault).is_ok()
     }
 
     pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
@@ -761,6 +772,7 @@ fn start_server_with_product(
         chat: OnceLock::new(),
         setup: OnceLock::new(),
         doctor: OnceLock::new(),
+        vault: OnceLock::new(),
         socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
@@ -1325,6 +1337,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "agent-profiles"]
             | ["api", "v1", "setup"]
             | ["api", "v1", "doctor"]
+            | ["api", "v1", "vault"]
             | ["api", "v1", "auth", "session"]
     )
 }
@@ -2095,6 +2108,26 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && segments.as_slice() == ["api", "v1", "doctor"]
     {
         return handle_product_doctor(shared, request, auth, path);
+    }
+    // Contract-version-30 vault controls (ADR 0213): instance-level lock state
+    // of the served WP02 broker vault.
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.as_slice() == ["api", "v1", "vault"]
+    {
+        return handle_product_vault_status(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.as_slice() == ["api", "v1", "vault", "lock"]
+    {
+        return handle_product_vault_lock(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.as_slice() == ["api", "v1", "vault", "unlock"]
+    {
+        return handle_product_vault_unlock(shared, request, auth, path);
     }
     if durable_product_mode(shared)
         && request.method == "POST"
@@ -5134,6 +5167,163 @@ fn handle_product_doctor(
     HttpResponse::json(200, body)
 }
 
+/// Exact two-key vault response body through the fail-closed shape and
+/// redaction check, or `None` when the redactor would change it.
+fn product_vault_body(shared: &Shared, locked: bool) -> Option<Value> {
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "locked": locked,
+    });
+    if !has_exact_keys(&body, &PRODUCT_VAULT_RESPONSE_KEYS)
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return None;
+    }
+    Some(body)
+}
+
+/// Contract-version-30 vault status read ([ADR 0213](../../../adr/0213-wp13-vault-lock-unlock-control-route.md)):
+/// owner only, read-only surface, the live lock state only and no allowed-read
+/// audit row.
+fn handle_product_vault_status(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let Some(vault) = shared.vault.get() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let Ok(locked) = vault.locked() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let Some(body) = product_vault_body(shared, locked) else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    HttpResponse::json(200, body)
+}
+
+/// Contract-version-30 vault lock write: owner only, exact `{}` body, one
+/// metadata-only `vault_locked` audit row and no credential in the response.
+fn handle_product_vault_lock(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let empty_object = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|value| value.as_object().map(|object| object.is_empty()))
+        .unwrap_or(false);
+    if !empty_object {
+        return deny(400, PRODUCT_ERROR_INVALID_BODY);
+    }
+    let Some(vault) = shared.vault.get() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    // A response the configured redactor would change is never produced: the
+    // post-lock body is checked before the vault is touched.
+    if product_vault_body(shared, true).is_none() {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    if vault.lock().is_err() {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    let Ok(locked) = vault.locked() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let Some(body) = product_vault_body(shared, locked) else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    shared.audit(
+        None,
+        &auth.session.device_id,
+        AuditAction::VaultLocked,
+        path,
+        "allowed",
+        json!({}),
+    );
+    HttpResponse::json(200, body)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VaultUnlockBody {
+    passphrase: String,
+}
+
+/// Contract-version-30 vault unlock write: owner only, exactly one
+/// `passphrase` key under the shared vault passphrase rule, a wrong passphrase
+/// refused `400 vault_unlock_failed` with a blocked audit row and the lock
+/// state unchanged, and one metadata-only `vault_unlocked` row on success. The
+/// passphrase never enters a response, an error body or an audit row.
+fn handle_product_vault_unlock(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let deny = |status, label: &str| product_write_denial(shared, auth, None, path, status, label);
+    if !request.query.is_empty() {
+        return deny(400, PRODUCT_ERROR_INVALID_QUERY);
+    }
+    let Ok(body) = serde_json::from_slice::<VaultUnlockBody>(&request.body) else {
+        return deny(400, PRODUCT_ERROR_INVALID_BODY);
+    };
+    let Some(passphrase) = crate::secret_input::validate_passphrase_text(&body.passphrase) else {
+        return deny(400, PRODUCT_ERROR_INVALID_BODY);
+    };
+    if passphrase.len() > PRODUCT_VAULT_MAX_PASSPHRASE_BYTES {
+        return deny(400, PRODUCT_ERROR_INVALID_BODY);
+    }
+    let Some(vault) = shared.vault.get() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    // A response the configured redactor would change is never produced: the
+    // post-unlock body is checked before the vault is touched.
+    if product_vault_body(shared, false).is_none() {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    }
+    if let Err(error) = vault.unlock(passphrase.as_bytes()) {
+        return deny(error.status(), error.label());
+    }
+    let Ok(locked) = vault.locked() else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    let Some(body) = product_vault_body(shared, locked) else {
+        return deny(503, PRODUCT_ERROR_SOURCE_UNAVAILABLE);
+    };
+    shared.audit(
+        None,
+        &auth.session.device_id,
+        AuditAction::VaultUnlocked,
+        path,
+        "allowed",
+        json!({}),
+    );
+    HttpResponse::json(200, body)
+}
+
 enum SetupAction<'a> {
     Review,
     Step(&'a str),
@@ -6859,6 +7049,7 @@ mod tests {
             chat: OnceLock::new(),
             setup: OnceLock::new(),
             doctor: OnceLock::new(),
+            vault: OnceLock::new(),
             socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
         });
         (shared, audit)
@@ -12147,7 +12338,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 29);
+            assert_eq!(value["contract_version"], 30);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -12231,7 +12422,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 29);
+            assert_eq!(member["contract_version"], 30);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -12453,7 +12644,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 29,
+                        "contract_version": 30,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -14097,6 +14288,431 @@ mod tests {
             fn report(&self) -> Result<Value, ProductDataError> {
                 self.0.lock().unwrap().clone()
             }
+        }
+
+        /// A real WP02 vault behind a broker: one stored secret (the canary as
+        /// its value), locked, unlocked with `passphrase`.
+        fn vault_broker(
+            dir: &Path,
+            clock: &Arc<FixedClock>,
+            passphrase: &str,
+        ) -> crate::broker::Broker {
+            let clock_dyn = dyn_clock(clock);
+            let mut random = DeterministicRandom::new(53);
+            let kdf = crate::vault::KdfParams::fixture(&mut random).unwrap();
+            let mut vault = crate::vault::Vault::create(
+                &dir.join("vault.syn"),
+                passphrase.as_bytes(),
+                &mut random,
+                clock_dyn.clone(),
+                kdf,
+                crate::vault::UnlockMode::Manual,
+            )
+            .unwrap();
+            vault
+                .put_secret(
+                    "project-a",
+                    "provider-key",
+                    "provider_key",
+                    "A key",
+                    CANARY.as_bytes(),
+                )
+                .unwrap();
+            vault.lock();
+            crate::broker::Broker::new(
+                vault,
+                Arc::new(ApprovalStore::new(Box::new(TestClock(Arc::clone(clock))))),
+                Arc::new(AuditLog::open(&dir.join("broker-audit.db"), clock_dyn.clone()).unwrap()),
+                clock_dyn,
+                Redactor::new([CANARY]).unwrap(),
+            )
+        }
+
+        struct TestClock(Arc<FixedClock>);
+
+        impl Clock for TestClock {
+            fn now_unix_seconds(&self) -> i64 {
+                self.0.now_unix_seconds()
+            }
+        }
+
+        #[test]
+        fn product_api_vault_lock_unlock_requires_owner_audits_and_refuses_revoked_sessions() {
+            const VAULT_PASS: &str = "vault-pass-7Q2";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let broker_dir = tempfile::tempdir().unwrap();
+            let broker = Arc::new(vault_broker(broker_dir.path(), &clock, VAULT_PASS));
+            assert!(
+                server.attach_vault(Arc::new(crate::product_api::BrokerVaultSource::new(
+                    Arc::clone(&broker)
+                )))
+            );
+            let audit_path = audit_dir.path().join("audit.db");
+            let audit = rusqlite::Connection::open(&audit_path).unwrap();
+            let blocked = |reason: &str| -> i64 {
+                audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            };
+            let allowed_events = |action: &str, target: &str| -> i64 {
+                audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = ?1 AND outcome = 'allowed' AND target = ?2 AND detail_json = '{}'",
+                        [action, target],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            };
+
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let get = |client: &mut TlsClient, path: &str| {
+                let (status, headers, body) = TlsClient::send_raw(client, "GET", path, &[], b"");
+                (
+                    status,
+                    headers,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                    String::from_utf8_lossy(&body).to_string(),
+                )
+            };
+            let post = |client: &mut TlsClient, path: &str, body: &str| {
+                let (status, headers, raw) =
+                    TlsClient::send_raw(client, "POST", path, &[], body.as_bytes());
+                (
+                    status,
+                    headers,
+                    serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null),
+                    String::from_utf8_lossy(&raw).to_string(),
+                )
+            };
+            let locked = json!({"contract_version": PRODUCT_API_CONTRACT_VERSION, "locked": true});
+            let unlocked =
+                json!({"contract_version": PRODUCT_API_CONTRACT_VERSION, "locked": false});
+
+            // Anonymous and query refusals before any vault call.
+            assert_eq!(get(&mut anonymous, "/api/v1/vault").0, 401);
+            let (status, _, body, _) = get(&mut owner, "/api/v1/vault?x=1");
+            assert_eq!(status, 400);
+            assert_eq!(body, json!({"error": "invalid_query"}));
+
+            // The status read reports the real broker vault lock state and adds
+            // no allowed audit row.
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let (status, _, body, raw) = get(&mut owner, "/api/v1/vault");
+            assert_eq!(status, 200, "{raw}");
+            assert_keys(&body, &["contract_version", "locked"]);
+            assert_eq!(body, locked);
+            assert_eq!(allowed_audit_rows(&audit_path), allowed_before);
+
+            // Body and query validation run before any vault call.
+            for (path, body) in [
+                ("/api/v1/vault/unlock", ""),
+                ("/api/v1/vault/unlock", "not json"),
+                ("/api/v1/vault/unlock", "{}"),
+                ("/api/v1/vault/unlock", "{\"passphrase\":null}"),
+                ("/api/v1/vault/unlock", "{\"passphrase\":7}"),
+                ("/api/v1/vault/unlock", "{\"passphrase\":\"x\",\"extra\":1}"),
+                ("/api/v1/vault/unlock", "{\"passphrase\":\"\"}"),
+                (
+                    "/api/v1/vault/unlock",
+                    &json!({"passphrase": "p".repeat(513)}).to_string(),
+                ),
+                ("/api/v1/vault/unlock", "{\"passphrase\":\"a\\nb\"}"),
+                (
+                    "/api/v1/vault/unlock?x=1",
+                    "{\"passphrase\":\"vault-pass-7Q2\"}",
+                ),
+                ("/api/v1/vault/lock", ""),
+                ("/api/v1/vault/lock", "not json"),
+                ("/api/v1/vault/lock", "{}x"),
+                ("/api/v1/vault/lock", "[]"),
+                ("/api/v1/vault/lock", "{\"x\":1}"),
+                ("/api/v1/vault/lock?x=1", "{}"),
+            ] {
+                let (status, _, value, raw) = post(&mut owner, path, body);
+                assert_eq!(status, 400, "{path} {body} {raw}");
+                let expected = if path.contains('?') {
+                    "invalid_query"
+                } else {
+                    "invalid_body"
+                };
+                assert_eq!(value, json!({"error": expected}), "{path} {body}");
+            }
+            assert_eq!(blocked("invalid_body"), 14);
+            assert_eq!(blocked("invalid_query"), 3);
+            assert_eq!(get(&mut owner, "/api/v1/vault").2, locked);
+
+            // A wrong passphrase is refused with the fixed label, leaves the
+            // vault locked and records one blocked audit row.
+            let (status, _, body, raw) = post(
+                &mut owner,
+                "/api/v1/vault/unlock",
+                "{\"passphrase\":\"wrong-pass\"}",
+            );
+            assert_eq!(status, 400, "{raw}");
+            assert_eq!(body, json!({"error": "vault_unlock_failed"}));
+            assert_eq!(blocked("vault_unlock_failed"), 1);
+            assert_eq!(get(&mut owner, "/api/v1/vault").2, locked);
+
+            // The right passphrase unlocks the real vault.
+            let (status, headers, body, raw) = post(
+                &mut owner,
+                "/api/v1/vault/unlock",
+                &json!({"passphrase": VAULT_PASS}).to_string(),
+            );
+            assert_eq!(status, 200, "{raw}");
+            assert_eq!(body, unlocked);
+            assert_eq!(get(&mut owner, "/api/v1/vault").2, unlocked);
+            assert_eq!(allowed_events("vault_unlocked", "/api/v1/vault/unlock"), 1);
+            assert!(headers.values().all(|value| !value.contains(VAULT_PASS)));
+
+            // Lock and unlock are both audited metadata only.
+            let (status, _, body, raw) = post(&mut owner, "/api/v1/vault/lock", "{}");
+            assert_eq!(status, 200, "{raw}");
+            assert_eq!(body, locked);
+            assert_eq!(get(&mut owner, "/api/v1/vault").2, locked);
+            assert_eq!(allowed_events("vault_locked", "/api/v1/vault/lock"), 1);
+            let (status, _, body, raw) = post(
+                &mut owner,
+                "/api/v1/vault/unlock",
+                &json!({"passphrase": VAULT_PASS}).to_string(),
+            );
+            assert_eq!(status, 200, "{raw}");
+            assert_eq!(body, unlocked);
+            assert_eq!(allowed_events("vault_unlocked", "/api/v1/vault/unlock"), 2);
+
+            // Origin/CSRF: a wrong CSRF token is refused before any effect.
+            let good_csrf = owner.csrf.clone();
+            owner.csrf = "wrong-token".into();
+            let (status, _, _, _) = post(&mut owner, "/api/v1/vault/lock", "{}");
+            assert_eq!(status, 403);
+            assert_eq!(get(&mut owner, "/api/v1/vault").2, unlocked);
+            owner.csrf = good_csrf;
+
+            // A non-owner session is refused with the fixed owner label.
+            let enroll_second = |server: &RunningServer,
+                                 cert_dir: &TempDir,
+                                 owner: &mut TlsClient,
+                                 name: &str|
+             -> TlsClient {
+                let (status, _, body) =
+                    owner.send_raw("POST", "/api/v1/admin/device-enrollments", &[], b"{}");
+                assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+                let token = serde_json::from_slice::<Value>(&body).unwrap()["enrollment_token"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let mut client = connect_tls(server, cert_dir.path(), "localhost");
+                let (status, _, body) = client.send_raw(
+                    "POST",
+                    "/api/v1/auth/enroll",
+                    &[
+                        ("X-Enrollment-Token", token.as_str()),
+                        ("X-Device-Name", name),
+                    ],
+                    b"",
+                );
+                assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                client.cookie = value["cookie_value"].as_str().unwrap().to_string();
+                client.csrf = value["csrf_token"].as_str().unwrap().to_string();
+                client.session_id = value["session_id"].as_str().unwrap().to_string();
+                client
+            };
+            let mut member = enroll_second(&server, &cert_dir, &mut owner, "member-device");
+            let mut fresh = enroll_second(&server, &cert_dir, &mut owner, "fresh-device");
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    member.session_id
+                ));
+            }
+            for (status, _, value, _) in [
+                get(&mut member, "/api/v1/vault"),
+                post(&mut member, "/api/v1/vault/lock", "{}"),
+                post(
+                    &mut member,
+                    "/api/v1/vault/unlock",
+                    "{\"passphrase\":\"x\"}",
+                ),
+            ] {
+                assert_eq!(status, 403);
+                assert_eq!(value, json!({"error": "owner_required"}));
+            }
+            // Each non-owner denial wrote its own `owner_required` blocked row.
+            assert_eq!(blocked("owner_required"), 3);
+
+            // Revoked session: the same read and both writes answer 401 with no
+            // state change; the unlocked state is read back by a fresh owner.
+            let owner_session = owner.session_id.clone();
+            let (status, _, _, _) = post(
+                &mut owner,
+                "/api/v1/auth/revoke-session",
+                &json!({"session_id": owner_session}).to_string(),
+            );
+            assert_eq!(status, 200);
+            let (status, _, _, _) = get(&mut owner, "/api/v1/vault");
+            assert_eq!(status, 401);
+            let (status, _, _, _) = post(&mut owner, "/api/v1/vault/lock", "{}");
+            assert_eq!(status, 401);
+            let (status, _, _, _) = post(
+                &mut owner,
+                "/api/v1/vault/unlock",
+                &json!({"passphrase": VAULT_PASS}).to_string(),
+            );
+            assert_eq!(status, 401);
+            assert_eq!(get(&mut fresh, "/api/v1/vault").2, unlocked);
+            assert_eq!(allowed_events("vault_locked", "/api/v1/vault/lock"), 1);
+            assert_eq!(allowed_events("vault_unlocked", "/api/v1/vault/unlock"), 2);
+
+            // Expired session: the fresh session that just read the unlocked
+            // state expires at the idle TTL and is refused 401 on the same read
+            // and both writes, with the lock state unchanged and no new allowed
+            // audit row (the writes would succeed for an active owner, as above).
+            clock.set(NOW + SESSION_IDLE_TTL_SECONDS + 1);
+            let (status, _, body, _) = get(&mut fresh, "/api/v1/vault");
+            assert_eq!(status, 401);
+            assert_eq!(body, json!({"error": "session expired or revoked"}));
+            let (status, _, body, _) = post(&mut fresh, "/api/v1/vault/lock", "{}");
+            assert_eq!(status, 401);
+            assert_eq!(body, json!({"error": "session expired or revoked"}));
+            let (status, _, body, _) = post(
+                &mut fresh,
+                "/api/v1/vault/unlock",
+                &json!({"passphrase": VAULT_PASS}).to_string(),
+            );
+            assert_eq!(status, 401);
+            assert_eq!(body, json!({"error": "session expired or revoked"}));
+            assert!(!broker.vault_locked());
+            assert_eq!(allowed_events("vault_locked", "/api/v1/vault/lock"), 1);
+            assert_eq!(allowed_events("vault_unlocked", "/api/v1/vault/unlock"), 2);
+
+            // No passphrase or canary reached the audit log.
+            let export = AuditLog::open(&audit_path, Arc::new(impkeeper_core::clock::SystemClock))
+                .unwrap()
+                .export_verified()
+                .unwrap();
+            let export = String::from_utf8(export).unwrap();
+            assert!(!export.contains(VAULT_PASS));
+            assert!(!export.contains(CANARY));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_vault_routes_fail_closed_on_read_only_redaction_and_missing_source() {
+            const VAULT_PASS: &str = "vault-pass-9R4";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let _writer = open_writer(&clock, &db_path, 71);
+            let (server, cert_dir, _audit_dir) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 72))),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            // No vault source attached: the read fails closed with 503 and the
+            // read-only surface refuses both writes with 403.
+            let (status, _, body) = owner.send_raw("GET", "/api/v1/vault", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            for path in ["/api/v1/vault/lock", "/api/v1/vault/unlock"] {
+                let (status, _, body) = owner.send_raw("POST", path, &[], b"{}");
+                assert_eq!(status, 403, "{path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"error": "route_not_allowed"})
+                );
+            }
+
+            // A read-only service serves the status read when a vault source is
+            // attached and keeps refusing both writes.
+            let broker_dir = tempfile::tempdir().unwrap();
+            let broker = vault_broker(broker_dir.path(), &clock, VAULT_PASS);
+            assert!(
+                server.attach_vault(Arc::new(crate::product_api::BrokerVaultSource::new(
+                    Arc::new(broker)
+                )))
+            );
+            let (status, _, body) = owner.send_raw("GET", "/api/v1/vault", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"contract_version": PRODUCT_API_CONTRACT_VERSION, "locked": true})
+            );
+            for path in ["/api/v1/vault/lock", "/api/v1/vault/unlock"] {
+                let (status, _, body) = owner.send_raw("POST", path, &[], b"{}");
+                assert_eq!(status, 403, "{path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"error": "route_not_allowed"})
+                );
+            }
+
+            // A redactor that would change the two-key body fails closed before
+            // any effect: the vault stays locked and no audit row is allowed.
+            let redacted_dir = tempfile::tempdir().unwrap();
+            let redacted_db = redacted_dir.path().join("product.sqlite");
+            let _writer = open_writer(&clock, &redacted_db, 73);
+            let (redacted, redacted_certs, _redacted_audit) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(open_writer(
+                    &clock,
+                    &redacted_db,
+                    74,
+                ))),
+                &["locked"],
+                vec!["project-a".into()],
+                false,
+            );
+            let redacted_broker_dir = tempfile::tempdir().unwrap();
+            let redacted_broker =
+                Arc::new(vault_broker(redacted_broker_dir.path(), &clock, VAULT_PASS));
+            let redacted_handle = Arc::clone(&redacted_broker);
+            assert!(
+                redacted.attach_vault(Arc::new(crate::product_api::BrokerVaultSource::new(
+                    redacted_broker
+                )))
+            );
+            let mut redacted_owner = connect_tls(&redacted, redacted_certs.path(), "localhost");
+            redacted_owner.enroll();
+            for (method, path, payload) in [
+                ("GET", "/api/v1/vault", ""),
+                ("POST", "/api/v1/vault/lock", "{}"),
+                (
+                    "POST",
+                    "/api/v1/vault/unlock",
+                    "{\"passphrase\":\"vault-pass-9R4\"}",
+                ),
+            ] {
+                let (status, _, body) =
+                    redacted_owner.send_raw(method, path, &[], payload.as_bytes());
+                assert_eq!(status, 503, "{method} {path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"error": "source_unavailable"})
+                );
+            }
+            // The refused unlock left the vault locked: the broker state is
+            // read directly from the served broker.
+            assert!(redacted_handle.vault_locked());
+            redacted.shutdown();
+            server.shutdown();
         }
 
         #[test]

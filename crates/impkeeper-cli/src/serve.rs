@@ -22,8 +22,8 @@ use impkeeper_security::enrollment_store::{
 };
 use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_security::product_api::{
-    ApprovalStoreSource, ProductApprovalSource, ProductControlSource, ProductDataSource,
-    StorageProductControl, StorageProductData,
+    ApprovalStoreSource, BrokerVaultSource, ProductApprovalSource, ProductControlSource,
+    ProductDataSource, StorageProductControl, StorageProductData,
 };
 use impkeeper_security::remote::{
     BindMode, RemoteConfig, TlsConfig, start_server_with_product_api,
@@ -1013,6 +1013,14 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             // The doctor report is the CLI's own `doctor` (ADR 0196).
             if !server.attach_doctor(Arc::new(ApiDoctor::new(args.db.clone()))) {
                 return Err("product API startup failed: doctor".into());
+            }
+            // The contract-version-30 vault controls serve the broker's own
+            // vault lock state (ADR 0213); an instance without a provider route
+            // keeps answering `503 source_unavailable` on those routes.
+            if let Some(broker) = &route_broker
+                && !server.attach_vault(Arc::new(BrokerVaultSource::new(Arc::clone(broker))))
+            {
+                return Err("product API startup failed: vault".into());
             }
             // Setup writes run the CLI's own setup code (ADR 0194).
             if options.write_enabled {
