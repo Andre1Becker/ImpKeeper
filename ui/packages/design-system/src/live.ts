@@ -377,6 +377,7 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   invalid_query: { status: 400, kind: 'protocol' },
   invalid_body: { status: 400, kind: 'protocol' },
   'malformed json': { status: 400, kind: 'protocol' },
+  adaptive_task_recommendation: { status: 400, kind: 'protocol' },
   task_already_exists: { status: 409, kind: 'protocol' },
   version_conflict: { status: 409, kind: 'protocol' },
   invalid_transition: { status: 409, kind: 'protocol' },
@@ -796,6 +797,8 @@ export function liveErrorLabel(error: string): string {
     case 'invalid_body':
     case 'malformed json':
       return 'Request body rejected';
+    case 'adaptive_task_recommendation':
+      return 'Recommendation preview refused for these inputs (for example an ineligible manual selection)';
     case 'task_already_exists':
       return 'Task already exists';
     case 'version_conflict':

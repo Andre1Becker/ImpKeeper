@@ -101,6 +101,7 @@ import { LiveDevices } from './LiveDevices';
 import { LiveVault } from './LiveVault';
 import { LiveQuotaUsage } from './LiveQuotaUsage';
 import { LiveAnalytics } from './LiveAnalytics';
+import { LiveRecommendation } from './LiveRecommendation';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveSetupNotice } from './LiveSetupNotice';
 import { LiveTaskListSection } from './LiveTaskListSection';
@@ -444,8 +445,12 @@ export function LiveWorkspace({
   const sessionFetch = useCallback<typeof fetch>(
     async (input, init) => {
       const epoch = sessionEpochRef.current;
-      // Every write is a POST; the setup review is a POST that writes no setup state.
-      const write = init?.method === 'POST' && !String(input).endsWith('/api/v1/setup/review');
+      // Every write is a POST; the setup review and the recommendation preview are POSTs that write
+      // nothing (the preview makes no provider call and changes no state).
+      const target = String(input);
+      const readOnlyPost =
+        target.endsWith('/api/v1/setup/review') || target.endsWith('/recommendation/preview');
+      const write = init?.method === 'POST' && !readOnlyPost;
       if (write) {
         openWritesRef.current += 1;
       }
@@ -2810,6 +2815,16 @@ export function LiveWorkspace({
                   </p>
                 ) : null}
               </section>
+              {csrfToken !== null && connectedProject !== null ? (
+                <LiveRecommendation
+                  key={`recommendation:${sessionId}:${connectedProject}`}
+                  apiBase={base}
+                  project={connectedProject}
+                  taskId={taskIdInput}
+                  csrfToken={csrfToken}
+                  fetchImpl={sessionFetch}
+                />
+              ) : null}
             </LiveChatCentre>
           }
           right={

@@ -6852,4 +6852,631 @@ describe('session response contract', () => {
     );
     expect(posts).toHaveLength(1);
   });
+
+  function recommendationRecord(taskId: string, overrides: Record<string, unknown> = {}) {
+    return {
+      contract_version: 3,
+      recommendation_version: 1,
+      task_id: taskId,
+      workload_class: 'unknown',
+      basis: 'rule_based',
+      evidence_class: 'unknown',
+      route_mode: 'automatic',
+      outcome: 'recommended',
+      selection_source: 'recommendation',
+      manual_selection_wins: true,
+      recommended: {
+        provider: 'anthropic',
+        account_id: 'acct-a',
+        model: 'model-b',
+        model_version: 'v1',
+        effort: 'medium',
+        route_class: 'official',
+        reason: 'rule_automatic_preference',
+        effort_rationale: 'configured_route_effort',
+      },
+      manual_selection: null,
+      alternates: [
+        {
+          rank: 2,
+          provider: 'mistral',
+          account_id: 'acct-a',
+          model: 'model-c',
+          model_version: 'v1',
+          effort: 'medium',
+          route_class: 'official',
+          quality_tier: 4,
+          cost_micros: 200,
+          quota_stage: 'normal',
+        },
+      ],
+      excluded: [
+        {
+          provider: 'deepseek',
+          account_id: 'acct-a',
+          model: 'model-d',
+          model_version: 'v1',
+          effort: 'medium',
+          route_class: 'official',
+          reasons: ['consent_required'],
+        },
+      ],
+      estimated_cost_micros: null,
+      estimated_tokens: null,
+      estimate_evidence_class: 'unknown',
+      ...overrides,
+    };
+  }
+
+  function recommendationResponse(taskId: string, overrides: Record<string, unknown> = {}) {
+    return {
+      contract_version: 32,
+      project_id: golden.project_id,
+      recommendation: recommendationRecord(taskId, overrides),
+    };
+  }
+
+  function recommendationInputs() {
+    return JSON.stringify({
+      strategy_enabled: true,
+      candidates: [],
+      requirements: {
+        route_mode: 'automatic',
+        policy: 'standard',
+        local_only: false,
+        allowed_providers: [],
+        pinned_provider: null,
+        pinned_model: null,
+        requires_tools: false,
+        requires_structured: false,
+        min_context_tokens: 0,
+        budget_remaining_micros: 600,
+        paid_fallback_authorized: false,
+      },
+    });
+  }
+
+  function selectionValues() {
+    return {
+      provider: (screen.getByTestId('live-recommendation-provider') as HTMLInputElement).value,
+      model: (screen.getByTestId('live-recommendation-model') as HTMLInputElement).value,
+      effort: (screen.getByTestId('live-recommendation-effort') as HTMLSelectElement).value,
+    };
+  }
+
+  it('mounts the composer recommendation panel and previews only on an explicit action without changing the selection', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const previewCalls: Call[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+        previewCalls.push({ url, init });
+        return jsonResponse(200, recommendationResponse('task-preview-1'));
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const taskPane = screen.getByRole('group', { name: 'Task workspace' });
+    expect(taskPane.contains(screen.getByRole('region', { name: 'Composer recommendation' }))).toBe(
+      true,
+    );
+    expect(screen.getByTestId('live-recommendation-empty').textContent).toBe(
+      'No recommendation preview loaded.',
+    );
+    expect(screen.getByTestId('live-recommendation-accept')).toHaveProperty('disabled', true);
+    expect(previewCalls).toHaveLength(0);
+    // Editing the task id, goal or draft never previews.
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-preview-1' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.change(screen.getByTestId('live-draft'), {
+      target: { value: 'draft: investigate failing test' },
+    });
+    await settle();
+    expect(previewCalls).toHaveLength(0);
+
+    fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+      target: { value: recommendationInputs() },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(previewCalls).toHaveLength(1);
+    expect(previewCalls[0]!.url).toBe(
+      `/api/v1/projects/${golden.project_id}/recommendation/preview`,
+    );
+    expect(previewCalls[0]!.init.method).toBe('POST');
+    expect(previewCalls[0]!.init.credentials).toBe('same-origin');
+    expect(previewCalls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': CSRF,
+    });
+    const body = JSON.parse(String(previewCalls[0]!.init.body)) as Record<string, unknown>;
+    expect(body.task_id).toBe('task-preview-1');
+    expect(Object.hasOwn(body, 'manual_selection')).toBe(false);
+    expect(Object.keys(body).sort()).toEqual([
+      'candidates',
+      'requirements',
+      'strategy_enabled',
+      'task_id',
+    ]);
+
+    expect(screen.getByTestId('live-recommendation-recommended').textContent).toContain(
+      'anthropic',
+    );
+    expect(screen.getByTestId('live-recommendation-recommended').textContent).toContain('model-b');
+    expect(screen.getByTestId('live-recommendation-recommended-effort').textContent).toBe('medium');
+    expect(screen.getByTestId('live-recommendation-reason').textContent).toContain(
+      'Automatic preference (rule_automatic_preference)',
+    );
+    expect(screen.getByTestId('live-recommendation-effort-rationale').textContent).toContain(
+      'Configured route effort (configured_route_effort)',
+    );
+    expect(screen.getByTestId('live-recommendation-basis').textContent).toContain(
+      'Rule based (rule_based)',
+    );
+    expect(screen.getByTestId('live-recommendation-evidence').textContent).toContain(
+      'Unknown (unknown)',
+    );
+    expect(screen.getByTestId('live-recommendation-route-mode').textContent).toContain(
+      'Route mode: automatic',
+    );
+    expect(screen.getByTestId('live-recommendation-selection-source').textContent).toContain(
+      'Recommendation (recommendation)',
+    );
+    expect(screen.getByTestId('live-recommendation-cost').textContent).toBe(
+      'Estimated cost: Unknown',
+    );
+    expect(screen.getByTestId('live-recommendation-tokens').textContent).toBe(
+      'Estimated tokens: Unknown',
+    );
+    expect(screen.getByTestId('live-recommendation-estimate-evidence').textContent).toContain(
+      'Unknown (unknown)',
+    );
+    expect(screen.getByTestId('live-recommendation-report').textContent).not.toContain(
+      'Estimated cost: 0',
+    );
+    expect(screen.getByTestId('live-recommendation-report').textContent).not.toContain(
+      'Estimated tokens: 0',
+    );
+    expect(screen.getByTestId('live-recommendation-alternate-2').textContent).toContain(
+      'mistral/model-c',
+    );
+    expect(screen.getByTestId('live-recommendation-alternate-2').textContent).toContain(
+      'quota stage normal',
+    );
+    expect(screen.getByTestId('live-recommendation-excluded-row').textContent).toContain(
+      'deepseek/model-d',
+    );
+    expect(screen.getByTestId('live-recommendation-excluded-row').textContent).toContain(
+      'consent_required',
+    );
+    expect(screen.getByTestId('live-recommendation-status').textContent).toContain(
+      'Nothing was selected or sent.',
+    );
+    // The preview answer alone never changes the composer selection.
+    expect(selectionValues()).toEqual({ provider: '', model: '', effort: '' });
+    expect(screen.getByTestId('live-recommendation-accept')).toHaveProperty('disabled', false);
+  });
+
+  it('accepts a recommendation only on click, manual override wins and an ineligible manual selection is refused', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const previewCalls: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> =
+      [];
+    const submitCalls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        previewCalls.push({ url, init, body });
+        const manual = body.manual_selection as
+          { provider: string; model: string; effort?: string } | undefined;
+        if (manual?.provider === 'unknown') {
+          return jsonResponse(400, { error: 'adaptive_task_recommendation' });
+        }
+        if (manual?.provider === 'mistral') {
+          return jsonResponse(
+            200,
+            recommendationResponse('task-gamma', {
+              selection_source: 'manual_selection',
+              manual_selection: { provider: 'mistral', model: 'model-c', effort: 'high' },
+            }),
+          );
+        }
+        return jsonResponse(200, recommendationResponse('task-gamma'));
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`) && init.method === 'POST') {
+        submitCalls.push({ url, init });
+        return jsonResponse(201, golden.write.submit_created!.body);
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+      target: { value: recommendationInputs() },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(previewCalls).toHaveLength(1);
+    expect(selectionValues()).toEqual({ provider: '', model: '', effort: '' });
+
+    fireEvent.click(screen.getByTestId('live-recommendation-accept'));
+    await settle();
+    expect(selectionValues()).toEqual({
+      provider: 'anthropic',
+      model: 'model-b',
+      effort: 'medium',
+    });
+    expect(previewCalls).toHaveLength(1);
+    expect(submitCalls).toHaveLength(0);
+    expect(screen.getByTestId('live-recommendation-status').textContent).toContain(
+      'Composer selection filled with anthropic/model-b (effort medium). No request was sent.',
+    );
+
+    // Manual override to an ineligible selection is sent as manual_selection
+    // and refused; the composer selection stays as typed.
+    fireEvent.change(screen.getByTestId('live-recommendation-provider'), {
+      target: { value: 'unknown' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-model'), {
+      target: { value: 'model-x' },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(previewCalls).toHaveLength(2);
+    expect(previewCalls[1]!.body.manual_selection).toEqual({
+      provider: 'unknown',
+      model: 'model-x',
+      effort: 'medium',
+    });
+    expect(screen.getByTestId('live-recommendation-error').textContent).toContain(
+      'The service refused the recommendation preview for these inputs, for example an ineligible manual selection. The composer selection is unchanged.',
+    );
+    expect(selectionValues()).toEqual({ provider: 'unknown', model: 'model-x', effort: 'medium' });
+    expect(screen.getByTestId('live-recommendation-stale')).toBeTruthy();
+
+    // An eligible manual override wins; the advisory pick stays visible.
+    fireEvent.change(screen.getByTestId('live-recommendation-provider'), {
+      target: { value: 'mistral' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-model'), {
+      target: { value: 'model-c' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-effort'), {
+      target: { value: 'high' },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(previewCalls).toHaveLength(3);
+    expect(previewCalls[2]!.body.manual_selection).toEqual({
+      provider: 'mistral',
+      model: 'model-c',
+      effort: 'high',
+    });
+    expect(screen.queryByTestId('live-recommendation-error')).toBeNull();
+    expect(screen.queryByTestId('live-recommendation-stale')).toBeNull();
+    expect(screen.getByTestId('live-recommendation-selection-source').textContent).toContain(
+      'Manual selection (manual_selection)',
+    );
+    expect(screen.getByTestId('live-recommendation-manual').textContent).toContain(
+      'mistral/model-c',
+    );
+    expect(screen.getByTestId('live-recommendation-manual').textContent).toContain('effort high');
+    expect(screen.getByTestId('live-recommendation-recommended').textContent).toContain(
+      'anthropic',
+    );
+
+    // Task submission keeps its exact {task_id, goal} body and never sends the
+    // composer selection.
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(submitCalls).toHaveLength(1);
+    const submitBody = JSON.parse(String(submitCalls[0]!.init.body)) as Record<string, unknown>;
+    expect(submitBody).toEqual({ task_id: 'task-gamma', goal: 'inspect the failing report' });
+    expect(Object.keys(submitBody).sort()).toEqual(['goal', 'task_id']);
+    expect(previewCalls).toHaveLength(3);
+    expect(selectionValues()).toEqual({ provider: 'mistral', model: 'model-c', effort: 'high' });
+  });
+
+  it('renders no-candidate, failed, foreign and malformed answers without changing the selection', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const answers: unknown[] = [
+      jsonResponse(
+        200,
+        recommendationResponse('task-preview-1', {
+          outcome: 'no_candidate',
+          recommended: null,
+          alternates: [],
+          selection_source: 'none',
+        }),
+      ),
+      jsonResponse(403, { error: 'owner_required' }),
+      jsonResponse(503, { error: 'source_unavailable' }),
+      jsonResponse(200, { ...recommendationResponse('task-preview-1'), project_id: 'project-b' }),
+      jsonResponse(200, {
+        contract_version: 32,
+        project_id: golden.project_id,
+      }),
+      jsonResponse(400, { error: 'adaptive_task_recommendation' }),
+      jsonResponse(
+        200,
+        recommendationResponse('task-preview-1', {
+          estimated_cost_micros: 1500,
+          estimated_tokens: 0,
+          estimate_evidence_class: 'preliminary',
+        }),
+      ),
+    ];
+    let previewCalls = 0;
+    const submitCalls: Call[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+        const answer = answers[previewCalls];
+        previewCalls += 1;
+        return answer;
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`) && init.method === 'POST') {
+        submitCalls.push({ url, init });
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-preview-1' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+      target: { value: recommendationInputs() },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-provider'), {
+      target: { value: 'anthropic' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-model'), {
+      target: { value: 'model-b' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-effort'), {
+      target: { value: 'medium' },
+    });
+    const initialSelection = { provider: 'anthropic', model: 'model-b', effort: 'medium' };
+    const preview = async () => {
+      fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+      await settle();
+    };
+
+    await preview();
+    expect(screen.getByTestId('live-recommendation-no-candidate').textContent).toContain(
+      'No candidate is eligible for these inputs',
+    );
+    expect(screen.queryByTestId('live-recommendation-recommended')).toBeNull();
+    expect(screen.getByTestId('live-recommendation-excluded-row').textContent).toContain(
+      'consent_required',
+    );
+    expect(screen.getByTestId('live-recommendation-accept')).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('live-recommendation-status').textContent).toContain(
+      'no candidate is eligible',
+    );
+    expect(selectionValues()).toEqual(initialSelection);
+
+    const failures: Array<[number, string]> = [
+      [2, 'Only the owner session can request a recommendation preview.'],
+      [3, 'The service cannot answer a recommendation preview now.'],
+      [4, 'The service sent an unexpected recommendation answer.'],
+      [5, 'The service sent an unexpected recommendation answer.'],
+      [
+        6,
+        'The service refused the recommendation preview for these inputs, for example an ineligible manual selection. The composer selection is unchanged.',
+      ],
+    ];
+    for (const [expectedCalls, message] of failures) {
+      await preview();
+      expect(previewCalls).toBe(expectedCalls);
+      expect(screen.getByTestId('live-recommendation-error').textContent).toContain(message);
+      expect(selectionValues()).toEqual(initialSelection);
+    }
+
+    await preview();
+    expect(previewCalls).toBe(7);
+    expect(screen.queryByTestId('live-recommendation-error')).toBeNull();
+    expect(screen.queryByTestId('live-recommendation-stale')).toBeNull();
+    expect(screen.getByTestId('live-recommendation-cost').textContent).toBe('Estimated cost: 1500');
+    expect(screen.getByTestId('live-recommendation-tokens').textContent).toBe(
+      'Estimated tokens: 0',
+    );
+    expect(screen.getByTestId('live-recommendation-estimate-evidence').textContent).toContain(
+      'Preliminary (preliminary)',
+    );
+    expect(selectionValues()).toEqual(initialSelection);
+    expect(submitCalls).toHaveLength(0);
+  });
+
+  it('clears a shown recommendation when the composer task id changes', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+        return jsonResponse(200, recommendationResponse('task-preview-1'));
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-preview-1' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+      target: { value: recommendationInputs() },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(screen.getByTestId('live-recommendation-recommended')).toBeTruthy();
+    expect(screen.getByTestId('live-recommendation-accept')).toHaveProperty('disabled', false);
+
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-preview-2' },
+    });
+    await settle();
+    expect(screen.queryByTestId('live-recommendation-report')).toBeNull();
+    expect(screen.queryByTestId('live-recommendation-recommended')).toBeNull();
+    expect(screen.getByTestId('live-recommendation-empty').textContent).toBe(
+      'No recommendation preview loaded.',
+    );
+    expect(screen.getByTestId('live-recommendation-accept')).toHaveProperty('disabled', true);
+    expect(screen.queryByTestId('live-recommendation-status')).toBeNull();
+    expect(screen.queryByTestId('live-recommendation-error')).toBeNull();
+    expect(selectionValues()).toEqual({ provider: '', model: '', effort: '' });
+  });
+
+  it('fills the effort selector with Not set when the accepted pick carries no effort', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+        return jsonResponse(
+          200,
+          recommendationResponse('task-preview-1', {
+            recommended: {
+              provider: 'anthropic',
+              account_id: 'acct-a',
+              model: 'model-b',
+              model_version: 'v1',
+              effort: null,
+              route_class: 'official',
+              reason: 'rule_automatic_preference',
+              effort_rationale: 'effort_unknown',
+            },
+          }),
+        );
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-preview-1' },
+    });
+    fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+      target: { value: recommendationInputs() },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+    await settle();
+    expect(screen.getByTestId('live-recommendation-recommended-effort').textContent).toBe(
+      'not set',
+    );
+    expect(screen.getByTestId('live-recommendation-effort-rationale').textContent).toContain(
+      'Effort unknown (effort_unknown)',
+    );
+    // A previously selected effort proves Accept sets the selector to Not set.
+    fireEvent.change(screen.getByTestId('live-recommendation-effort'), {
+      target: { value: 'high' },
+    });
+    fireEvent.click(screen.getByTestId('live-recommendation-accept'));
+    await settle();
+    expect(selectionValues()).toEqual({ provider: 'anthropic', model: 'model-b', effort: '' });
+    expect(screen.getByTestId('live-recommendation-status').textContent).toContain(
+      'Composer selection filled with anthropic/model-b (effort not set). No request was sent.',
+    );
+  });
+
+  it.each([
+    [
+      'a 503 source_unavailable preview answer',
+      () => jsonResponse(503, { error: 'source_unavailable' }),
+    ],
+    ['a preview transport failure', () => Promise.reject(new TypeError('offline'))],
+  ])(
+    'does not report an unknown write outcome after %s and a later session end',
+    async (_name, preview) => {
+      const harness = apiHarness(() => streamResponse([], true));
+      const previewCalls: Call[] = [];
+      const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+        if (url.endsWith(`/projects/${golden.project_id}/recommendation/preview`)) {
+          previewCalls.push({ url, init });
+          return preview();
+        }
+        if (url.endsWith('/approvals')) {
+          return jsonResponse(401, REVOKED);
+        }
+        return harness.fetchImpl(url, init);
+      }) as unknown as typeof fetch;
+      render(
+        <LiveWorkspace
+          storage={memoryStorage()}
+          fetchImpl={fetchImpl}
+          sleepImpl={async () => {}}
+          initialProject={golden.project_id}
+        />,
+      );
+      connectForm();
+      await settle();
+      fireEvent.change(screen.getByTestId('live-task-id-input'), {
+        target: { value: 'task-preview-1' },
+      });
+      fireEvent.change(screen.getByTestId('live-recommendation-inputs'), {
+        target: { value: recommendationInputs() },
+      });
+      fireEvent.click(screen.getByTestId('live-recommendation-preview'));
+      await settle();
+      expect(previewCalls).toHaveLength(1);
+      expect(screen.getByTestId('live-recommendation-error')).toBeTruthy();
+      expect(screen.queryByTestId('live-session-ended')).toBeNull();
+
+      fireEvent.click(screen.getByTestId('live-approval-load'));
+      await settle();
+      expect(screen.getByTestId('live-session-ended').textContent).toContain(
+        'Session expired or revoked',
+      );
+      expect(screen.getByTestId('live-session-ended').textContent).not.toContain(
+        'outcome of a write sent before the session ended is unknown',
+      );
+    },
+  );
 });
