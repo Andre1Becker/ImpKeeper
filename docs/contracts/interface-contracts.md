@@ -1,8 +1,8 @@
 # Interface contracts
 
-The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
+The interface contract is version 63 and the live product API mirror is version 30 (see the field table below). [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet.
 
-**Interface contract 63 (2026-12-31):** the live view binds the read-only project quota usage in a `LiveQuotaUsage` inspector panel loaded on demand through `listLiveQuotaUsage` over the [contract-version-10 quota-usage route](product-api-contracts.md#get-apiv1projectsprojectquota-usage-contract-version-10), labels preserved and `unknown` never shown as `0`; the live product API mirror stays version 30 (beta U4 partial).
+**Interface contract 63 (2026-12-31):** the live view binds the read-only project quota usage in a `LiveQuotaUsage` inspector panel loaded on demand through `listLiveQuotaUsage` over the [contract-version-10 quota-usage route](product-api-contracts.md#get-apiv1projectsprojectquota-usage-contract-version-10), labels preserved and `unknown` never shown as `0`; the live product API mirror stays version 30 (beta U4 partial: accepted 2026-12-31 with fixture/loopback evidence, implementation `4956e885`, CI run 52969195496).
 
 **Interface contract 62 (2026-12-31, [ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):** the live view binds the vault status and lock/unlock controls in a `LiveVault` panel with explicit confirmation and a masked passphrase; the live product API mirror is version 30.
 
@@ -42,7 +42,7 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 | Interface contract | `UI_CONTRACT_VERSION = 63` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 30` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 63, 2026-12-31: live quota-usage read-only panel in the inspector; live product API mirror stays 30 (beta U4 partial) |
+| Latest change | Version 63, 2026-12-31: live quota-usage read-only panel in the inspector; live product API mirror stays 30; accepted partial (implementation `4956e885`, CI run 52969195496) |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
