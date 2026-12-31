@@ -14,4 +14,4 @@
 - [Result](evidence/WP12/records-02.md)
 - [Evidence by topic](evidence/WP12-interface-slices.md)
 - [Cross-link — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; WP13 lead, accepted with fixture/loopback evidence)](evidence/WP13/records-05.md)
-- [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2; WP04 lead, interface mirror only, live-view diff rendering open)](evidence/WP04/records-03.md)
+- [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead, interface mirror only, live-view diff replay open)](evidence/WP04/records-03.md)

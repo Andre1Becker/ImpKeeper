@@ -1,6 +1,6 @@
 # ADR 0212 — Bounded redacted file-change diffs are derived from the stored preimage and the digest-verified worktree file
 
-- Status: accepted (standing owner approval)
+- Status: accepted partial (standing owner approval; implemented `e2861bfc`, CI run [52942682750](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52942682750); live-view diff replay open)
 - Decision scope: WP04/WP13/WP12 beta U2; product API contract 29, interface contract 61; no schema change
 
 ## Context
