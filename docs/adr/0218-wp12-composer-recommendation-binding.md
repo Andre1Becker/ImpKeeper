@@ -1,6 +1,6 @@
 # ADR 0218 — Composer binding of the D11 recommendation preview with explicit accept, override and no silent model change
 
-- Status: proposed (standing owner approval for beta U6; implementation pending)
+- Status: accepted partial 2026-12-31 (standing owner approval for beta U6; fixture/loopback evidence; implementation `703555b7`, CI run 53051047306)
 - Decision scope: WP12/WP13 beta U6 continued; interface contract 67; product API contract 32, adaptive routing contract 3, SQLite schema 51 and all other contracts unchanged
 
 ## Context
