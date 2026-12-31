@@ -1,6 +1,6 @@
 # ADR 0213 — Live vault lock/unlock reuses the WP02 broker vault behind an owner-only product API control surface
 
-- Status: proposed (standing owner approval; beta U3 partial slice — live grant binding open)
+- Status: accepted partial (standing owner approval; implemented `a035fffd`, CI run [52957335043](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52957335043); live grant UI binding open)
 - Decision scope: WP13/WP12/WP02 beta U3; product API contract 30, interface contract 62; no schema change
 
 ## Context

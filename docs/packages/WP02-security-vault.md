@@ -15,5 +15,5 @@
 - [Emergency stop bound to the grant store in use (beta B2)](evidence/WP02/records-04.md)
 - [Certificate rotation and paired sessions (beta B4)](evidence/WP02/records-05.md)
 - [B5 phone lab browser origin (Q2a)](evidence/WP02/evidence-06.md)
-- [Cross-link — U3 live vault lock/unlock over the WP02 broker vault (beta U3 partial; WP13 lead, reuses the accepted vault and broker lock state)](evidence/WP13/records-06.md)
+- [Cross-link — U3 live vault lock/unlock over the WP02 broker vault (beta U3 partial accepted; WP13 lead, reuses the accepted vault and broker lock state)](evidence/WP13/records-06.md)
 - [Evidence by topic](evidence/WP02-security-vault-slices.md)
