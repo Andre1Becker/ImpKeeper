@@ -1,6 +1,8 @@
 # B5 phone lab browser origin (Q2a)
 
-Status: Implemented and independently reviewed; remote CI pending. The owner handed off the previously untracked B5 starter; the original checkout is not modified.
+Status: Accepted under standing owner approval for Q2a only. The owner handed off the previously untracked B5 starter; the original checkout is not modified.
+
+Implementation: `571f701cc025e450c63ced253784cd71582eca21` ([PR #53](https://github.com/Andre1Becker/ImpKeeper/pull/53)). [CI #52914975658](https://github.com/Andre1Becker/ImpKeeper/actions/runs/52914975658) succeeded on that commit: `commit-policy`, `desktop`, `checks`, and `ui`.
 
 Scope: Publish the handed-off starter with the HTTPS origin form used by browsers. Keep the listener address explicit. Change only the starter, focused Python tests and the quality-plan/WP02 evidence. No server policy, CSRF, revocation semantics, shutdown cleanup (Q2b), external providers or live devices.
 
