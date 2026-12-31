@@ -33,6 +33,10 @@
 //! backing) into the fixed approval summary and decision boundary.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -43,6 +47,10 @@ use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_storage::Database;
 use impkeeper_storage::ExtensionOverviewRecord;
+use impkeeper_storage::FileChange;
+use impkeeper_storage::FileChangeKind;
+use impkeeper_storage::FileChangeState;
+use impkeeper_storage::MAX_FILE_CHANGE_BYTES;
 use impkeeper_storage::RouteScopeSettingDraft;
 use impkeeper_storage::db::{ReplayOutcome, Task};
 use impkeeper_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
@@ -56,6 +64,7 @@ use impkeeper_storage::route_policy::RouteScopeSetting;
 use impkeeper_storage::setup::SETUP_STEPS;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::approvals::{
     Approval, ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore,
@@ -64,7 +73,27 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 28;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 29;
+/// Contract-version-29 bounded file-change diff limits
+/// ([ADR 0212](../adr/0212-wp04-bounded-file-change-diff-route.md)).
+pub const PRODUCT_FILE_DIFF_MAX_SOURCE_LINES: usize = 2048;
+pub const PRODUCT_FILE_DIFF_MAX_CELLS: usize = 1_000_000;
+pub const PRODUCT_FILE_DIFF_MAX_LINES: usize = 200;
+pub const PRODUCT_FILE_DIFF_MAX_BYTES: usize = 16384;
+pub const PRODUCT_FILE_DIFF_MAX_LINE_BYTES: usize = 512;
+pub const PRODUCT_FILE_DIFF_CONTEXT_LINES: usize = 3;
+pub const PRODUCT_FILE_DIFF_RESPONSE_KEYS: [&str; 9] = [
+    "contract_version",
+    "project_id",
+    "task_id",
+    "change_id",
+    "rel_path",
+    "kind",
+    "state",
+    "lines",
+    "truncated",
+];
+pub const PRODUCT_FILE_DIFF_LINE_KEYS: [&str; 2] = ["kind", "text"];
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -120,6 +149,320 @@ pub fn passes_redaction(redactor: &Redactor, value: &Value) -> bool {
     redactor
         .redact_json(value)
         .is_ok_and(|redacted| redacted == *value)
+}
+
+/// One bounded line of a file-change diff. `kind` is `context`, `add`,
+/// `remove` or `hunk`; the text is untrusted and never interpreted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductFileDiffLine {
+    pub kind: &'static str,
+    pub text: String,
+}
+
+/// Contract-version-29 bounded redacted diff of one applied file change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductFileDiff {
+    pub project_id: String,
+    pub task_id: String,
+    pub change_id: String,
+    pub rel_path: String,
+    pub kind: &'static str,
+    pub state: &'static str,
+    pub lines: Vec<ProductFileDiffLine>,
+    pub truncated: bool,
+}
+
+impl ProductFileDiff {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "project_id": self.project_id,
+            "task_id": self.task_id,
+            "change_id": self.change_id,
+            "rel_path": self.rel_path,
+            "kind": self.kind,
+            "state": self.state,
+            "lines": self
+                .lines
+                .iter()
+                .map(|line| json!({"kind": line.kind, "text": line.text}))
+                .collect::<Vec<_>>(),
+            "truncated": self.truncated,
+        })
+    }
+}
+
+fn valid_file_change_diff_id(change_id: &str) -> bool {
+    !change_id.is_empty()
+        && change_id.len() <= 64
+        && change_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+fn file_change_kind_str(kind: FileChangeKind) -> &'static str {
+    match kind {
+        FileChangeKind::Create => "create",
+        FileChangeKind::Replace => "replace",
+        FileChangeKind::Delete => "delete",
+    }
+}
+
+fn read_applied_post_image(change: &FileChange) -> Result<Vec<u8>, ProductDataError> {
+    let target = crate::paths::confine_file(Path::new(&change.root), &change.rel_path)
+        .map_err(|_| ProductDataError::ResultUnsupported)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&target.path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ProductDataError::ResultUnsupported
+            } else {
+                ProductDataError::Unavailable
+            }
+        })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_CHANGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ProductDataError::Unavailable)?;
+    if bytes.len() > MAX_FILE_CHANGE_BYTES {
+        return Err(ProductDataError::ResultUnsupported);
+    }
+    if change.post_digest.as_deref() != Some(&hex::encode(Sha256::digest(&bytes))) {
+        return Err(ProductDataError::ResultUnsupported);
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Equal,
+    Delete,
+    Insert,
+}
+
+fn split_diff_lines(input: &str) -> Vec<&str> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = input.split('\n').collect();
+    if input.ends_with('\n') {
+        lines.pop();
+    }
+    lines
+}
+
+fn push_diff_line(
+    out: &mut Vec<ProductFileDiffLine>,
+    bytes: &mut usize,
+    kind: &'static str,
+    text: &str,
+) -> bool {
+    if out.len() >= PRODUCT_FILE_DIFF_MAX_LINES
+        || bytes.saturating_add(text.len()) > PRODUCT_FILE_DIFF_MAX_BYTES
+    {
+        return false;
+    }
+    *bytes += text.len();
+    out.push(ProductFileDiffLine {
+        kind,
+        text: text.to_string(),
+    });
+    true
+}
+
+/// Bounded unified line diff with three context lines per hunk. Content that
+/// cannot be bounded is refused whole (`ResultUnsupported`); output that hits
+/// the line or byte bound stops before the next line and reports truncation.
+fn bounded_line_diff(
+    before: &str,
+    after: &str,
+) -> Result<(Vec<ProductFileDiffLine>, bool), ProductDataError> {
+    let old = split_diff_lines(before);
+    let new = split_diff_lines(after);
+    if old.len() > PRODUCT_FILE_DIFF_MAX_SOURCE_LINES
+        || new.len() > PRODUCT_FILE_DIFF_MAX_SOURCE_LINES
+    {
+        return Err(ProductDataError::ResultUnsupported);
+    }
+    if old
+        .iter()
+        .chain(new.iter())
+        .any(|line| line.len() > PRODUCT_FILE_DIFF_MAX_LINE_BYTES)
+    {
+        return Err(ProductDataError::ResultUnsupported);
+    }
+    let mut prefix = 0;
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old.len() - prefix
+        && suffix < new.len() - prefix
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+    if old_mid.len().saturating_mul(new_mid.len()) > PRODUCT_FILE_DIFF_MAX_CELLS {
+        return Err(ProductDataError::ResultUnsupported);
+    }
+    let rows = old_mid.len() + 1;
+    let cols = new_mid.len() + 1;
+    let mut table = vec![0u32; rows * cols];
+    for i in (0..old_mid.len()).rev() {
+        for j in (0..new_mid.len()).rev() {
+            table[i * cols + j] = if old_mid[i] == new_mid[j] {
+                table[(i + 1) * cols + j + 1] + 1
+            } else {
+                table[(i + 1) * cols + j].max(table[i * cols + j + 1])
+            };
+        }
+    }
+    let mut ops: Vec<(DiffOp, &str)> = Vec::with_capacity(old.len() + new.len());
+    for line in &old[..prefix] {
+        ops.push((DiffOp::Equal, line));
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < old_mid.len() && j < new_mid.len() {
+        if old_mid[i] == new_mid[j] {
+            ops.push((DiffOp::Equal, old_mid[i]));
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * cols + j] >= table[i * cols + j + 1] {
+            ops.push((DiffOp::Delete, old_mid[i]));
+            i += 1;
+        } else {
+            ops.push((DiffOp::Insert, new_mid[j]));
+            j += 1;
+        }
+    }
+    while i < old_mid.len() {
+        ops.push((DiffOp::Delete, old_mid[i]));
+        i += 1;
+    }
+    while j < new_mid.len() {
+        ops.push((DiffOp::Insert, new_mid[j]));
+        j += 1;
+    }
+    for line in &old[old.len() - suffix..] {
+        ops.push((DiffOp::Equal, line));
+    }
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, (op, _))| *op != DiffOp::Equal)
+        .map(|(index, _)| index)
+        .collect();
+    if changed.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let mut old_before = vec![0u32; ops.len() + 1];
+    let mut new_before = vec![0u32; ops.len() + 1];
+    for (index, (op, _)) in ops.iter().enumerate() {
+        old_before[index + 1] =
+            old_before[index] + u32::from(matches!(op, DiffOp::Equal | DiffOp::Delete));
+        new_before[index + 1] =
+            new_before[index] + u32::from(matches!(op, DiffOp::Equal | DiffOp::Insert));
+    }
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for position in changed {
+        let start = position.saturating_sub(PRODUCT_FILE_DIFF_CONTEXT_LINES);
+        let end = (position + 1 + PRODUCT_FILE_DIFF_CONTEXT_LINES).min(ops.len());
+        if let Some(last) = hunks.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+            continue;
+        }
+        hunks.push((start, end));
+    }
+    let mut lines = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    for (start, end) in hunks {
+        let old_count = old_before[end] - old_before[start];
+        let new_count = new_before[end] - new_before[start];
+        let old_start = if old_count == 0 {
+            old_before[start]
+        } else {
+            old_before[start] + 1
+        };
+        let new_start = if new_count == 0 {
+            new_before[start]
+        } else {
+            new_before[start] + 1
+        };
+        let header = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@");
+        if !push_diff_line(&mut lines, &mut bytes, "hunk", &header) {
+            truncated = true;
+            break;
+        }
+        for (op, text) in &ops[start..end] {
+            let kind = match op {
+                DiffOp::Equal => "context",
+                DiffOp::Delete => "remove",
+                DiffOp::Insert => "add",
+            };
+            if !push_diff_line(&mut lines, &mut bytes, kind, text) {
+                truncated = true;
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    Ok((lines, truncated))
+}
+
+/// Bounded redacted diff source of one confirmed (applied) reversible file
+/// change. The post state of a create or replace is derived from the confined
+/// worktree file and must match the stored `post_digest`; delete diffs to an
+/// empty post state. Unknown, foreign, unconfirmed and reverted changes are
+/// `NotFound`.
+pub fn file_change_diff(
+    db: &Database,
+    project_id: &str,
+    task_id: &str,
+    change_id: &str,
+) -> Result<ProductFileDiff, ProductDataError> {
+    if !valid_file_change_diff_id(change_id) {
+        return Err(ProductDataError::NotFound);
+    }
+    let change = db
+        .file_change(project_id, task_id, change_id)
+        .map_err(map_storage_error)?
+        .ok_or(ProductDataError::NotFound)?;
+    if change.state != FileChangeState::Applied {
+        return Err(ProductDataError::NotFound);
+    }
+    let before = match change.kind {
+        FileChangeKind::Create => Vec::new(),
+        FileChangeKind::Replace | FileChangeKind::Delete => change
+            .preimage
+            .clone()
+            .ok_or(ProductDataError::ResultUnsupported)?,
+    };
+    let after = match change.kind {
+        FileChangeKind::Delete => Vec::new(),
+        FileChangeKind::Create | FileChangeKind::Replace => read_applied_post_image(&change)?,
+    };
+    let before = std::str::from_utf8(&before).map_err(|_| ProductDataError::ResultUnsupported)?;
+    let after = std::str::from_utf8(&after).map_err(|_| ProductDataError::ResultUnsupported)?;
+    let (lines, truncated) = bounded_line_diff(before, after)?;
+    Ok(ProductFileDiff {
+        project_id: change.project_id,
+        task_id: change.task_id,
+        change_id: change.change_id,
+        rel_path: change.rel_path,
+        kind: file_change_kind_str(change.kind),
+        state: "applied",
+        lines,
+        truncated,
+    })
 }
 
 pub const PRODUCT_ERROR_INVALID_CURSOR: &str = "invalid_cursor";
@@ -1146,6 +1489,16 @@ pub trait ProductDataSource: Send + Sync {
     ) -> Result<ProductToolReport, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+    /// Contract-version-29 bounded redacted diff of one applied file change.
+    /// A source without file-change data answers `Unavailable`.
+    fn file_change_diff(
+        &self,
+        _project_id: &str,
+        _task_id: &str,
+        _change_id: &str,
+    ) -> Result<ProductFileDiff, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
     /// Contract-version-8 bounded project route-scope listing in ascending
     /// `scope`/`scope_ref` order. A source without route-scope data answers
     /// `Unavailable`.
@@ -1295,6 +1648,16 @@ impl ProductDataSource for StorageProductData {
     ) -> Result<ProductToolReport, ProductDataError> {
         let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
         confirmed_tool_report(&db, project_id, task_id, seq)
+    }
+
+    fn file_change_diff(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        change_id: &str,
+    ) -> Result<ProductFileDiff, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        file_change_diff(&db, project_id, task_id, change_id)
     }
 
     fn emergency_stop_report(
@@ -3486,5 +3849,101 @@ mod tests {
                 .all(|approval| approval.status == "pending" && approval.project_id == "alpha")
         );
         assert_eq!(read.pending.approvals.len(), 2);
+    }
+
+    fn diff_pairs(lines: &[ProductFileDiffLine]) -> Vec<(&'static str, String)> {
+        lines
+            .iter()
+            .map(|line| (line.kind, line.text.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn file_change_diff_lines_cover_replace_create_delete_and_identical() {
+        let before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+        let after = "one\ntwo\nthree\nfour\nFIVE\nsix\nseven\neight\nnine\nten\n";
+        let (lines, truncated) = bounded_line_diff(before, after).expect("replace diff");
+        assert!(!truncated);
+        assert_eq!(
+            diff_pairs(&lines),
+            vec![
+                ("hunk", "@@ -2,7 +2,7 @@".to_string()),
+                ("context", "two".to_string()),
+                ("context", "three".to_string()),
+                ("context", "four".to_string()),
+                ("remove", "five".to_string()),
+                ("add", "FIVE".to_string()),
+                ("context", "six".to_string()),
+                ("context", "seven".to_string()),
+                ("context", "eight".to_string()),
+            ]
+        );
+
+        let (lines, truncated) = bounded_line_diff("", "a\nb\n").expect("create diff");
+        assert!(!truncated);
+        assert_eq!(
+            diff_pairs(&lines),
+            vec![
+                ("hunk", "@@ -0,0 +1,2 @@".to_string()),
+                ("add", "a".to_string()),
+                ("add", "b".to_string()),
+            ]
+        );
+
+        let (lines, truncated) = bounded_line_diff("a\nb\n", "").expect("delete diff");
+        assert!(!truncated);
+        assert_eq!(
+            diff_pairs(&lines),
+            vec![
+                ("hunk", "@@ -1,2 +0,0 @@".to_string()),
+                ("remove", "a".to_string()),
+                ("remove", "b".to_string()),
+            ]
+        );
+
+        let (lines, truncated) = bounded_line_diff("same\n", "same\n").expect("identical diff");
+        assert!(lines.is_empty());
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn file_change_diff_bounds_are_enforced() {
+        let many: String = (0..PRODUCT_FILE_DIFF_MAX_SOURCE_LINES + 1)
+            .map(|i| format!("line-{i}\n"))
+            .collect();
+        assert_eq!(
+            bounded_line_diff("", &many),
+            Err(ProductDataError::ResultUnsupported)
+        );
+
+        let long_line = "x".repeat(PRODUCT_FILE_DIFF_MAX_LINE_BYTES + 1);
+        assert_eq!(
+            bounded_line_diff(&long_line, "y"),
+            Err(ProductDataError::ResultUnsupported)
+        );
+
+        let old_mid: String = (0..1100).map(|i| format!("a{i}\n")).collect();
+        let new_mid: String = (0..1100).map(|i| format!("b{i}\n")).collect();
+        assert_eq!(
+            bounded_line_diff(&old_mid, &new_mid),
+            Err(ProductDataError::ResultUnsupported)
+        );
+
+        let wide: String = (0..300).map(|i| format!("l{i}\n")).collect();
+        let (lines, truncated) = bounded_line_diff("", &wide).expect("truncated diff");
+        assert!(truncated);
+        assert_eq!(lines.len(), PRODUCT_FILE_DIFF_MAX_LINES);
+        assert_eq!(lines[0].kind, "hunk");
+        assert_eq!(lines[1].text, "l0");
+        assert_eq!(lines[199].text, "l198");
+
+        let long_lines: String = (0..100)
+            .map(|i| format!("{i:03}{}\n", "z".repeat(497)))
+            .collect();
+        let (lines, truncated) = bounded_line_diff("", &long_lines).expect("byte bound");
+        assert!(truncated);
+        let bytes: usize = lines.iter().map(|line| line.text.len()).sum();
+        assert!(bytes <= PRODUCT_FILE_DIFF_MAX_BYTES);
+        assert!(lines.len() < 100);
     }
 }

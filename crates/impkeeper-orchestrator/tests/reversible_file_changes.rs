@@ -16,6 +16,9 @@ use impkeeper_orchestrator::{
     MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
 };
 use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
+use impkeeper_security::product_api::{
+    ProductDataError, ProductFileDiffLine, file_change_diff, passes_redaction,
+};
 use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
 use impkeeper_storage::{Database, MIGRATIONS, StorageError};
@@ -954,4 +957,172 @@ fn over_budget_apply_parks_the_task_without_intent_or_write() {
     assert_eq!(f.state("c"), None);
     let task = f.orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(task.status.as_str(), "waiting");
+}
+
+#[test]
+fn product_file_diff_serves_applied_changes_and_refuses_denied_or_diverged_ones() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"one\ntwo\n");
+    register(&mut f, "observer");
+
+    // Policy-denied apply with preview-able content leaves zero rows and no preview.
+    assert_eq!(
+        label(f.apply("denied", "src/a", FileEdit::Replace(b"one\nTWO\n"))),
+        "file_change_policy_denied"
+    );
+    assert_eq!(f.state("denied"), None);
+    assert_eq!(f.get("src/a"), Some(b"one\ntwo\n".to_vec()));
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "denied"),
+        Err(ProductDataError::NotFound)
+    );
+
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    let applied = f
+        .apply("c1", "src/a", FileEdit::Replace(b"one\nTWO\n"))
+        .expect("apply");
+    assert_eq!(applied.state, FileChangeState::Applied);
+    let diff = file_change_diff(f.orch.database(), PROJECT, TASK, "c1").expect("diff");
+    assert_eq!(diff.project_id, PROJECT);
+    assert_eq!(diff.task_id, TASK);
+    assert_eq!(diff.change_id, "c1");
+    assert_eq!(diff.rel_path, "src/a");
+    assert_eq!(diff.kind, "replace");
+    assert_eq!(diff.state, "applied");
+    assert!(!diff.truncated);
+    assert_eq!(
+        diff.lines,
+        vec![
+            ProductFileDiffLine {
+                kind: "hunk",
+                text: "@@ -1,2 +1,2 @@".into()
+            },
+            ProductFileDiffLine {
+                kind: "context",
+                text: "one".into()
+            },
+            ProductFileDiffLine {
+                kind: "remove",
+                text: "two".into()
+            },
+            ProductFileDiffLine {
+                kind: "add",
+                text: "TWO".into()
+            },
+        ]
+    );
+    // Cross-project and cross-task isolation.
+    assert_eq!(
+        file_change_diff(f.orch.database(), "project-b", TASK, "c1"),
+        Err(ProductDataError::NotFound)
+    );
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, "task-b", "c1"),
+        Err(ProductDataError::NotFound)
+    );
+
+    // Create and delete diffs derive from the preimage and the recorded post state.
+    f.apply("c2", "src/new", FileEdit::Create(b"new\n"))
+        .expect("create");
+    let created = file_change_diff(f.orch.database(), PROJECT, TASK, "c2").expect("create diff");
+    assert_eq!(created.kind, "create");
+    assert_eq!(
+        created.lines,
+        vec![
+            ProductFileDiffLine {
+                kind: "hunk",
+                text: "@@ -0,0 +1,1 @@".into()
+            },
+            ProductFileDiffLine {
+                kind: "add",
+                text: "new".into()
+            },
+        ]
+    );
+    f.apply("c3", "src/new", FileEdit::Delete).expect("delete");
+    let deleted = file_change_diff(f.orch.database(), PROJECT, TASK, "c3").expect("delete diff");
+    assert_eq!(deleted.kind, "delete");
+    assert_eq!(
+        deleted.lines,
+        vec![
+            ProductFileDiffLine {
+                kind: "hunk",
+                text: "@@ -1,1 +0,0 @@".into()
+            },
+            ProductFileDiffLine {
+                kind: "remove",
+                text: "new".into()
+            },
+        ]
+    );
+
+    // A denied path never records a row and produces no preview.
+    assert_eq!(
+        label(f.apply("escape", "../outside", FileEdit::Create(b"x"))),
+        "file_change_path_denied"
+    );
+    assert_eq!(f.state("escape"), None);
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "escape"),
+        Err(ProductDataError::NotFound)
+    );
+
+    // A reverted change produces no preview.
+    f.revert("c1").expect("revert");
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "c1"),
+        Err(ProductDataError::NotFound)
+    );
+
+    // A file that no longer matches the recorded post digest produces no preview.
+    f.apply("c4", "src/a", FileEdit::Replace(b"one\nFOUR\n"))
+        .expect("apply c4");
+    f.put("src/a", b"one\nTAMPER\n");
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "c4"),
+        Err(ProductDataError::ResultUnsupported)
+    );
+}
+
+#[test]
+fn product_file_diff_refuses_unconfirmed_changes_and_never_stores_the_post_canary() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"old\n");
+    register(&mut f, "observer");
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    f.apply("c1", "src/a", FileEdit::Replace(b"new\nhunter2-secret\n"))
+        .expect("apply");
+    // Positive control: the raw projection carries the canary line; the
+    // configured redactor refuses the response unchanged.
+    let diff = file_change_diff(f.orch.database(), PROJECT, TASK, "c1").expect("diff");
+    assert!(diff.lines.iter().any(|line| line.text == "hunter2-secret"));
+    let redactor = Redactor::new(["hunter2-secret"]).expect("redactor");
+    assert!(!passes_redaction(&redactor, &diff.to_json()));
+    // The post content was never written to the state database (only its digest).
+    for name in ["db", "db-wal", "db-shm"] {
+        if let Ok(bytes) = fs::read(f.dir.path().join(name)) {
+            assert!(
+                !bytes
+                    .windows(b"hunter2-secret".len())
+                    .any(|window| window == b"hunter2-secret"),
+                "{name} must not contain the post canary"
+            );
+        }
+    }
+
+    // The confirmation guard is non-vacuous: the row still has its preimage and
+    // its file matches the post digest, but an unconfirmed state yields no preview.
+    for state in ["intent", "reverting", "reverted"] {
+        let conn = rusqlite::Connection::open(f.dir.path().join("db")).expect("raw db");
+        conn.execute(
+            "UPDATE task_file_changes SET state = ?1 WHERE change_id = 'c1'",
+            [state],
+        )
+        .expect("set state");
+        assert_eq!(
+            file_change_diff(f.orch.database(), PROJECT, TASK, "c1"),
+            Err(ProductDataError::NotFound),
+            "state {state} must not preview"
+        );
+    }
 }

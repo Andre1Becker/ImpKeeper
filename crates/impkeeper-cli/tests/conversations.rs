@@ -379,7 +379,7 @@ fn replies_stream_survive_a_restart_and_cancel_keeps_history() {
 
     let (status, created) = service.call("POST", "", r#"{"title":"Plan"}"#);
     assert_eq!(status, 201, "{created}");
-    assert_eq!(created["contract_version"], 28);
+    assert_eq!(created["contract_version"], 29);
     let id = created["conversation"]["conversation_id"]
         .as_str()
         .unwrap()

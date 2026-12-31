@@ -40,12 +40,13 @@ use crate::product_api::{
     PRODUCT_EXTENSION_PERMISSION_KEYS, PRODUCT_EXTENSION_PERMISSION_KINDS,
     PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
     PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
-    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
-    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS,
-    PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT,
-    PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
-    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
-    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS, PRODUCT_FILE_DIFF_RESPONSE_KEYS,
+    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
+    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
+    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
@@ -1305,6 +1306,17 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
             | ["api", "v1", "projects", _, "tasks", _, "results", _]
+            | [
+                "api",
+                "v1",
+                "projects",
+                _,
+                "tasks",
+                _,
+                "file-changes",
+                _,
+                "diff"
+            ]
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "projects", _, "extensions"]
@@ -2185,6 +2197,25 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
             path,
         );
     }
+    if shared.product.is_some()
+        && request.method == "GET"
+        && segments.len() == 9
+        && segments[4] == "tasks"
+        && segments[6] == "file-changes"
+        && segments[8] == "diff"
+    {
+        if !request.query.is_empty() {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                400,
+                PRODUCT_ERROR_INVALID_QUERY,
+            );
+        }
+        return handle_product_file_diff(shared, auth, project_id, segments[5], segments[7], path);
+    }
     if durable_product_mode(shared)
         && request.method == "POST"
         && segments.len() == 5
@@ -2465,6 +2496,53 @@ fn handle_product_tool_result(
         "report": report.to_json(),
     });
     if !passes_redaction(&shared.redactor, &body) {
+        return product_error_response(
+            shared,
+            auth,
+            project_id,
+            path,
+            &ProductDataError::Unavailable,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// Contract-version-29 read of one applied file-change diff. The whole response
+/// must pass the redactor unchanged and keep the exact documented key sets.
+/// Allowed reads are not audited.
+fn handle_product_file_diff(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    change_id: &str,
+    path: &str,
+) -> HttpResponse {
+    let Some(product) = shared.product.as_ref() else {
+        return HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}));
+    };
+    let diff = match product.file_change_diff(project_id, task_id, change_id) {
+        Ok(diff) => diff,
+        Err(error) => return product_error_response(shared, auth, project_id, path, &error),
+    };
+    let body = diff.to_json();
+    let exact_shape = has_exact_keys(&body, &PRODUCT_FILE_DIFF_RESPONSE_KEYS)
+        && body
+            .get("lines")
+            .and_then(Value::as_array)
+            .is_some_and(|lines| {
+                lines.iter().all(|line| {
+                    has_exact_keys(line, &PRODUCT_FILE_DIFF_LINE_KEYS)
+                        && line
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .is_some_and(|kind| {
+                                matches!(kind, "context" | "add" | "remove" | "hunk")
+                            })
+                        && line.get("text").and_then(Value::as_str).is_some()
+                })
+            });
+    if !exact_shape || !passes_redaction(&shared.redactor, &body) {
         return product_error_response(
             shared,
             auth,
@@ -11203,6 +11281,404 @@ mod tests {
         }
 
         #[test]
+        fn product_api_file_diff_route_is_bounded_redacted_and_scoped() {
+            use sha2::{Digest, Sha256};
+
+            const DIFF_CANARY: &str = "CANARY_FILE_DIFF_WP04_6B2E";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("file-diff.sqlite");
+            let _writer = open_writer(&clock, &db_path, 171);
+            let worktree = dir.path().join("worktree");
+            std::fs::create_dir_all(worktree.join("src")).unwrap();
+            let root = std::fs::canonicalize(&worktree)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let digest = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+            let ok_post = b"one\nTWO\n";
+            let canary_post = format!("new\n{DIFF_CANARY}\n");
+            let wide_post: String = (0..300).map(|i| format!("l{i}\n")).collect();
+            let long_post = format!("{}\n", "x".repeat(513));
+            let non_utf8_post = [0xff_u8, 0xfe, b'\n'];
+            std::fs::write(worktree.join("src/ok.txt"), ok_post).unwrap();
+            std::fs::write(worktree.join("src/canary.txt"), &canary_post).unwrap();
+            std::fs::write(worktree.join("src/tamper.txt"), b"actual\n").unwrap();
+            std::fs::write(worktree.join("src/wide.txt"), &wide_post).unwrap();
+            std::fs::write(worktree.join("src/long.txt"), &long_post).unwrap();
+            std::fs::write(worktree.join("src/nonutf8.txt"), non_utf8_post).unwrap();
+            std::fs::write(worktree.join("src/b.txt"), b"b\n").unwrap();
+            std::fs::write(worktree.join("src/locked.txt"), b"locked\n").unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    worktree.join("src/locked.txt"),
+                    std::fs::Permissions::from_mode(0o000),
+                )
+                .unwrap();
+            }
+            let insert = |project: &str,
+                          task: &str,
+                          change_id: &str,
+                          kind: &str,
+                          rel: &str,
+                          preimage: Option<&[u8]>,
+                          pre_digest: Option<&str>,
+                          post_digest: Option<&str>,
+                          state: &str| {
+                rusqlite::Connection::open(&db_path)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO task_file_changes
+                            (project_id, task_id, change_id, root, rel_path, kind, preimage,
+                             pre_digest, pre_mode, post_digest, state, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                        rusqlite::params![
+                            project,
+                            task,
+                            change_id,
+                            root,
+                            rel,
+                            kind,
+                            preimage,
+                            pre_digest,
+                            0o644_i64,
+                            post_digest,
+                            state,
+                            NOW
+                        ],
+                    )
+                    .unwrap();
+            };
+            let pre_ok = digest(b"one\ntwo\n");
+            let post_ok = digest(ok_post);
+            let pre_gone = digest(b"gone\n");
+            let pre_old = digest(b"old\n");
+            let post_canary = digest(canary_post.as_bytes());
+            let post_tamper = digest(b"expected\n");
+            let post_wide = digest(wide_post.as_bytes());
+            let post_long = digest(long_post.as_bytes());
+            let post_nonutf8 = digest(&non_utf8_post);
+            let post_x = digest(b"x\n");
+            let post_b = digest(b"b\n");
+            let post_locked = digest(b"locked\n");
+            let row = |project: &str,
+                       task: &str,
+                       change_id: &str,
+                       kind: &str,
+                       rel: &str,
+                       preimage: Option<&[u8]>,
+                       pre_digest: Option<&str>,
+                       post_digest: Option<&str>,
+                       state: &str| {
+                insert(
+                    project,
+                    task,
+                    change_id,
+                    kind,
+                    rel,
+                    preimage,
+                    pre_digest,
+                    post_digest,
+                    state,
+                )
+            };
+            row(
+                "project-a",
+                "task-a",
+                "ok",
+                "replace",
+                "src/ok.txt",
+                Some(&b"one\ntwo\n"[..]),
+                Some(pre_ok.as_str()),
+                Some(post_ok.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "del",
+                "delete",
+                "src/gone.txt",
+                Some(&b"gone\n"[..]),
+                Some(pre_gone.as_str()),
+                None,
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "canary",
+                "replace",
+                "src/canary.txt",
+                Some(&b"old\n"[..]),
+                Some(pre_old.as_str()),
+                Some(post_canary.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "tamper",
+                "replace",
+                "src/tamper.txt",
+                Some(&b"old\n"[..]),
+                Some(pre_old.as_str()),
+                Some(post_tamper.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "wide",
+                "create",
+                "src/wide.txt",
+                None,
+                None,
+                Some(post_wide.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "long",
+                "create",
+                "src/long.txt",
+                None,
+                None,
+                Some(post_long.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "nonutf8",
+                "create",
+                "src/nonutf8.txt",
+                None,
+                None,
+                Some(post_nonutf8.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "intent",
+                "replace",
+                "src/tamper.txt",
+                Some(&b"one\ntwo\n"[..]),
+                Some(pre_ok.as_str()),
+                Some(post_ok.as_str()),
+                "intent",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "reverted",
+                "create",
+                "src/tamper.txt",
+                None,
+                None,
+                Some(post_x.as_str()),
+                "reverted",
+            );
+            row(
+                "project-b",
+                "task-b",
+                "cb",
+                "create",
+                "src/b.txt",
+                None,
+                None,
+                Some(post_b.as_str()),
+                "applied",
+            );
+            row(
+                "project-a",
+                "task-a",
+                "locked",
+                "create",
+                "src/locked.txt",
+                None,
+                None,
+                Some(post_locked.as_str()),
+                "applied",
+            );
+
+            let route = |project: &str, task: &str, change_id: &str| {
+                format!("/api/v1/projects/{project}/tasks/{task}/file-changes/{change_id}/diff")
+            };
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 172))),
+                &[DIFF_CANARY],
+                vec!["project-a".into(), "project-b".into()],
+                true,
+            );
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let allowed_before = allowed_audit_rows(&audit_path);
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-a", "task-a", "ok"), &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "project_id": "project-a",
+                    "task_id": "task-a",
+                    "change_id": "ok",
+                    "rel_path": "src/ok.txt",
+                    "kind": "replace",
+                    "state": "applied",
+                    "lines": [
+                        {"kind": "hunk", "text": "@@ -1,2 +1,2 @@"},
+                        {"kind": "context", "text": "one"},
+                        {"kind": "remove", "text": "two"},
+                        {"kind": "add", "text": "TWO"},
+                    ],
+                    "truncated": false,
+                })
+            );
+            assert_eq!(allowed_audit_rows(&audit_path), allowed_before);
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-a", "task-a", "del"), &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let deleted: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(deleted["kind"], "delete");
+            assert_eq!(
+                deleted["lines"],
+                json!([
+                    {"kind": "hunk", "text": "@@ -1,1 +0,0 @@"},
+                    {"kind": "remove", "text": "gone"},
+                ])
+            );
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-b", "task-b", "cb"), &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let foreign: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(foreign["rel_path"], "src/b.txt");
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-a", "task-a", "wide"), &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let wide: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(wide["truncated"], true);
+            assert_eq!(wide["lines"].as_array().unwrap().len(), 200);
+            assert_eq!(wide["lines"][0]["kind"], "hunk");
+            assert_eq!(wide["lines"][1]["text"], "l0");
+            assert_eq!(wide["lines"][199]["text"], "l198");
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-a", "task-a", "canary"), &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(
+                !response
+                    .windows(DIFF_CANARY.len())
+                    .any(|w| w == DIFF_CANARY.as_bytes())
+            );
+            for name in [
+                "file-diff.sqlite",
+                "file-diff.sqlite-wal",
+                "file-diff.sqlite-shm",
+            ] {
+                if let Ok(bytes) = std::fs::read(dir.path().join(name)) {
+                    assert!(
+                        !bytes
+                            .windows(DIFF_CANARY.len())
+                            .any(|w| w == DIFF_CANARY.as_bytes()),
+                        "{name} must not contain the post canary"
+                    );
+                }
+            }
+            if let Ok(bytes) = std::fs::read(&audit_path) {
+                assert!(
+                    !bytes
+                        .windows(DIFF_CANARY.len())
+                        .any(|w| w == DIFF_CANARY.as_bytes())
+                );
+            }
+
+            let (status, _, response) =
+                owner.send_raw("GET", &route("project-a", "task-a", "locked"), &[], b"");
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(
+                !response.windows(b"locked".len()).any(|w| w == b"locked"),
+                "an unreadable worktree file yields no diff payload"
+            );
+
+            let long_id = "c".repeat(65);
+            for (path, expected_status, expected_error) in [
+                (route("project-a", "task-a", "intent"), 404, "not_found"),
+                (route("project-a", "task-a", "reverted"), 404, "not_found"),
+                (route("project-a", "task-a", "missing"), 404, "not_found"),
+                (
+                    route("project-a", "task-a", "tamper"),
+                    409,
+                    "result_unsupported",
+                ),
+                (
+                    route("project-a", "task-a", "long"),
+                    409,
+                    "result_unsupported",
+                ),
+                (
+                    route("project-a", "task-a", "nonutf8"),
+                    409,
+                    "result_unsupported",
+                ),
+                (route("project-a", "task-a", &long_id), 404, "not_found"),
+                (route("project-a", "task-a2", "ok"), 404, "not_found"),
+                (route("project-a", "task-a", "cb"), 404, "not_found"),
+                (
+                    route("project-c", "task-a", "ok"),
+                    403,
+                    "project not allowed",
+                ),
+                (
+                    format!("{}?full=1", route("project-a", "task-a", "ok")),
+                    400,
+                    "invalid_query",
+                ),
+            ] {
+                let (status, _, response) = owner.send_raw("GET", &path, &[], b"");
+                assert_eq!(status, expected_status, "{path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": expected_error}),
+                    "{path}"
+                );
+            }
+            let (status, _, _) =
+                owner.send_raw("POST", &route("project-a", "task-a", "ok"), &[], b"{}");
+            assert_eq!(status, 403, "a read-only instance takes no write");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", &route("project-a", "task-a", "ok"), &[], b"");
+            assert_eq!(status, 401);
+            server.shared.sessions.execute_for_test(&format!(
+                "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                owner.session_id
+            ));
+            let (status, _, _) =
+                owner.send_raw("GET", &route("project-a", "task-a", "ok"), &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+        }
+
+        #[test]
         fn product_api_quota_usage_owner_reads_latest_snapshots_scoped_and_redaction_checked() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -11671,7 +12147,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 28);
+            assert_eq!(value["contract_version"], 29);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -11755,7 +12231,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 28);
+            assert_eq!(member["contract_version"], 29);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -11977,7 +12453,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 28,
+                        "contract_version": 29,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
