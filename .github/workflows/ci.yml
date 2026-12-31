@@ -135,7 +135,7 @@ jobs:
       - name: Run read-only installation doctor
         run: |
           cargo run --locked -p impkeeper-cli -- doctor --db target/ci-foundation.sqlite --json > target/ci-doctor.json
-          python3 -c "import json; r=json.load(open('target/ci-doctor.json')); assert r['contract_version']==1 and r['passed'] is True; ids=[c['id'] for c in r['checks']]; assert ids==['doctor.binary_version','doctor.data_directory','doctor.schema_migrations','doctor.sqlite_integrity','doctor.audit_chain','doctor.live_call_guard','doctor.canary_scan','doctor.setup','doctor.vault','doctor.owner_auth','doctor.provider_routes','doctor.provider_consent','doctor.emergency_stop'], ids; assert sum(r['summary'].values())==len(r['checks']); assert all(c['severity']!='fail' for c in r['checks'])"
+          python3 -c "import json; r=json.load(open('target/ci-doctor.json')); assert r['contract_version']==1 and r['passed'] is True; ids=[c['id'] for c in r['checks']]; assert ids==['doctor.binary_version','doctor.data_directory','doctor.schema_migrations','doctor.sqlite_integrity','doctor.audit_chain','doctor.live_call_guard','doctor.canary_scan','doctor.setup','doctor.vault','doctor.owner_auth','doctor.provider_routes','doctor.provider_consent','doctor.emergency_stop','doctor.extension_integrity','doctor.fts5','doctor.workers_mcp','doctor.asset_compatibility'], ids; assert sum(r['summary'].values())==len(r['checks']); assert all(c['severity']!='fail' for c in r['checks'])"
       - name: Reproduce WP02 security fixture and verify audit
         run: |
           cargo run --locked -p impkeeper-cli -- security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db

@@ -6196,3 +6196,594 @@ impl Database {
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// Read-only installation doctor verification (doctor contract v1, checks 14
+// and 16). These functions only read the database and never write, spawn a
+// worker, open a socket, unlock a vault or carry package content.
+// ---------------------------------------------------------------------------
+
+/// Maximum number of affected subjects a read-only verification reports;
+/// `issue_count` still counts every finding.
+pub const MAX_DOCTOR_VERIFICATION_SUBJECTS: usize = 8;
+
+/// Read-only verification result over the extension install, cache-rendition
+/// and lockfile-revision records (`doctor.extension_integrity`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionIntegrityVerification {
+    pub installs: usize,
+    pub cache_entries: usize,
+    pub lock_revisions: usize,
+    pub issue_count: usize,
+    pub issues: Vec<&'static str>,
+    pub subjects: Vec<String>,
+}
+
+/// Read-only verification result over the extension worker-run and MCP server
+/// records (`doctor.workers_mcp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionWorkersMcpVerification {
+    pub worker_runs: usize,
+    pub mcp_servers: usize,
+    pub registered_servers: usize,
+    pub issue_count: usize,
+    pub issues: Vec<&'static str>,
+    pub subjects: Vec<String>,
+}
+
+#[derive(Default)]
+struct VerificationIssues {
+    count: usize,
+    labels: BTreeSet<&'static str>,
+    subjects: BTreeSet<String>,
+}
+
+impl VerificationIssues {
+    fn add(&mut self, label: &'static str, subject: &str) {
+        self.count += 1;
+        self.labels.insert(label);
+        self.subjects.insert(subject.to_string());
+    }
+
+    fn finish(self) -> (usize, Vec<&'static str>, Vec<String>) {
+        let subjects = self
+            .subjects
+            .into_iter()
+            .take(MAX_DOCTOR_VERIFICATION_SUBJECTS)
+            .collect();
+        (self.count, self.labels.into_iter().collect(), subjects)
+    }
+}
+
+fn read_only_install_files(
+    conn: &Connection,
+    install_seq: i64,
+) -> Result<Vec<FileEntry>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT path, size_bytes, sha256, kind FROM extension_files
+         WHERE install_seq = ?1 ORDER BY path ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![install_seq], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_read_only_inventory(rows)
+}
+
+fn read_only_cache_files(
+    conn: &Connection,
+    extension_id: &str,
+    version: &str,
+    integrity_digest: &str,
+) -> Result<Vec<FileEntry>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT path, size_bytes, sha256, kind FROM extension_cache_files
+         WHERE extension_id = ?1 AND version = ?2 AND integrity_digest = ?3
+         ORDER BY path ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![extension_id, version, integrity_digest], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_read_only_inventory(rows)
+}
+
+/// The same inventory rules the install and cache loaders apply to stored rows.
+fn validate_read_only_inventory(
+    rows: Vec<(String, i64, String, String)>,
+) -> Result<Vec<FileEntry>, StorageError> {
+    let mut total: u64 = 0;
+    let mut seen = BTreeSet::new();
+    let mut files = Vec::with_capacity(rows.len());
+    for (path, size, sha256, kind) in rows {
+        validate_relative_path(&path, "extension_payload").map_err(|_| payload_error())?;
+        if !is_hex_digest(&sha256) {
+            return Err(payload_error());
+        }
+        let size = u64::try_from(size).map_err(|_| payload_error())?;
+        if size > impkeeper_extensions::MAX_FILE_BYTES {
+            return Err(payload_error());
+        }
+        total = total.saturating_add(size);
+        let kind = FileKind::from_label(&kind).ok_or_else(payload_error)?;
+        if (kind == FileKind::Instructions) != (path == impkeeper_extensions::SKILL_FILE_PATH) {
+            return Err(payload_error());
+        }
+        if !seen.insert(path.to_ascii_lowercase()) {
+            return Err(payload_error());
+        }
+        files.push(FileEntry {
+            path,
+            size,
+            sha256,
+            kind,
+        });
+    }
+    if total > impkeeper_extensions::MAX_PACKAGE_BYTES {
+        return Err(payload_error());
+    }
+    Ok(files)
+}
+
+struct ReadOnlyInstallRow {
+    install_scope: String,
+    project_id: String,
+    extension_id: String,
+    version: String,
+    permission_digest: String,
+    manifest_json: String,
+}
+
+impl ReadOnlyInstallRow {
+    fn visible_to(&self, project_id: &str) -> bool {
+        self.install_scope == "global"
+            || (self.install_scope == "project" && self.project_id == project_id)
+    }
+}
+
+fn load_read_only_install(
+    conn: &Connection,
+    install_seq: i64,
+) -> Result<Option<ReadOnlyInstallRow>, StorageError> {
+    let row = conn
+        .query_row(
+            "SELECT install_scope, project_id, extension_id, version, permission_digest, manifest_json
+             FROM extension_installs WHERE install_seq = ?1",
+            params![install_seq],
+            |row| {
+                Ok(ReadOnlyInstallRow {
+                    install_scope: row.get(0)?,
+                    project_id: row.get(1)?,
+                    extension_id: row.get(2)?,
+                    version: row.get(3)?,
+                    permission_digest: row.get(4)?,
+                    manifest_json: row.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// Verifies the stored extension install, cache-rendition and lockfile-revision
+/// records against each other and their recorded digests. The package
+/// `integrity_digest` of an install is not recomputed here because free-text
+/// manifest fields are stored redacted; cache renditions and lock revisions
+/// are exact. Requires the tables of migration 26 (installs and files) and,
+/// only when `lock_and_cache` is set, the migration-27 tables (cache entries,
+/// cache files and lock revisions); a database recorded before migration 27
+/// does not have those tables.
+pub fn verify_extension_records_read_only(
+    conn: &Connection,
+    lock_and_cache: bool,
+) -> Result<ExtensionIntegrityVerification, StorageError> {
+    let mut issues = VerificationIssues::default();
+
+    let mut stmt = conn.prepare(
+        "SELECT install_seq, extension_id, version, extension_type, origin_kind,
+                integrity_digest, permission_digest, manifest_json, file_count
+         FROM extension_installs ORDER BY install_seq ASC",
+    )?;
+    let installs = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let install_count = installs.len();
+    for (
+        install_seq,
+        extension_id,
+        version,
+        type_label,
+        origin_label,
+        integrity_digest,
+        permission_digest,
+        manifest_json,
+        file_count,
+    ) in installs
+    {
+        let subject = format!("{extension_id}@{version}");
+        let manifest = match parse_manifest(&manifest_json) {
+            Ok(manifest) => manifest,
+            Err(_) => {
+                issues.add("manifest_invalid", &subject);
+                continue;
+            }
+        };
+        if manifest.id != extension_id
+            || manifest.version.to_string() != version
+            || manifest.extension_type.as_str() != type_label
+            || OriginKind::from_label(&origin_label) != Some(manifest.origin)
+        {
+            issues.add("identity_mismatch", &subject);
+        }
+        if !is_hex_digest(&integrity_digest) || !is_hex_digest(&permission_digest) {
+            issues.add("digest_invalid", &subject);
+        }
+        if compute_permission_digest(&manifest) != permission_digest {
+            issues.add("permission_mismatch", &subject);
+        }
+        match read_only_install_files(conn, install_seq) {
+            Err(_) => issues.add("file_inventory_invalid", &subject),
+            Ok(files) => {
+                if usize::try_from(file_count).ok() != Some(files.len()) {
+                    issues.add("file_count_mismatch", &subject);
+                }
+                for entry in &manifest.entry_points {
+                    if !files.iter().any(|file| file.path == entry.path) {
+                        issues.add("entry_point_missing", &subject);
+                    }
+                }
+                if manifest.extension_type == ExtensionType::Skill
+                    && !files
+                        .iter()
+                        .any(|file| file.path == impkeeper_extensions::SKILL_FILE_PATH)
+                {
+                    issues.add("skill_entry_missing", &subject);
+                }
+            }
+        }
+    }
+
+    let mut cache_count = 0usize;
+    let mut lock_count = 0usize;
+    if lock_and_cache {
+        let mut stmt = conn.prepare(
+            "SELECT extension_id, version, integrity_digest, permission_digest, extension_type,
+                    manifest_json, instruction_body, rendition_digest, file_count
+             FROM extension_cache_entries
+             ORDER BY extension_id ASC, version ASC, integrity_digest ASC",
+        )?;
+        let cache_rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        cache_count = cache_rows.len();
+        for (
+            extension_id,
+            version,
+            integrity_digest,
+            permission_digest,
+            type_label,
+            manifest_json,
+            body,
+            rendition_digest,
+            file_count,
+        ) in cache_rows
+        {
+            let subject = format!("{extension_id}@{version}");
+            let manifest = match parse_manifest(&manifest_json) {
+                Ok(manifest) => manifest,
+                Err(_) => {
+                    issues.add("cache_manifest_invalid", &subject);
+                    continue;
+                }
+            };
+            if manifest.id != extension_id
+                || manifest.version.to_string() != version
+                || manifest.extension_type.as_str() != type_label
+            {
+                issues.add("cache_identity_mismatch", &subject);
+            }
+            if !is_hex_digest(&integrity_digest)
+                || !is_hex_digest(&permission_digest)
+                || !is_hex_digest(&rendition_digest)
+            {
+                issues.add("digest_invalid", &subject);
+            }
+            if compute_permission_digest(&manifest) != permission_digest {
+                issues.add("cache_permission_mismatch", &subject);
+            }
+            match read_only_cache_files(conn, &extension_id, &version, &integrity_digest) {
+                Err(_) => issues.add("cache_files_invalid", &subject),
+                Ok(files) => {
+                    if usize::try_from(file_count).ok() != Some(files.len()) {
+                        issues.add("cache_file_count_mismatch", &subject);
+                    }
+                    if cache_rendition_digest(&manifest, &files, &body) != rendition_digest {
+                        issues.add("cache_rendition_mismatch", &subject);
+                    }
+                    if validate_cached_body(&manifest, &files, &body).is_err() {
+                        issues.add("cache_body_invalid", &subject);
+                    }
+                }
+            }
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT project_id, revision, lock_json, revision_digest
+             FROM extension_lock_revisions ORDER BY project_id ASC, revision ASC",
+        )?;
+        let lock_rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        lock_count = lock_rows.len();
+        for (project_id, revision, lock_json, revision_digest) in lock_rows {
+            let subject = format!("{project_id}@{revision}");
+            let lockfile = match parse_lockfile(&lock_json) {
+                Ok(lockfile) => lockfile,
+                Err(_) => {
+                    issues.add("lockfile_invalid", &subject);
+                    continue;
+                }
+            };
+            if !is_hex_digest(&revision_digest) || lockfile.revision_digest() != revision_digest {
+                issues.add("lock_revision_mismatch", &subject);
+            }
+            if check_dependencies(&lockfile).is_err() {
+                issues.add("lock_dependency_invalid", &subject);
+            }
+        }
+    }
+
+    let (issue_count, issue_labels, subjects) = issues.finish();
+    Ok(ExtensionIntegrityVerification {
+        installs: install_count,
+        cache_entries: cache_count,
+        lock_revisions: lock_count,
+        issue_count,
+        issues: issue_labels,
+        subjects,
+    })
+}
+
+/// Verifies the stored worker-run and MCP server records against their install
+/// rows, manifests, file inventories, permission digests, transports and
+/// timeouts, and reports orphaned MCP health/call rows. Never spawns a worker,
+/// calls an MCP server or re-evaluates review/activation state. Requires the
+/// tables of migration 28.
+pub fn verify_extension_workers_mcp_read_only(
+    conn: &Connection,
+) -> Result<ExtensionWorkersMcpVerification, StorageError> {
+    let mut issues = VerificationIssues::default();
+
+    let mut stmt = conn.prepare(
+        "SELECT project_id, install_seq, install_scope, extension_id, version,
+                entry_point_kind, entry_point_path, timeout_seconds
+         FROM extension_worker_runs ORDER BY run_seq ASC",
+    )?;
+    let worker_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let worker_run_count = worker_rows.len();
+    for (
+        project_id,
+        install_seq,
+        install_scope,
+        extension_id,
+        version,
+        entry_point_kind,
+        entry_point_path,
+        timeout_seconds,
+    ) in worker_rows
+    {
+        let subject = format!("{extension_id}@{version}");
+        let install = match load_read_only_install(conn, install_seq)? {
+            Some(install) if install.visible_to(&project_id) => install,
+            _ => {
+                issues.add("worker_install_missing", &subject);
+                continue;
+            }
+        };
+        if install.extension_id != extension_id
+            || install.version != version
+            || install.install_scope != install_scope
+        {
+            issues.add("worker_identity_mismatch", &subject);
+        }
+        let manifest = match parse_manifest(&install.manifest_json) {
+            Ok(manifest) => manifest,
+            Err(_) => {
+                issues.add("worker_manifest_invalid", &subject);
+                continue;
+            }
+        };
+        match worker_entry_point(&manifest) {
+            Some(entry)
+                if entry.kind.as_str() == entry_point_kind && entry.path == entry_point_path => {}
+            _ => issues.add("worker_entry_mismatch", &subject),
+        }
+        let in_inventory: bool = conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM extension_files WHERE install_seq = ?1 AND path = ?2
+             )",
+            params![install_seq, entry_point_path],
+            |row| row.get(0),
+        )?;
+        if !in_inventory {
+            issues.add("worker_entry_missing", &subject);
+        }
+        if u32::try_from(timeout_seconds)
+            .ok()
+            .is_none_or(|timeout| validate_worker_timeout(timeout, &manifest).is_err())
+        {
+            issues.add("worker_timeout_invalid", &subject);
+        }
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT project_id, install_seq, install_scope, extension_id, version, server_id,
+                transport_kind, transport_ref, timeout_seconds, permission_digest, state
+         FROM extension_mcp_servers ORDER BY server_seq ASC",
+    )?;
+    let server_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let server_count = server_rows.len();
+    let mut registered_count = 0usize;
+    for (
+        project_id,
+        install_seq,
+        install_scope,
+        extension_id,
+        version,
+        server_id,
+        transport_kind,
+        transport_ref,
+        timeout_seconds,
+        permission_digest,
+        state,
+    ) in server_rows
+    {
+        if state != "registered" {
+            continue;
+        }
+        registered_count += 1;
+        let subject = format!("{server_id}@{version}");
+        let install = match load_read_only_install(conn, install_seq)? {
+            Some(install) if install.visible_to(&project_id) => install,
+            _ => {
+                issues.add("mcp_install_missing", &subject);
+                continue;
+            }
+        };
+        if install.extension_id != extension_id
+            || install.version != version
+            || install.install_scope != install_scope
+            || server_id != extension_id
+        {
+            issues.add("mcp_identity_mismatch", &subject);
+        }
+        let manifest = match parse_manifest(&install.manifest_json) {
+            Ok(manifest) => manifest,
+            Err(_) => {
+                issues.add("mcp_manifest_invalid", &subject);
+                continue;
+            }
+        };
+        if manifest.id != extension_id {
+            issues.add("mcp_identity_mismatch", &subject);
+        }
+        if install.permission_digest != permission_digest {
+            issues.add("mcp_permission_mismatch", &subject);
+        }
+        if mcp_entry_point(&manifest).is_none() {
+            issues.add("mcp_declaration_missing", &subject);
+        }
+        if validate_mcp_transport(&transport_kind, &transport_ref).is_err() {
+            issues.add("mcp_transport_invalid", &subject);
+        }
+        if u32::try_from(timeout_seconds)
+            .ok()
+            .is_none_or(|timeout| validate_mcp_timeout(timeout, &manifest).is_err())
+        {
+            issues.add("mcp_timeout_invalid", &subject);
+        }
+    }
+
+    let health_orphans: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM extension_mcp_health_checks h
+         LEFT JOIN extension_mcp_servers s ON s.server_seq = h.server_seq
+         WHERE s.server_seq IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if health_orphans > 0 {
+        issues.add("mcp_health_orphaned", "extension_mcp_health_checks");
+    }
+    let call_orphans: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM extension_mcp_calls c
+         LEFT JOIN extension_mcp_servers s ON s.server_seq = c.server_seq
+         WHERE s.server_seq IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if call_orphans > 0 {
+        issues.add("mcp_call_orphaned", "extension_mcp_calls");
+    }
+
+    let (issue_count, issue_labels, subjects) = issues.finish();
+    Ok(ExtensionWorkersMcpVerification {
+        worker_runs: worker_run_count,
+        mcp_servers: server_count,
+        registered_servers: registered_count,
+        issue_count,
+        issues: issue_labels,
+        subjects,
+    })
+}

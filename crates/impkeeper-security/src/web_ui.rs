@@ -164,6 +164,19 @@ impl WebUiBundle {
         let key = if path == "/" { "/index.html" } else { path };
         self.assets.get(key)
     }
+
+    /// Bytes of the bundle's index page; `load` requires `/index.html`.
+    /// Read-only accessor for the installation doctor.
+    pub fn index_html(&self) -> Option<&[u8]> {
+        self.asset("/index.html")
+            .map(|asset| asset.bytes.as_slice())
+    }
+
+    /// Whether the bundle holds an asset at exactly this request path (`/` is
+    /// the index page). Read-only lookup for the installation doctor.
+    pub fn has_asset(&self, path: &str) -> bool {
+        self.asset(path).is_some()
+    }
 }
 
 #[cfg(test)]

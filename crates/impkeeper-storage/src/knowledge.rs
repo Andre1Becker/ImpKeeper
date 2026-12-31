@@ -283,6 +283,13 @@ pub(crate) fn require_knowledge_schema(conn: &Connection) -> Result<(), StorageE
     Ok(())
 }
 
+/// Read-only knowledge schema state for the installation doctor: `true` when
+/// the exact schema-50 knowledge tables are present, `false` when none are;
+/// the knowledge schema reason on a partial or drifted schema. Never writes.
+pub fn schema_state_read_only(conn: &Connection) -> Result<bool, StorageError> {
+    has_knowledge_schema(conn)
+}
+
 /// Reads the project's explicit opt-out setting; an absent settings row means
 /// the project is not opted out. Only call after the schema gate passed.
 pub(crate) fn project_opted_out(conn: &Connection, project_id: &str) -> Result<bool, StorageError> {

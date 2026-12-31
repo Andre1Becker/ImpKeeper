@@ -24,10 +24,11 @@ use impkeeper_security::enrollment::{MAX_ENROLLMENT_TOKEN_READ_BYTES, MIN_ENROLL
 use impkeeper_security::scanner::SecretScanner;
 use impkeeper_security::secret_input::MAX_PASSPHRASE_BYTES;
 use impkeeper_security::vault::{MAX_VAULT_FILE_BYTES, open_trusted_parent};
+use impkeeper_security::web_ui::WebUiBundle;
 use impkeeper_storage::emergency_stop::read_emergency_stop_state;
 use impkeeper_storage::migrations;
 use impkeeper_storage::setup::{SetupPhase, read_setup_progress, read_setup_step_detail};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -50,8 +51,36 @@ pub const CHECK_OWNER_AUTH: &str = "doctor.owner_auth";
 pub const CHECK_PROVIDER_ROUTES: &str = "doctor.provider_routes";
 pub const CHECK_PROVIDER_CONSENT: &str = "doctor.provider_consent";
 pub const CHECK_EMERGENCY_STOP: &str = "doctor.emergency_stop";
+pub const CHECK_EXTENSION_INTEGRITY: &str = "doctor.extension_integrity";
+pub const CHECK_FTS5: &str = "doctor.fts5";
+pub const CHECK_WORKERS_MCP: &str = "doctor.workers_mcp";
+pub const CHECK_ASSET_COMPATIBILITY: &str = "doctor.asset_compatibility";
 /// The migration that added the emergency-stop tables.
 const EMERGENCY_STOP_MIGRATION: i64 = 12;
+/// The migration that created the `events_fts` index.
+const EVENTS_FTS_MIGRATION: i64 = 1;
+/// The migration that added the extension registry installs.
+const EXTENSION_REGISTRY_MIGRATION: i64 = 26;
+/// The migration that added the extension lockfile and offline cache.
+const EXTENSION_LOCKFILE_MIGRATION: i64 = 27;
+/// The migration that added extension worker and MCP records.
+const EXTENSION_WORKERS_MIGRATION: i64 = 28;
+/// The migration that rebuilt the knowledge schema the doctor can evaluate.
+const KNOWLEDGE_SCHEMA_MIGRATION: i64 = 50;
+/// Primary remedy for stored tables that an already-recorded migration
+/// created: `impkeeper migrate --db <path>` skips every version recorded in
+/// `schema_migrations`, so it cannot recreate them; only a backup restores
+/// them. `impkeeper migrate` is mentioned only for an unmigrated database.
+const RESTORE_INSTALLATION: &str = "restore the installation database from backup";
+/// FTS5 shadow tables SQLite creates for `events_fts`.
+const FTS5_SHADOW_TABLES: [&str; 5] = [
+    "events_fts_data",
+    "events_fts_idx",
+    "events_fts_content",
+    "events_fts_docsize",
+    "events_fts_config",
+];
+const MAX_ASSET_MISSING_PATHS: usize = 8;
 
 /// Upper bound of `--canary` values the doctor scans for in one run.
 pub const MAX_DOCTOR_CANARIES: usize = 16;
@@ -67,6 +96,9 @@ pub struct DoctorArgs {
     /// Installation data directory to inspect (defaults to the database's parent directory).
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
+    /// Served web UI bundle directory to validate read-only (same rules as `serve --api-ui-dir`).
+    #[arg(long = "ui-dir")]
+    pub ui_dir: Option<PathBuf>,
     /// Print the versioned JSON report instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -339,6 +371,15 @@ fn schema_migration_versions(conn: &Connection) -> Result<Vec<i64>, rusqlite::Er
     let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
     let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
     rows.collect()
+}
+
+/// Whether `schema_migrations` records the given migration version. A database
+/// without the table records no version.
+fn migration_recorded(conn: &Connection, version: i64) -> Result<bool, rusqlite::Error> {
+    if !table_exists(conn, "schema_migrations")? {
+        return Ok(false);
+    }
+    Ok(schema_migration_versions(conn)?.contains(&version))
 }
 
 fn database_remediation(reason: &str, db: &Path) -> String {
@@ -1407,6 +1448,619 @@ fn check_emergency_stop(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
     }
 }
 
+fn latest_schema_version(conn: &Connection) -> Result<i64, rusqlite::Error> {
+    if !table_exists(conn, "schema_migrations")? {
+        return Ok(0);
+    }
+    Ok(schema_migration_versions(conn)?
+        .into_iter()
+        .max()
+        .unwrap_or(0))
+}
+
+/// Stored extension installs, cache renditions and lockfile revisions
+/// (`doctor.extension_integrity`, doctor contract v1 check 14).
+fn check_extension_integrity(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_EXTENSION_INTEGRITY,
+                    Severity::Fail,
+                    "extension records are not readable",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    let latest = match latest_schema_version(conn) {
+        Ok(latest) => latest,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_EXTENSION_INTEGRITY,
+                    Severity::Fail,
+                    "the extension schema state could not be inspected",
+                    json!({"reason": "unreadable"}),
+                ),
+                database_remediation("unreadable", db),
+            );
+        }
+    };
+    if latest < EXTENSION_REGISTRY_MIGRATION {
+        return check(
+            CHECK_EXTENSION_INTEGRITY,
+            Severity::Info,
+            "the database predates the extension registry",
+            json!({"state": "not_recorded"}),
+        );
+    }
+    let mut required = vec!["extension_installs", "extension_files"];
+    if latest >= EXTENSION_LOCKFILE_MIGRATION {
+        required.extend([
+            "extension_cache_entries",
+            "extension_cache_files",
+            "extension_lock_revisions",
+        ]);
+    }
+    let mut missing = Vec::new();
+    for table in required {
+        match table_exists(conn, table) {
+            Ok(true) => {}
+            Ok(false) => missing.push(table),
+            Err(_) => {
+                return with_remediation(
+                    check(
+                        CHECK_EXTENSION_INTEGRITY,
+                        Severity::Fail,
+                        "extension tables could not be inspected",
+                        json!({"reason": "unreadable"}),
+                    ),
+                    database_remediation("unreadable", db),
+                );
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return with_remediation(
+            check(
+                CHECK_EXTENSION_INTEGRITY,
+                Severity::Fail,
+                "extension tables are missing",
+                json!({"reason": "table_missing", "missing_tables": missing}),
+            ),
+            RESTORE_INSTALLATION,
+        );
+    }
+    // A database recorded at schema 26 has the extension registry but not the
+    // migration-27 cache and lockfile tables; verify installs only there.
+    let lock_and_cache = latest >= EXTENSION_LOCKFILE_MIGRATION;
+    let verification = match impkeeper_storage::extensions::verify_extension_records_read_only(
+        conn,
+        lock_and_cache,
+    ) {
+        Ok(verification) => verification,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_EXTENSION_INTEGRITY,
+                    Severity::Fail,
+                    "extension records could not be verified",
+                    json!({"reason": "unreadable"}),
+                ),
+                database_remediation("unreadable", db),
+            );
+        }
+    };
+    let detail = json!({
+        "installs": verification.installs,
+        "cache_entries": verification.cache_entries,
+        "lock_revisions": verification.lock_revisions,
+        "issue_count": verification.issue_count,
+        "issues": verification.issues,
+        "subjects": verification.subjects,
+    });
+    if verification.issue_count == 0 {
+        return check(
+            CHECK_EXTENSION_INTEGRITY,
+            Severity::Ok,
+            format!(
+                "extension records match their stored digests (package `integrity_digest` is not recomputed; {} install(s), {} cached package(s), {} lock revision(s))",
+                verification.installs, verification.cache_entries, verification.lock_revisions
+            ),
+            detail,
+        );
+    }
+    with_remediation(
+        check(
+            CHECK_EXTENSION_INTEGRITY,
+            Severity::Fail,
+            format!(
+                "{} extension record issue(s) found",
+                verification.issue_count
+            ),
+            detail,
+        ),
+        "restore the installation database from backup; stored extension records must match their digests (`extension_integrity_mismatch` refuses a tampered package)",
+    )
+}
+
+/// The FTS5 `events_fts` index and the read-only knowledge schema state
+/// (`doctor.fts5`, doctor contract v1 check 15).
+fn check_fts5(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_FTS5,
+                    Severity::Fail,
+                    "the FTS5 index is not readable",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    let restore = "restore the installation database from backup and verify it with `impkeeper audit-verify --db <path>`; no index rebuild exists";
+    let read_failure = |message: &str| {
+        with_remediation(
+            check(
+                CHECK_FTS5,
+                Severity::Fail,
+                message,
+                json!({"reason": "unreadable"}),
+            ),
+            database_remediation("unreadable", db),
+        )
+    };
+    let latest = match latest_schema_version(conn) {
+        Ok(latest) => latest,
+        Err(_) => return read_failure("the FTS5 index state could not be inspected"),
+    };
+    let definition: Option<String> = match conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events_fts'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+    {
+        Ok(definition) => definition,
+        Err(_) => return read_failure("the FTS5 index state could not be inspected"),
+    };
+    let Some(definition) = definition else {
+        // On a migrated database `impkeeper migrate --db <path>` skips every
+        // version already recorded in `schema_migrations`, so it cannot
+        // recreate `events_fts`; only an unmigrated database (migration 1 not
+        // recorded) is repaired by migrating.
+        let recorded = match migration_recorded(conn, EVENTS_FTS_MIGRATION) {
+            Ok(recorded) => recorded,
+            Err(_) => return read_failure("the FTS5 index state could not be inspected"),
+        };
+        let remediation = if recorded {
+            restore.to_string()
+        } else {
+            format!(
+                "{RESTORE_INSTALLATION} or, for a database that was never migrated, run `impkeeper migrate --db '{}'`",
+                command_path(db)
+            )
+        };
+        return with_remediation(
+            check(
+                CHECK_FTS5,
+                Severity::Fail,
+                "the events_fts full-text index is missing",
+                json!({"reason": "table_missing"}),
+            ),
+            remediation,
+        );
+    };
+    if !definition.to_ascii_lowercase().contains("using fts5") {
+        return with_remediation(
+            check(
+                CHECK_FTS5,
+                Severity::Fail,
+                "the events_fts index is not an FTS5 virtual table",
+                json!({"reason": "not_fts5"}),
+            ),
+            restore,
+        );
+    }
+    let mut missing_shadow = Vec::new();
+    for table in FTS5_SHADOW_TABLES {
+        match table_exists(conn, table) {
+            Ok(true) => {}
+            Ok(false) => missing_shadow.push(table),
+            Err(_) => return read_failure("the FTS5 index state could not be inspected"),
+        }
+    }
+    if !missing_shadow.is_empty() {
+        return with_remediation(
+            check(
+                CHECK_FTS5,
+                Severity::Fail,
+                "the events_fts index is incomplete",
+                json!({"reason": "shadow_tables_missing", "missing_tables": missing_shadow}),
+            ),
+            restore,
+        );
+    }
+    // `events_fts.rowid` is `events.seq` (`crates/impkeeper-storage/src/db.rs`),
+    // so the index is compared by rowid, not by row count.
+    let counts = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM events),
+                (SELECT COUNT(*) FROM events_fts),
+                (SELECT COUNT(*) FROM events e
+                  WHERE NOT EXISTS (SELECT 1 FROM events_fts f WHERE f.rowid = e.seq)),
+                (SELECT COUNT(*) FROM events_fts f
+                  WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.seq = f.rowid))",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        },
+    );
+    let (events, indexed, missing_index_rows, extra_index_rows) = match counts {
+        Ok(counts) => counts,
+        Err(_) => return read_failure("the FTS5 event index could not be counted"),
+    };
+    if missing_index_rows != 0 || extra_index_rows != 0 {
+        return with_remediation(
+            check(
+                CHECK_FTS5,
+                Severity::Fail,
+                format!(
+                    "the events_fts index rowids do not match the {events} event(s) ({missing_index_rows} unindexed event(s), {extra_index_rows} extra index row(s))"
+                ),
+                json!({
+                    "reason": "row_mismatch",
+                    "events": events,
+                    "indexed_events": indexed,
+                    "missing_index_rows": missing_index_rows,
+                    "extra_index_rows": extra_index_rows,
+                }),
+            ),
+            restore,
+        );
+    }
+    let knowledge_schema = if latest < KNOWLEDGE_SCHEMA_MIGRATION {
+        "not_current"
+    } else {
+        match impkeeper_storage::knowledge::schema_state_read_only(conn) {
+            Ok(true) => "exact",
+            Ok(false) => {
+                // Migrations 21-25 create all 13 knowledge tables
+                // unconditionally, so none present at schema 50 or later means
+                // the tables were dropped; the runtime schema guard refuses
+                // that state with `knowledge_schema`.
+                return with_remediation(
+                    check(
+                        CHECK_FTS5,
+                        Severity::Fail,
+                        "the knowledge schema tables are absent",
+                        json!({
+                            "reason": "knowledge_schema",
+                            "events": events,
+                            "indexed_events": indexed,
+                        }),
+                    ),
+                    "restore the installation database from backup; the knowledge schema guard refuses a database whose knowledge tables are absent (`knowledge_schema`)",
+                );
+            }
+            Err(_) => {
+                return with_remediation(
+                    check(
+                        CHECK_FTS5,
+                        Severity::Fail,
+                        "the knowledge schema is partial or drifted",
+                        json!({
+                            "reason": "knowledge_schema",
+                            "events": events,
+                            "indexed_events": indexed,
+                        }),
+                    ),
+                    "restore the installation database from backup; the knowledge schema guard refuses a partial or drifted schema (`knowledge_schema`)",
+                );
+            }
+        }
+    };
+    check(
+        CHECK_FTS5,
+        Severity::Ok,
+        format!("the events_fts index rowids match all {events} event(s)"),
+        json!({
+            "events": events,
+            "indexed_events": indexed,
+            "knowledge_schema": knowledge_schema,
+        }),
+    )
+}
+
+/// Stored extension worker-run and MCP server records
+/// (`doctor.workers_mcp`, doctor contract v1 check 16).
+fn check_workers_mcp(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_WORKERS_MCP,
+                    Severity::Fail,
+                    "extension worker and MCP records are not readable",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    let latest = match latest_schema_version(conn) {
+        Ok(latest) => latest,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_WORKERS_MCP,
+                    Severity::Fail,
+                    "the extension worker and MCP schema state could not be inspected",
+                    json!({"reason": "unreadable"}),
+                ),
+                database_remediation("unreadable", db),
+            );
+        }
+    };
+    if latest < EXTENSION_WORKERS_MIGRATION {
+        return check(
+            CHECK_WORKERS_MCP,
+            Severity::Info,
+            "the database predates extension worker and MCP records",
+            json!({"state": "not_recorded"}),
+        );
+    }
+    let mut missing = Vec::new();
+    for table in [
+        "extension_worker_runs",
+        "extension_mcp_servers",
+        "extension_mcp_health_checks",
+        "extension_mcp_calls",
+    ] {
+        match table_exists(conn, table) {
+            Ok(true) => {}
+            Ok(false) => missing.push(table),
+            Err(_) => {
+                return with_remediation(
+                    check(
+                        CHECK_WORKERS_MCP,
+                        Severity::Fail,
+                        "extension worker and MCP tables could not be inspected",
+                        json!({"reason": "unreadable"}),
+                    ),
+                    database_remediation("unreadable", db),
+                );
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return with_remediation(
+            check(
+                CHECK_WORKERS_MCP,
+                Severity::Fail,
+                "extension worker and MCP tables are missing",
+                json!({"reason": "table_missing", "missing_tables": missing}),
+            ),
+            RESTORE_INSTALLATION,
+        );
+    }
+    let verification =
+        match impkeeper_storage::extensions::verify_extension_workers_mcp_read_only(conn) {
+            Ok(verification) => verification,
+            Err(_) => {
+                return with_remediation(
+                    check(
+                        CHECK_WORKERS_MCP,
+                        Severity::Fail,
+                        "extension worker and MCP records could not be verified",
+                        json!({"reason": "unreadable"}),
+                    ),
+                    database_remediation("unreadable", db),
+                );
+            }
+        };
+    let detail = json!({
+        "worker_runs": verification.worker_runs,
+        "mcp_servers": verification.mcp_servers,
+        "registered_servers": verification.registered_servers,
+        "issue_count": verification.issue_count,
+        "issues": verification.issues,
+        "subjects": verification.subjects,
+    });
+    if verification.issue_count == 0 {
+        return check(
+            CHECK_WORKERS_MCP,
+            Severity::Ok,
+            format!(
+                "extension worker and MCP records are consistent ({} worker run(s), {} registered MCP server(s))",
+                verification.worker_runs, verification.registered_servers
+            ),
+            detail,
+        );
+    }
+    with_remediation(
+        check(
+            CHECK_WORKERS_MCP,
+            Severity::Fail,
+            format!(
+                "{} extension worker or MCP record issue(s) found",
+                verification.issue_count
+            ),
+            detail,
+        ),
+        "restore the installation database from backup; worker and MCP records must match the installed manifest and file inventory (the runtime refuses mismatches with `extension_worker_*` and `extension_mcp_*` labels)",
+    )
+}
+
+/// Local asset request paths referenced by `index.html` (`src`/`href`
+/// attributes); external, data and fragment references are ignored. The scan
+/// is a text heuristic, not an HTML parser: an attribute match counts only at
+/// an attribute boundary (start of the text, whitespace or `<`), so names that
+/// merely end in the searched name (`data-href`, `xlink:href`) are ignored;
+/// text inside inline scripts or comments is not told apart from markup.
+fn index_asset_references(index: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(index);
+    let bytes = text.as_bytes();
+    let mut references = Vec::new();
+    for (attribute, quote) in [
+        ("src=\"", '"'),
+        ("href=\"", '"'),
+        ("src='", '\''),
+        ("href='", '\''),
+    ] {
+        let mut offset = 0usize;
+        while let Some(relative) = text[offset..].find(attribute) {
+            let start = offset + relative;
+            let boundary =
+                start == 0 || matches!(bytes[start - 1], b' ' | b'\t' | b'\n' | b'\r' | b'<');
+            let value_start = start + attribute.len();
+            let Some(end_offset) = text[value_start..].find(quote) else {
+                break;
+            };
+            if boundary
+                && let Some(path) = local_asset_path(&text[value_start..value_start + end_offset])
+            {
+                references.push(path);
+            }
+            offset = value_start + end_offset + 1;
+        }
+    }
+    references.sort();
+    references.dedup();
+    references
+}
+
+fn local_asset_path(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with('#')
+        || value.starts_with("data:")
+        || value.starts_with("http://")
+        || value.starts_with("https://")
+        || value.starts_with("//")
+        || value.starts_with("mailto:")
+        || value.starts_with("javascript:")
+    {
+        return None;
+    }
+    let without_suffix = value.split(['#', '?']).next().unwrap_or(value);
+    let cleaned = without_suffix
+        .strip_prefix("./")
+        .or_else(|| without_suffix.strip_prefix('/'))
+        .unwrap_or(without_suffix);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(format!("/{cleaned}"))
+}
+
+/// Served web UI bundle validity and the assets referenced by its index page
+/// (`doctor.asset_compatibility`, doctor contract v1 check 17). No bundle
+/// contract version exists, so no version compatibility is claimed.
+fn check_asset_compatibility(ui_dir: Option<&Path>) -> DoctorCheck {
+    let Some(dir) = ui_dir else {
+        return check(
+            CHECK_ASSET_COMPATIBILITY,
+            Severity::Info,
+            "no web UI bundle directory given; asset compatibility check skipped",
+            json!({"ui_dir": Value::Null, "assets_checked": 0}),
+        );
+    };
+    let shown = dir.display().to_string();
+    let rebuild = "rebuild the web UI bundle (`cd ui && npm run build`) and pass its directory with `--ui-dir` and `impkeeper serve --api-ui-dir`";
+    if !dir.is_dir() {
+        return with_remediation(
+            check(
+                CHECK_ASSET_COMPATIBILITY,
+                Severity::Fail,
+                "the web UI bundle directory is unavailable",
+                json!({"reason": "ui_dir_missing", "ui_dir": shown}),
+            ),
+            rebuild,
+        );
+    }
+    let bundle = match WebUiBundle::load(dir) {
+        Ok(bundle) => bundle,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_ASSET_COMPATIBILITY,
+                    Severity::Fail,
+                    "the web UI bundle would be refused by `impkeeper serve --api-ui-dir`",
+                    json!({"reason": "bundle_invalid", "ui_dir": shown}),
+                ),
+                format!(
+                    "{rebuild}; the bundle must be a real directory of regular files with allowed names, no symlinks and an index.html"
+                ),
+            );
+        }
+    };
+    let Some(index) = bundle.index_html() else {
+        return with_remediation(
+            check(
+                CHECK_ASSET_COMPATIBILITY,
+                Severity::Fail,
+                "the web UI bundle has no index page",
+                json!({"reason": "bundle_invalid", "ui_dir": shown}),
+            ),
+            rebuild,
+        );
+    };
+    let references = index_asset_references(index);
+    let checked = references.len();
+    let missing: Vec<String> = references
+        .into_iter()
+        .filter(|path| !bundle.has_asset(path))
+        .collect();
+    if !missing.is_empty() {
+        let shown_missing: Vec<String> = missing
+            .iter()
+            .take(MAX_ASSET_MISSING_PATHS)
+            .cloned()
+            .collect();
+        return with_remediation(
+            check(
+                CHECK_ASSET_COMPATIBILITY,
+                Severity::Fail,
+                format!(
+                    "the web UI bundle is missing {} asset(s) referenced by index.html",
+                    missing.len()
+                ),
+                json!({
+                    "reason": "asset_missing",
+                    "ui_dir": shown,
+                    "assets_checked": checked,
+                    "missing": shown_missing,
+                }),
+            ),
+            "rebuild the web UI bundle (`cd ui && npm run build`) so index.html and its assets match, then pass the rebuilt directory with `--ui-dir`",
+        );
+    }
+    check(
+        CHECK_ASSET_COMPATIBILITY,
+        Severity::Ok,
+        format!(
+            "web UI bundle loads under the serve rules and {checked} referenced asset(s) are present"
+        ),
+        json!({"ui_dir": shown, "assets_checked": checked}),
+    )
+}
+
 fn build_report(args: &DoctorArgs, checks: Vec<DoctorCheck>) -> DoctorReport {
     let mut summary = DoctorSummary {
         ok: 0,
@@ -1485,6 +2139,9 @@ fn run_checks(args: &DoctorArgs) -> DoctorReport {
         check_provider_routes(&args.db, &database),
         check_provider_consent(&args.db, &database),
         check_emergency_stop(&args.db, &database),
+        check_extension_integrity(&args.db, &database),
+        check_fts5(&args.db, &database),
+        check_workers_mcp(&args.db, &database),
     ];
     // Release a pending-WAL snapshot before the canary scan walks the data
     // directory, and keep the documented check order.
@@ -1493,6 +2150,7 @@ fn run_checks(args: &DoctorArgs) -> DoctorReport {
     checks.push(check_canary_scan(&data_dir, &args.canary));
     checks.push(setup);
     checks.extend(installation);
+    checks.push(check_asset_compatibility(args.ui_dir.as_deref()));
     build_report(args, checks)
 }
 
@@ -1501,6 +2159,7 @@ pub fn closing_report(db: &Path) -> DoctorReport {
     run_checks(&DoctorArgs {
         db: db.to_path_buf(),
         data_dir: None,
+        ui_dir: None,
         json: true,
         strict: false,
         canary: Vec::new(),

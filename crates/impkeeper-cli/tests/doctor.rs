@@ -5,16 +5,17 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 
 use impkeeper_core::clock::FixedClock;
+use impkeeper_core::redaction::Redactor;
 use impkeeper_providers::capability::CapabilityRegistry;
 use impkeeper_security::audit::{AuditAction, AuditInput, AuditLog};
 use impkeeper_security::vault::MAX_VAULT_FILE_BYTES;
-use impkeeper_storage::Database;
+use impkeeper_storage::{Database, ExtensionInstallRequest, InstallTarget};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
 const NOW: i64 = 1_767_225_600;
 
-const CHECK_IDS: [&str; 13] = [
+const CHECK_IDS: [&str; 17] = [
     "doctor.binary_version",
     "doctor.data_directory",
     "doctor.schema_migrations",
@@ -28,6 +29,10 @@ const CHECK_IDS: [&str; 13] = [
     "doctor.provider_routes",
     "doctor.provider_consent",
     "doctor.emergency_stop",
+    "doctor.extension_integrity",
+    "doctor.fts5",
+    "doctor.workers_mcp",
+    "doctor.asset_compatibility",
 ];
 
 fn doctor_cmd() -> Command {
@@ -127,8 +132,8 @@ fn doctor_reports_unactivated_installation_human_and_json_and_stays_read_only() 
         .map(|check| check["id"].as_str().expect("id"))
         .collect();
     assert_eq!(ids, CHECK_IDS);
-    assert_eq!(report["summary"]["ok"], 7);
-    assert_eq!(report["summary"]["info"], 5);
+    assert_eq!(report["summary"]["ok"], 10);
+    assert_eq!(report["summary"]["info"], 6);
     assert_eq!(report["summary"]["warn"], 1);
     assert_eq!(report["summary"]["fail"], 0);
 
@@ -186,7 +191,7 @@ fn doctor_reports_unactivated_installation_human_and_json_and_stays_read_only() 
     );
     assert!(
         json_stdout.starts_with(
-            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":7,\"info\":5,\"warn\":1,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
+            "{\"contract_version\":1,\"strict\":false,\"passed\":true,\"summary\":{\"ok\":10,\"info\":6,\"warn\":1,\"fail\":0},\"checks\":[{\"id\":\"doctor.binary_version\",\"severity\":\"ok\",\"message\":"
         ),
         "unexpected json key order: {json_stdout}"
     );
@@ -209,7 +214,7 @@ fn doctor_reports_unactivated_installation_human_and_json_and_stays_read_only() 
             .iter()
             .filter(|line| line.starts_with("ok doctor."))
             .count(),
-        7
+        10
     );
     assert_eq!(
         lines
@@ -219,7 +224,7 @@ fn doctor_reports_unactivated_installation_human_and_json_and_stays_read_only() 
         1
     );
     assert!(human.contains("audit hash chain verified (2 entries)"));
-    assert!(human.contains("summary: ok=7 info=5 warn=1 fail=0 strict=false passed"));
+    assert!(human.contains("summary: ok=10 info=6 warn=1 fail=0 strict=false passed"));
     assert!(!human.contains("ok   doctor"), "human lines are not padded");
     assert!(!human.trim_start().starts_with('{'));
 
@@ -243,7 +248,7 @@ fn missing_database_fails_read_only_and_is_not_created() {
     assert_eq!(out.status.code(), Some(1));
     let report = report_of(&out);
     assert_eq!(report["passed"], false);
-    assert_eq!(report["summary"]["fail"], 8);
+    assert_eq!(report["summary"]["fail"], 11);
     let setup = check_by_id(&report, "doctor.setup");
     assert_eq!(setup["severity"], "warn");
     assert_eq!(setup["detail"]["state"], "not_started");
@@ -1672,4 +1677,713 @@ fn installation_checks_fail_closed_on_a_record_without_usable_paths() {
         assert_eq!(check["severity"], "fail", "{id}");
         assert_eq!(check["detail"]["reason"], "record_invalid", "{id}");
     }
+}
+
+const SKILL_FIXTURE: &str = include_str!("../../../fixtures/extensions/skill_alpha.json");
+const MCP_FIXTURE: &str = include_str!("../../../fixtures/extensions/mcp_alpha.json");
+const WORKER_FIXTURE: &str = include_str!("../../../fixtures/extensions/tool_alpha_worker.json");
+const LOCK_FIXTURE: &str = include_str!("../../../fixtures/extensions/lockfile_alpha.json");
+
+fn install_fixture(db: &Path, snapshot_text: &str) -> i64 {
+    let snapshot = impkeeper_orchestrator::parse_package_snapshot(snapshot_text).expect("snapshot");
+    let mut store = Database::open(db).expect("open");
+    store
+        .install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project("project-a"),
+                snapshot: &snapshot,
+                actor: "owner",
+            },
+            &FixedClock::new(NOW),
+            &Redactor::empty(),
+        )
+        .expect("install");
+    Connection::open(db)
+        .expect("open")
+        .query_row(
+            "SELECT install_seq FROM extension_installs WHERE extension_id = ?1 AND version = ?2",
+            params![snapshot.manifest.id, snapshot.manifest.version.to_string()],
+            |row| row.get(0),
+        )
+        .expect("install row")
+}
+
+#[test]
+fn missing_database_fails_new_record_checks_and_skips_asset_check() {
+    // Covered by `missing_database_fails_read_only_and_is_not_created`: the
+    // three record checks fail closed with the missing-database reason and the
+    // asset check is an info skip without `--ui-dir`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = dir.path().join("absent.sqlite");
+    let out = run_doctor(&db, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    for id in [
+        "doctor.extension_integrity",
+        "doctor.fts5",
+        "doctor.workers_mcp",
+    ] {
+        let check = check_by_id(&report, id);
+        assert_eq!(check["severity"], "fail", "{id}");
+        assert_eq!(check["detail"]["reason"], "missing", "{id}");
+        assert!(
+            check["remediation"]
+                .as_str()
+                .expect("remediation")
+                .contains("impkeeper migrate --db"),
+            "{id}"
+        );
+    }
+    let asset = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(asset["severity"], "info");
+    assert_eq!(asset["detail"]["assets_checked"], 0);
+    assert!(asset["detail"]["ui_dir"].is_null());
+}
+
+#[test]
+fn extension_integrity_check_verifies_records_and_fails_closed_on_tampering() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let skill = impkeeper_orchestrator::parse_package_snapshot(SKILL_FIXTURE).expect("skill");
+    let mut store = Database::open(&db).expect("open");
+    store
+        .install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project("project-a"),
+                snapshot: &skill,
+                actor: "owner",
+            },
+            &FixedClock::new(NOW),
+            &Redactor::empty(),
+        )
+        .expect("install");
+    store
+        .cache_extension_package(&skill, "owner", &FixedClock::new(NOW), &Redactor::empty())
+        .expect("cache");
+    drop(store);
+    let lockfile = impkeeper_orchestrator::parse_lockfile(LOCK_FIXTURE).expect("lockfile");
+    Connection::open(&db)
+        .expect("open")
+        .execute(
+            "INSERT INTO extension_lock_revisions
+                (project_id, revision, lock_json, revision_digest, written_by, created_at)
+             VALUES (?1, 1, ?2, ?3, 'owner', ?4)",
+            params![
+                "project-a",
+                lockfile.canonical_json(),
+                lockfile.revision_digest(),
+                NOW
+            ],
+        )
+        .expect("lock revision");
+
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0), "{report}");
+    let check = check_by_id(&report, "doctor.extension_integrity");
+    assert_eq!(check["severity"], "ok", "{check}");
+    assert_eq!(check["detail"]["installs"], 1);
+    assert_eq!(check["detail"]["cache_entries"], 1);
+    assert_eq!(check["detail"]["lock_revisions"], 1);
+    assert_eq!(check["detail"]["issue_count"], 0);
+    assert_eq!(check["detail"]["issues"], serde_json::json!([]));
+    assert!(check.get("remediation").is_none());
+
+    let sql = |statement: &str| {
+        Connection::open(&db)
+            .expect("open")
+            .execute_batch(statement)
+            .expect("sql");
+    };
+
+    // A missing inventory file breaks the count and the declared entry point.
+    sql("DELETE FROM extension_files WHERE path = 'scripts/run.sh'");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    assert_finding(
+        &report,
+        "doctor.extension_integrity",
+        "fail",
+        "file_count_mismatch",
+    );
+    assert_finding(
+        &report,
+        "doctor.extension_integrity",
+        "fail",
+        "entry_point_missing",
+    );
+    let check = check_by_id(&report, "doctor.extension_integrity");
+    assert!(
+        check["detail"]["subjects"]
+            .as_array()
+            .expect("subjects")
+            .contains(&serde_json::json!("alpha-review@1.0.0"))
+    );
+    assert!(
+        check["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("backup")
+    );
+
+    // A tampered stored cache rendition no longer matches its digest.
+    sql("UPDATE extension_cache_entries SET instruction_body = 'tampered body'");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(
+        &report,
+        "doctor.extension_integrity",
+        "fail",
+        "cache_rendition_mismatch",
+    );
+
+    // A tampered lock revision digest no longer matches its canonical lockfile.
+    sql("DROP TRIGGER extension_lock_revisions_no_update;
+         UPDATE extension_lock_revisions
+         SET revision_digest = '0000000000000000000000000000000000000000000000000000000000000000'");
+    let (_, report) = inspect(dir.path(), &db);
+    assert_finding(
+        &report,
+        "doctor.extension_integrity",
+        "fail",
+        "lock_revision_mismatch",
+    );
+}
+
+#[test]
+fn extension_and_worker_checks_report_old_schema_and_missing_tables() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    Connection::open(&db)
+        .expect("open")
+        .execute_batch("DELETE FROM schema_migrations WHERE version >= 26")
+        .expect("old schema");
+    let (code, report) = inspect(dir.path(), &db);
+    // The recorded schema now misses migrations 26+, so the schema check fails;
+    // the new checks report their own old-schema states.
+    assert_eq!(code, Some(1), "{report}");
+    let extension = check_by_id(&report, "doctor.extension_integrity");
+    assert_eq!(extension["severity"], "info");
+    assert_eq!(extension["detail"]["state"], "not_recorded");
+    let workers = check_by_id(&report, "doctor.workers_mcp");
+    assert_eq!(workers["severity"], "info");
+    assert_eq!(workers["detail"]["state"], "not_recorded");
+    let fts = check_by_id(&report, "doctor.fts5");
+    assert_eq!(fts["severity"], "ok");
+    assert_eq!(fts["detail"]["knowledge_schema"], "not_current");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    Connection::open(&db)
+        .expect("open")
+        .execute_batch("DROP TABLE extension_installs; DROP TABLE extension_worker_runs;")
+        .expect("drop");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let extension = check_by_id(&report, "doctor.extension_integrity");
+    assert_eq!(extension["severity"], "fail");
+    assert_eq!(extension["detail"]["reason"], "table_missing");
+    assert_eq!(
+        extension["detail"]["missing_tables"],
+        serde_json::json!(["extension_installs"])
+    );
+    // `impkeeper migrate` skips recorded migrations, so it is not offered.
+    let remediation = extension["remediation"].as_str().expect("remediation");
+    assert!(remediation.contains("restore the installation database from backup"));
+    assert!(!remediation.contains("impkeeper migrate"));
+    let workers = check_by_id(&report, "doctor.workers_mcp");
+    assert_eq!(workers["severity"], "fail");
+    assert_eq!(workers["detail"]["reason"], "table_missing");
+    assert_eq!(
+        workers["detail"]["missing_tables"],
+        serde_json::json!(["extension_worker_runs"])
+    );
+    let remediation = workers["remediation"].as_str().expect("remediation");
+    assert!(remediation.contains("restore the installation database from backup"));
+    assert!(!remediation.contains("impkeeper migrate"));
+}
+
+#[test]
+fn extension_integrity_check_handles_a_schema_26_database_without_cache_tables() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    // A database recorded at schema 26 has the extension registry but not the
+    // migration-27 cache and lockfile tables.
+    Connection::open(&db)
+        .expect("open")
+        .execute_batch(
+            "DELETE FROM schema_migrations WHERE version >= 27;
+             DROP TABLE extension_cache_files;
+             DROP TABLE extension_cache_entries;
+             DROP TABLE extension_lock_revisions;",
+        )
+        .expect("schema 26");
+    let (_, report) = inspect(dir.path(), &db);
+    let extension = check_by_id(&report, "doctor.extension_integrity");
+    assert_eq!(extension["severity"], "ok", "{extension}");
+    assert_eq!(extension["detail"]["installs"], 0);
+    assert_eq!(extension["detail"]["cache_entries"], 0);
+    assert_eq!(extension["detail"]["lock_revisions"], 0);
+    assert_eq!(extension["detail"]["issue_count"], 0);
+    let workers = check_by_id(&report, "doctor.workers_mcp");
+    assert_eq!(workers["severity"], "info");
+    assert_eq!(workers["detail"]["state"], "not_recorded");
+}
+
+#[test]
+fn fts5_check_reports_ok_and_fails_closed_on_index_problems() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let sql = |statement: &str| {
+        Connection::open(&db)
+            .expect("open")
+            .execute_batch(statement)
+            .expect("sql");
+    };
+
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0), "{report}");
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "ok");
+    assert_eq!(check["detail"]["events"], 0);
+    assert_eq!(check["detail"]["indexed_events"], 0);
+    assert_eq!(check["detail"]["knowledge_schema"], "exact");
+
+    // An event without an index row is a row-count mismatch.
+    sql("INSERT INTO events (project_id, task_id, type, payload_json, state_version, created_at, schema_version)
+         VALUES ('project-a', 'task-a', 'user_message', '{}', 1, 1, 1)");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "row_mismatch");
+    assert_eq!(check["detail"]["events"], 1);
+    assert_eq!(check["detail"]["indexed_events"], 0);
+
+    // Adding the matching index row restores parity.
+    sql(
+        "INSERT INTO events_fts (rowid, project_id, task_id, event_type, text)
+         VALUES (1, 'project-a', 'task-a', 'user_message', '{}')",
+    );
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0), "{report}");
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "ok");
+    assert_eq!(check["detail"]["events"], 1);
+    assert_eq!(check["detail"]["indexed_events"], 1);
+
+    // An index row with a different rowid fails even when the counts match:
+    // `events_fts.rowid` is `events.seq`.
+    sql("DELETE FROM events_fts WHERE rowid = 1;
+         INSERT INTO events_fts (rowid, project_id, task_id, event_type, text)
+         VALUES (2, 'project-a', 'task-a', 'user_message', '{}')");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "row_mismatch");
+    assert_eq!(check["detail"]["events"], 1);
+    assert_eq!(check["detail"]["indexed_events"], 1);
+    assert_eq!(check["detail"]["missing_index_rows"], 1);
+    assert_eq!(check["detail"]["extra_index_rows"], 1);
+
+    // A missing FTS5 shadow table breaks the index.
+    sql("DROP TABLE events_fts_data");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "shadow_tables_missing");
+    assert_eq!(
+        check["detail"]["missing_tables"],
+        serde_json::json!(["events_fts_data"])
+    );
+
+    // A plain table with the same name is not the FTS5 index.
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let sql = |statement: &str| {
+        Connection::open(&db)
+            .expect("open")
+            .execute_batch(statement)
+            .expect("sql");
+    };
+    sql("DROP TABLE events_fts; CREATE TABLE events_fts (project_id TEXT)");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "not_fts5");
+
+    sql("DROP TABLE events_fts");
+    let (_, report) = inspect(dir.path(), &db);
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "table_missing");
+    // Migration 1 is recorded, so `impkeeper migrate` would skip it.
+    let remediation = check["remediation"].as_str().expect("remediation");
+    assert!(remediation.contains("restore the installation database from backup"));
+    assert!(!remediation.contains("impkeeper migrate"));
+
+    // A drifted knowledge schema is refused by the read-only guard.
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    Connection::open(&db)
+        .expect("open")
+        .execute_batch("DROP TABLE knowledge_records")
+        .expect("drift");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "knowledge_schema");
+    assert!(
+        check["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("restore the installation database from backup")
+    );
+
+    // All 13 knowledge tables are created unconditionally by migrations 21-25;
+    // none present at schema 50 or later is a tampered database the runtime
+    // knowledge schema guard refuses, not an ok state.
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    Connection::open(&db)
+        .expect("open")
+        .execute_batch(
+            "DROP TABLE knowledge_records;
+             DROP TABLE project_index_entries;
+             DROP TABLE project_index_state;
+             DROP TABLE knowledge_exclusions;
+             DROP TABLE knowledge_deletion_log;
+             DROP TABLE knowledge_preferences;
+             DROP TABLE knowledge_promotion_requests;
+             DROP TABLE knowledge_review_requests;
+             DROP TABLE knowledge_retention_policies;
+             DROP TABLE knowledge_boundary_settings;
+             DROP TABLE knowledge_export_audit;
+             DROP TABLE knowledge_index_telemetry;
+             DROP TABLE knowledge_retrieval_telemetry;",
+        )
+        .expect("drop knowledge schema");
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1), "{report}");
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "knowledge_schema");
+    assert_eq!(
+        check["message"], "the knowledge schema tables are absent",
+        "{check}"
+    );
+    let remediation = check["remediation"].as_str().expect("remediation");
+    assert!(remediation.contains("restore the installation database from backup"));
+    assert!(!remediation.contains("impkeeper migrate"));
+}
+
+#[test]
+fn fts5_check_offers_migrate_only_for_an_unmigrated_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = dir.path().join("empty.sqlite");
+    Connection::open(&db).expect("create empty sqlite database");
+    let (_, report) = inspect(dir.path(), &db);
+    let check = check_by_id(&report, "doctor.fts5");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "table_missing");
+    let remediation = check["remediation"].as_str().expect("remediation");
+    assert!(remediation.contains("restore the installation database from backup"));
+    assert!(remediation.contains("impkeeper migrate --db"));
+}
+
+#[test]
+fn workers_mcp_check_verifies_records_and_fails_closed_on_broken_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let worker_seq = install_fixture(&db, WORKER_FIXTURE);
+    let mcp_seq = install_fixture(&db, MCP_FIXTURE);
+    let conn = Connection::open(&db).expect("open");
+    let mcp_permission: String = conn
+        .query_row(
+            "SELECT permission_digest FROM extension_installs WHERE install_seq = ?1",
+            params![mcp_seq],
+            |row| row.get(0),
+        )
+        .expect("mcp permission digest");
+    conn.execute(
+        "INSERT INTO extension_worker_runs
+            (project_id, install_seq, install_scope, extension_id, version, scope_kind, scope_id,
+             entry_point_kind, entry_point_path, input_names_json, input_digest,
+             env_names_json, credential_names_json, config_keys_json, timeout_seconds,
+             outcome, reason, worker_started, worker_stopped, output_digest, output_size,
+             actor, created_at)
+         VALUES ('project-a', ?1, 'project', 'alpha-runner', '0.1.0', 'project', 'project-a',
+             'executable', 'bin/run', '[]', ?2, '[]', '[]', '[]', 10,
+             'ok', 'ok', 1, 1, '', 0, 'owner', ?3)",
+        params![worker_seq, "a".repeat(64), NOW],
+    )
+    .expect("worker run");
+    conn.execute(
+        "INSERT INTO extension_mcp_servers
+            (project_id, install_seq, install_scope, extension_id, version, server_id,
+             transport_kind, transport_ref, timeout_seconds, permission_digest, state,
+             approval_ref, registered_by, created_at, updated_at)
+         VALUES ('project-a', ?1, 'project', 'alpha-mcp', '0.1.0', 'alpha-mcp',
+             'stdio', 'fixture-mcp', 10, ?2, 'registered', 'approval-1', 'owner', ?3, ?3)",
+        params![mcp_seq, mcp_permission, NOW],
+    )
+    .expect("mcp server");
+    drop(conn);
+
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(0), "{report}");
+    let check = check_by_id(&report, "doctor.workers_mcp");
+    assert_eq!(check["severity"], "ok", "{check}");
+    assert_eq!(check["detail"]["worker_runs"], 1);
+    assert_eq!(check["detail"]["mcp_servers"], 1);
+    assert_eq!(check["detail"]["registered_servers"], 1);
+    assert_eq!(check["detail"]["issue_count"], 0);
+
+    let conn = Connection::open(&db).expect("open");
+    // Tampered installations can hold rows the schema would refuse; disable
+    // enforcement only on this fixture connection to plant them.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("foreign keys off");
+    // A worker run whose recorded entry point is not the manifest's worker entry.
+    conn.execute(
+        "INSERT INTO extension_worker_runs
+            (project_id, install_seq, install_scope, extension_id, version, scope_kind, scope_id,
+             entry_point_kind, entry_point_path, input_names_json, input_digest,
+             env_names_json, credential_names_json, config_keys_json, timeout_seconds,
+             outcome, reason, worker_started, worker_stopped, output_digest, output_size,
+             actor, created_at)
+         VALUES ('project-a', ?1, 'project', 'alpha-runner', '0.1.0', 'project', 'project-a',
+             'script', 'bin/other', '[]', ?2, '[]', '[]', '[]', 10,
+             'ok', 'ok', 0, 0, '', 0, 'owner', ?3)",
+        params![worker_seq, "b".repeat(64), NOW],
+    )
+    .expect("broken worker run");
+    // A registered MCP server whose permission digest and transport no longer
+    // match the reviewed install and manifest.
+    conn.execute(
+        "UPDATE extension_mcp_servers
+         SET permission_digest = '0000000000000000000000000000000000000000000000000000000000000000',
+             transport_ref = 'not a host token'
+         WHERE server_id = 'alpha-mcp'",
+        [],
+    )
+    .expect("tamper mcp server");
+    // History rows cannot exist without their server row.
+    conn.execute(
+        "INSERT INTO extension_mcp_health_checks
+            (server_seq, project_id, server_id, outcome, reason, connected, tools_count, checked_by, created_at)
+         VALUES (9999, 'project-a', 'ghost-mcp', 'ok', 'ok', 1, 0, 'owner', ?1)",
+        params![NOW],
+    )
+    .expect("orphan health");
+    conn.execute(
+        "INSERT INTO extension_mcp_calls
+            (server_seq, project_id, server_id, tool_name, arguments_digest, outcome, reason,
+             is_error, output_digest, output_size, called_by, created_at)
+         VALUES (9999, 'project-a', 'ghost-mcp', 'lookup', ?1, 'ok', 'ok', 0, '', 0, 'owner', ?2)",
+        params!["c".repeat(64), NOW],
+    )
+    .expect("orphan call");
+    drop(conn);
+
+    let (code, report) = inspect(dir.path(), &db);
+    assert_eq!(code, Some(1));
+    for label in [
+        "worker_entry_mismatch",
+        "worker_entry_missing",
+        "mcp_permission_mismatch",
+        "mcp_transport_invalid",
+        "mcp_health_orphaned",
+        "mcp_call_orphaned",
+    ] {
+        assert_finding(&report, "doctor.workers_mcp", "fail", label);
+    }
+    let check = check_by_id(&report, "doctor.workers_mcp");
+    assert!(
+        check["detail"]["subjects"]
+            .as_array()
+            .expect("subjects")
+            .contains(&serde_json::json!("alpha-runner@0.1.0"))
+    );
+    assert!(
+        check["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("extension_worker_")
+    );
+}
+
+fn web_bundle(dir: &Path) {
+    fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><head><link rel=\"stylesheet\" href=\"./assets/app-1.css\"><script type=\"module\" crossorigin src=\"/assets/app-1.js\"></script><link rel=\"preload\" href=\"https://cdn.example.com/x.js\"></head><body><a href=\"#section\">x</a></body></html>",
+    )
+    .expect("index");
+    fs::create_dir(dir.join("assets")).expect("assets");
+    fs::write(
+        dir.join("assets/app-1.js"),
+        "console.log('ASSET-CANARY-8f2a');",
+    )
+    .expect("js");
+    fs::write(dir.join("assets/app-1.css"), "body{}").expect("css");
+}
+
+#[test]
+fn asset_compatibility_check_validates_a_bundle_read_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    set_mode(dir.path(), 0o700);
+    let db = migrated_db(dir.path());
+    let bundle = tempfile::tempdir().expect("bundle");
+    web_bundle(bundle.path());
+    let before = snapshot(bundle.path());
+
+    let out = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .args(["--json", "--ui-dir"])
+        .arg(bundle.path())
+        .output()
+        .expect("run doctor");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(snapshot(bundle.path()), before);
+    let report = report_of(&out);
+    let check = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(check["severity"], "ok", "{check}");
+    assert_eq!(check["detail"]["assets_checked"], 2);
+    assert_eq!(
+        check["detail"]["ui_dir"],
+        bundle.path().display().to_string()
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("ASSET-CANARY-8f2a"), "asset content echoed");
+
+    // A referenced asset that is absent fails with its path.
+    fs::remove_file(bundle.path().join("assets/app-1.css")).expect("remove css");
+    let out = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .args(["--json", "--ui-dir"])
+        .arg(bundle.path())
+        .output()
+        .expect("run doctor");
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    let check = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "asset_missing");
+    assert_eq!(
+        check["detail"]["missing"],
+        serde_json::json!(["/assets/app-1.css"])
+    );
+    assert!(
+        check["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("cd ui && npm run build")
+    );
+
+    // Human output agrees with the JSON report.
+    let human = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .arg("--ui-dir")
+        .arg(bundle.path())
+        .output()
+        .expect("run doctor");
+    assert_eq!(human.status.code(), Some(1));
+    let human_text = String::from_utf8_lossy(&human.stdout);
+    assert!(human_text.contains(
+        "fail doctor.asset_compatibility the web UI bundle is missing 1 asset(s) referenced by index.html"
+    ));
+    assert!(
+        human_text
+            .contains("     remediation: rebuild the web UI bundle (`cd ui && npm run build`)")
+    );
+
+    // A bundle the serve loader refuses fails closed, also under --strict.
+    std::os::unix::fs::symlink(
+        bundle.path().join("assets/app-1.js"),
+        bundle.path().join("assets/link.js"),
+    )
+    .expect("symlink");
+    let out = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .args(["--json", "--strict", "--ui-dir"])
+        .arg(bundle.path())
+        .output()
+        .expect("run doctor");
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    let check = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "bundle_invalid");
+
+    // A missing bundle directory fails with its own reason.
+    let missing = bundle.path().join("absent");
+    let out = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .args(["--json", "--ui-dir"])
+        .arg(&missing)
+        .output()
+        .expect("run doctor");
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    let check = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(check["severity"], "fail");
+    assert_eq!(check["detail"]["reason"], "ui_dir_missing");
+    assert!(
+        check["detail"]["ui_dir"]
+            .as_str()
+            .expect("ui_dir")
+            .ends_with("absent")
+    );
+
+    // The reference scan is a text heuristic with an attribute boundary:
+    // attribute names that merely end in the searched name (`data-href`,
+    // `xlink:href`) are not asset references.
+    let heuristic = tempfile::tempdir().expect("bundle");
+    fs::write(
+        heuristic.path().join("index.html"),
+        "<!doctype html><img data-href=\"./assets/absent.png\" xlink:href=\"./assets/absent.svg\"><script src=\"./assets/app.js\"></script>",
+    )
+    .expect("index");
+    fs::create_dir(heuristic.path().join("assets")).expect("assets");
+    fs::write(heuristic.path().join("assets/app.js"), "x").expect("js");
+    let out = doctor_cmd()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .args(["--json", "--ui-dir"])
+        .arg(heuristic.path())
+        .output()
+        .expect("run doctor");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = report_of(&out);
+    let check = check_by_id(&report, "doctor.asset_compatibility");
+    assert_eq!(check["severity"], "ok", "{check}");
+    assert_eq!(check["detail"]["assets_checked"], 1);
 }
