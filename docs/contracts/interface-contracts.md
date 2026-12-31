@@ -2,6 +2,8 @@
 
 The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet (interface contract unchanged).
 
+**Interface contract 62 (2026-12-31, [ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):** the live view binds the vault status and lock/unlock controls in a `LiveVault` panel with explicit confirmation and a masked passphrase; the live product API mirror is version 30.
+
 **Interface contract 61 (2026-12-31, [ADR 0212](../adr/0212-wp04-bounded-file-change-diff-route.md)):** the live product API mirror is version 29 for the file-change diff read route; the live view renders and calls nothing new (live-view diff replay stays open).
 
 **Interface contract 60 (2026-12-29, [ADR 0196](../adr/0196-wp01-doctor-report-route.md)):** an activated install shows the [doctor report](interface-live-contracts.md#first-run-setup). The live product API mirror is version 28.
@@ -35,10 +37,10 @@ The live product API mirror is version 21 since [ADR 0188](../adr/0188-wp18-conv
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 61` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 29` |
+| Interface contract | `UI_CONTRACT_VERSION = 62` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 30` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 61, 2026-12-31: live product API mirror 29 for the file-change diff read route (live view unchanged) |
+| Latest change | Version 62, 2026-12-31: live vault status and lock/unlock controls in a `LiveVault` panel; live product API mirror 30 (beta U3 partial) |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -62,7 +64,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 61` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 62` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.

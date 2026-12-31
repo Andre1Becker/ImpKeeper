@@ -15,6 +15,7 @@
 - [Accepted slice — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
 - [Accepted slice — real-browser first-connect resume against a loopback service (beta S6 follow-up)](evidence/WP13/records-04.md)
 - [Accepted slice — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; fixture/loopback evidence)](evidence/WP13/records-05.md)
+- [Slice proposal — U3 live vault lock/unlock controls with masking, confirmation, audit and refused revoked sessions (beta U3; WP13 lead, proposal, grant binding open)](evidence/WP13/records-06.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead; product API read shape, live-view replay open)](evidence/WP04/records-03.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence; data side, UI binding deferred to U5)](evidence/WP10/records-05.md)
 - [Cross-link — WP11 D11 per-task advisory recommendation record and preview (accepted with fixture evidence; data side, composer display binding deferred to U6)](evidence/WP11/records-03.md#result-accepted-with-fixture-evidence)
