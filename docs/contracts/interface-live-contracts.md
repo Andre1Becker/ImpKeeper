@@ -66,7 +66,7 @@ The layout changes presentation only: it adds no request, route, stored data or 
 - **Connected:** a top bar above three labelled groups.
   - `Connection and tasks` (left): connection, task list and the live note under `About this view`.
   - `Task workspace` (centre): a `Chat` / `Tasks` switch over the [chat](#live-chat) and the task view (selected task stream with the composer draft, then owner task submission).
-  - `Inspector` (right, a `complementary` landmark): task controls, steering, approval inbox, route scope, extensions and emergency stop, in that order.
+  - `Inspector` (right, a `complementary` landmark): task controls, steering, approval inbox, route scope, extensions, quota usage and emergency stop, in that order.
   - The connection error banner sits under the top bar, outside the collapsible panes.
 - **Top bar:** `Toggle tasks panel` and `Toggle inspector panel` buttons with `aria-controls` and `aria-expanded`, the title with the live source tag, and two affordances that stay visible when the inspector is collapsed.
   - `Approvals: …` shows `not loaded` or the number of pending approvals in the last explicit inbox read (with `+` when truncated), marked `(last read)`.

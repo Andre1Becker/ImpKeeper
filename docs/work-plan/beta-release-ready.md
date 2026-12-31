@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next implementation: U4 (bind provider, model, quota, extension, project and profile management; reject stale writes and show authoritative read-back). U3 partial accepted 2026-12-31 with fixture/loopback evidence (live vault lock/unlock; grant UI binding open). U2 partial accepted 2026-12-31 with fixture/loopback evidence (service bounded redacted diff route; live-view replay open). U1 accepted 2026-12-31 with fixture/loopback evidence. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
+**Linux beta: not ready.** Next implementation: U4 ([proposed 2026-12-31 as a partial slice](../packages/evidence/WP13/records-07.md) — live quota-usage read panel; other management families recorded present or open). U3 partial accepted 2026-12-31 with fixture/loopback evidence (live vault lock/unlock; grant UI binding open). U2 partial accepted 2026-12-31 with fixture/loopback evidence (service bounded redacted diff route; live-view replay open). U1 accepted 2026-12-31 with fixture/loopback evidence. H4 live trace recorded 2026-12-29 (Mistral; DeepSeek refuses confidential project data while `training_use = used`). B1 was pulled forward; its real provider terms stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
