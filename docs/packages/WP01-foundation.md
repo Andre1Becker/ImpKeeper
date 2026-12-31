@@ -17,4 +17,5 @@
 - [Slice 16 — remaining read-only doctor coverage (beta S7); Slice history; Result](evidence/WP01/records-07.md)
 - [Slice 17 — doctor report route (beta S6), accepted](evidence/WP01/records-08.md)
 - [Q6 — opt-in local maintainability report](evidence/WP01/records-09.md)
+- [U10 — read-only doctor checks for extension integrity, FTS5, workers/MCP and asset compatibility (beta U10; WP01 lead)](evidence/WP01/records-10.md)
 - [Evidence by topic](evidence/WP01-foundation-slices.md)
