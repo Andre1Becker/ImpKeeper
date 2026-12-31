@@ -18,4 +18,5 @@
 - [Cross-link — U4 live quota-usage read-only panel and management binding gap analysis (beta U4 partial accepted; live quota-usage read panel delivered, management writes and stale-write tokens open)](evidence/WP13/records-07.md)
 - [Cross-link — U5 live analytics read route and inspector binding with per-surface gap analysis (beta U5 partial accepted; WP13 lead, interface mirror only; context/compression/subagent/wait/ETA surfaces and UI export open)](evidence/WP13/records-08.md)
 - [Result — U6 per-task advisory recommendation preview route with per-item gap analysis (beta U6 partial accepted; WP12 lead; product API contract-version-32 preview route delivered, composer UI binding open)](evidence/WP12/records-03.md)
+- [Slice proposal — U8 Signature default template, Settings → Layout visible elements and contextual surfacing with per-item gap analysis (beta U8 partial; proposal, full Agent OS layout parity and remaining surfacing open)](evidence/WP12/records-04.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead, interface mirror only, live-view diff replay open)](evidence/WP04/records-03.md)

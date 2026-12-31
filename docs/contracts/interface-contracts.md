@@ -1,6 +1,8 @@
 # Interface contracts
 
-The interface contract is version 65 and the live product API mirror is version 32 (see the field table below). [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet.
+The interface contract is version 66 and the live product API mirror is version 32 (see the field table below). [ADR 0188](../adr/0188-wp18-conversation-tasks.md): the chat parsers accept task entries and `conversation_task` events and do not show them yet.
+
+**Interface contract 66 (2026-12-31, [ADR 0216](../adr/0216-wp12-signature-default-layout-choices.md)):** Signature is the default layout template (`template: 'signature'`) for fresh and restored-default state; Settings → Layout offers visible-element choices (`projectList`, `inspector`, `activity`, all visible by default) persisted profile-locally under `impkeeper.shell.layout.v1` with fail-closed parsing and a restore-defaults control; a persistent safety bar keeps project identity, run state, pending approvals and emergency-stop availability outside every layout choice; a non-reflowing contextual surfacing zone shows the changed-files chip only while its backing read model state exists and the inspector is not visible, with hysteresis, no focus and one grouped polite announcement (beta U8 partial: proposed 2026-12-31 under the standing owner approval; full Agent OS layout parity, pin/mute and plop motion open).
 
 **Interface contract 65 (2026-12-31, [ADR 0215](../adr/0215-wp13-recommendation-preview-route.md)):** the live product API mirror is version 32 for the owner-only, project-scoped recommendation preview route; the live view renders and calls nothing new (the composer has no model or effort input and no recommendation client or panel exists; the composer recommendation display and accept flow stay open; beta U6 partial: accepted 2026-12-31 with fixture/loopback evidence, implementation `36cf18c9`, CI run 53001361866).
 
@@ -43,10 +45,10 @@ The interface contract is version 65 and the live product API mirror is version 
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 65` |
+| Interface contract | `UI_CONTRACT_VERSION = 66` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 32` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 65, 2026-12-31: mirror-only bump to the contract-version-32 recommendation preview route; the live view renders and calls nothing new; composer recommendation binding open (beta U6 partial: accepted 2026-12-31, implementation `36cf18c9`, CI run 53001361866) |
+| Latest change | Version 66, 2026-12-31: Signature default template, Settings → Layout visible-element choices under `impkeeper.shell.layout.v1` with restore defaults and fail-closed stored state, persistent safety bar and bounded changed-files contextual surfacing (beta U8 partial, proposed) |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -70,7 +72,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 65` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 66` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.
@@ -133,7 +135,8 @@ The token tables in `ui/packages/design-system/src/tokens.ts` are the single sou
 
 ## Shell structure
 
-- **Layout presets:** `workbench` (default), `focus` and `control-center` are layout presets over the same components, views, fixture scenario and state.
+- **Default template:** Signature (Round 34 Q359) is the default layout template. The stored layout state carries `template: 'signature'` and fresh or restored-default state is Signature (`defaultLayoutState()`); the full Agent OS navigation rail, Home/Studio/Journal/Inbox/Board/Atlas/Mission Control/Stats screens and pink interactive accent stay carried forward.
+- **Layout presets:** `workbench` (default), `focus` and `control-center` are optional layout presets over the same components, views, fixture scenario and state.
   - Workbench places project navigation left, conversation centre, inspector right and a compact status bar.
   - Focus places the conversation across the top with navigation and inspector beneath it; Control Center places the inspector first with conversation and navigation beside it.
   - DOM and focus order stay navigation → conversation → inspector in every preset.
@@ -142,9 +145,14 @@ The token tables in `ui/packages/design-system/src/tokens.ts` are the single sou
   - Separators (`role="separator"`, vertical orientation, labelled, focusable, `aria-valuemin`/`aria-valuemax`/`aria-valuenow`) support pointer dragging along the panel's inner edge and keyboard resizing (ArrowLeft/ArrowRight ±16 px with clamping, Home/End to the bounds).
   - Resizing is available in the Workbench and Control Center presets where the panel tracks are used; the Focus preset stacks navigation and inspector beneath the conversation, hides both resizers and preserves the stored widths.
   - Panels collapse and expand through the topbar buttons (with `aria-expanded` and `aria-controls`), Ctrl+B for projects and Ctrl+I for inspector by default.
-- **Restored layout state:** layout-only state is stored under `localStorage` key `impkeeper.shell.layout.v1` with `version: 1` and restored on reload.
-  - Parsing is fail-closed: an empty string or malformed JSON, an unsupported version, an unknown preset/family/appearance/motion, invalid panel fields, an invalid accent format, a non-object or incomplete/non-string shortcut map or an invalid/conflicting shortcut map resets to defaults and reports `interface_layout_state`; only an absent (`null`) entry loads defaults without an error.
-  - The stored state contains only layout fields and never stores scenario selection, task state, pending approvals or authority.
+- **Restored layout state:** layout-only state is stored profile-locally in browser `localStorage` under key `impkeeper.shell.layout.v1` with `version: 1` and restored on reload; it is never project-scoped, never authority and never stores scenario selection, task state, pending approvals or authority.
+  - The stored state carries `template` (`signature`) and `visible` (`{projectList, inspector, activity}` booleans, all `true` by default); "Restore layout defaults" restores the Signature defaults for every layout field.
+  - Parsing is fail-closed: an empty string or malformed JSON, an unsupported version, an unknown template/preset/family/appearance/motion, a missing or non-boolean visible field, an unknown visible element, invalid panel fields, an invalid accent format, a non-object or incomplete/non-string shortcut map or an invalid/conflicting shortcut map resets to defaults and reports `interface_layout_state`; only an absent (`null`) entry loads defaults without an error.
+- **Visible elements (Settings → Layout):** Settings → Layout offers a "Visible elements" checkbox group for `projectList` (Project list), `inspector` (Inspector) and `activity` (Activity), the template and profile-local persistence-scope readout and a restore-defaults control.
+  - A hidden element is `hidden` and takes no grid track; its stored width and collapse flag are preserved; its topbar toggle is disabled and its collapse shortcut does nothing while hidden. Hiding or showing elements changes presentation only — it never changes scenario state, pending approvals, permissions or authority, and never adds an authorizing control.
+- **Persistent safety bar:** a project-and-safety bar outside every layout choice and never hideable by settings or collapse shows the active project identity, the selected task's run state (status pill), the pending-approval state and emergency-stop availability. In the read-only fixture shell no authorizing approval or emergency-stop control exists; the live view's approval-inbox and emergency-stop buttons stay in its fixed topbar outside the panes and remain visible when panes are collapsed or stored visible elements are hidden.
+- **Contextual surfacing zone:** a reserved, non-reflowing surfacing zone shows the changed-files chip only while the scan has changed files and the inspector is not visible (collapsed or hidden in Settings → Layout).
+  - The chip is not focusable, never opens the inspector, appears only while its backing read model state exists, stays for a short hysteresis delay after the state ends and is announced through one grouped polite live region; nothing is shown while the inspector is visible (no duplicate view). Pending approval is shown by the persistent safety bar; the rest of the Q325 catalogue (session list, running subagents, budget/quota warning, error/recovery, ETA long-task rule), pin/mute and plop motion stay carried forward.
 - **Shortcuts and command palette:** default shortcuts are Ctrl+K (command palette), Ctrl+B (projects panel), Ctrl+I (inspector panel), Ctrl+Shift+F (focus project search) and Ctrl+Shift+L (reset layout).
   - Shortcuts are configurable; a spec requires at least one modifier plus one letter/digit key, normalises to `Ctrl`/`Alt`/`Shift`/`Meta` order and fails `interface_shortcut_invalid` or `interface_shortcut_conflict` without changing the stored map.
   - Esc is fixed to transient dismissal: it closes the command palette (and nothing else) and can never cancel a task or trigger a destructive action.
@@ -223,5 +231,5 @@ The live workspace mirrors [WP13's product API contract](product-api-contracts.m
 ## Verification boundary
 
 - See the [verification inventory](../packages/evidence/WP12/evidence-34.md#interface-contract-verification-inventory) for gate commands, fixture coverage and historical mirror checks.
-- Carried forward, not claimed here: OS-level keyboard, screen-reader, native-zoom and manual WCAG 2.2 AA checks, packaged installers/bundles and a release hardware measurement matrix, the rest of the Workbench shell live binding (scenario views, approval creation and remaining management surfaces), any live usage probe, extension management controls in the UI (install, review, activate, deactivate, revoke) and fixture-level provenance/trust details in the live extensions panel, the context/compression/subagent/wait/ETA live panels, the analytics-view v1 fixture mapping and a live UI analytics export control, the composer recommendation display and explicit accept flow, live browser evidence against a real write-capable service, the second-device view, WP12 closure and Gate D, and WP14/WP15 work.
+- Carried forward, not claimed here: OS-level keyboard, screen-reader, native-zoom and manual WCAG 2.2 AA checks, packaged installers/bundles and a release hardware measurement matrix, the rest of the Workbench shell live binding (scenario views, approval creation and remaining management surfaces), any live usage probe, extension management controls in the UI (install, review, activate, deactivate, revoke) and fixture-level provenance/trust details in the live extensions panel, the context/compression/subagent/wait/ETA live panels, the analytics-view v1 fixture mapping and a live UI analytics export control, the composer recommendation display and explicit accept flow, the full Agent OS navigation rail and Signature screens, pink interactive accent, the remaining Q325 contextual surfacing items, pin/mute and plop motion, live-view Signature binding, live browser evidence against a real write-capable service, the second-device view, WP12 closure and Gate D, and WP14/WP15 work.
   - Automated axe, computed contrast, keyboard and 200 % viewport checks are automated fixture evidence, not manual assistive-technology conformance.
