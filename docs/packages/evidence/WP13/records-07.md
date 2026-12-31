@@ -59,7 +59,7 @@ One implementation session (cap 4 agent-hours); fixtures/loopback only; no live 
 
 ## Result
 
-**Status:** partial slice accepted 2026-12-31 under the standing owner approval for beta U4 (fixture/loopback evidence) — the live quota-usage read binding is delivered; the other management families stay as recorded in the gap analysis above. Proposal `54931911`; implementation `4956e885`, implementation CI run 52969195496 (ui, checks, desktop and commit-policy jobs all succeeded); acceptance and acceptance-commit CI run ids are recorded by the later acceptance commit.
+**Status:** partial slice accepted 2026-12-31 under the standing owner approval for beta U4 (fixture/loopback evidence) — the live quota-usage read binding is delivered; the other management families stay as recorded in the gap analysis above. Proposal `54931911`; implementation `4956e885`, implementation CI run 52969195496 (ui, checks, desktop and commit-policy jobs all succeeded); acceptance commit `2359a04a46e5f5f7e54f49ecbf915a2e40b4f9b3`, acceptance CI run 52972323775 (ui, checks, desktop and commit-policy jobs all succeeded).
 
 | Management family | Result status | Evidence / open remainder |
 |---|---|---|
