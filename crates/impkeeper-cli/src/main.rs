@@ -37,6 +37,7 @@ mod prompt;
 mod provider_consent;
 mod provider_fixture;
 mod provider_route;
+mod recommendation_api;
 mod registry_command;
 mod retention_schedule;
 mod run;

@@ -21,7 +21,7 @@ describe('LiveTaskListSection', () => {
     render(
       <LiveTaskListSection
         taskList={{
-          contract_version: 31,
+          contract_version: 32,
           project_id: 'project-a',
           tasks: [waiting],
           truncated: false,

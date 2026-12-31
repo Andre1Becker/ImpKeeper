@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the WP13 product API contract version 31.
+ * the WP13 product API contract version 32.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -29,7 +29,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 31;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 32;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',

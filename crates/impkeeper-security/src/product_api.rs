@@ -40,6 +40,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
+use impkeeper_core::adaptive_routing::TaskAdvisoryRecommendation;
 use impkeeper_core::citation::valid_citation;
 use impkeeper_core::clock::Clock;
 use impkeeper_core::cursor::{CursorError, encode_cursor};
@@ -74,7 +75,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 31;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 32;
 /// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
 /// the live lock state only, never a credential, passphrase or vault path.
 pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
@@ -943,6 +944,46 @@ pub const PRODUCT_ANALYTICS_MAX_FILTERS: usize = 8;
 /// Maximum raw query-string bytes accepted by the analytics read route.
 pub const PRODUCT_ANALYTICS_QUERY_MAX_BYTES: usize = 2048;
 
+/// Contract-version-32 project recommendation preview route bounds and exact
+/// wrapper keys ([ADR 0215](../adr/0215-wp13-recommendation-preview-route.md)): the
+/// accepted adaptive-routing-contract-3 record is served verbatim inside
+/// `recommendation`.
+pub const PRODUCT_RECOMMENDATION_RESPONSE_KEYS: [&str; 3] =
+    ["contract_version", "project_id", "recommendation"];
+/// Maximum raw request body bytes accepted by the recommendation preview route.
+pub const PRODUCT_RECOMMENDATION_MAX_BODY_BYTES: usize = 32768;
+/// Maximum request candidate rows accepted by the recommendation preview route,
+/// bound to `MAX_ADAPTIVE_ROUTES` in the adaptive routing contract.
+pub const PRODUCT_RECOMMENDATION_MAX_CANDIDATES: usize =
+    impkeeper_core::adaptive_routing::MAX_ADAPTIVE_ROUTES;
+/// Maximum `allowed_providers` labels accepted in the request requirements.
+pub const PRODUCT_RECOMMENDATION_MAX_PROVIDERS: usize = 16;
+/// Exact keys of the adaptive-routing-contract-3 `TaskAdvisoryRecommendation`
+/// record inside the recommendation wrapper.
+pub const PRODUCT_RECOMMENDATION_RECORD_KEYS: [&str; 17] = [
+    "contract_version",
+    "recommendation_version",
+    "task_id",
+    "workload_class",
+    "basis",
+    "evidence_class",
+    "route_mode",
+    "outcome",
+    "selection_source",
+    "manual_selection_wins",
+    "recommended",
+    "manual_selection",
+    "alternates",
+    "excluded",
+    "estimated_cost_micros",
+    "estimated_tokens",
+    "estimate_evidence_class",
+];
+/// Fixed effort labels reused from the provider vocabulary by the preview
+/// request candidate and manual-selection efforts.
+pub const PRODUCT_RECOMMENDATION_EFFORT_LABELS: [&str; 6] =
+    ["minimal", "low", "medium", "high", "extra_high", "adaptive"];
+
 /// Contract-version-10 project quota-usage listing bounds and exact key sets.
 /// The listing is capped at `PRODUCT_QUOTA_USAGE_LIMIT = 256` latest snapshot
 /// rows (one per `(scope, scope_ref, window)`) in ascending
@@ -1620,6 +1661,240 @@ pub trait ProductDataSource: Send + Sync {
     ) -> Result<AnalyticsReadModel, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+}
+
+/// Quota state of one preview request candidate: the Q29 label/value rule
+/// (`unknown` carries all nulls, every other label a positive `limit` and a
+/// `used` value with an optional positive `reset_at`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationQuota {
+    pub label: String,
+    pub limit: Option<u64>,
+    pub used: Option<u64>,
+    pub reset_at: Option<i64>,
+}
+
+/// One caller-supplied route candidate of the recommendation preview request,
+/// mirroring the `RouteCandidate` fields of the quota/failover contract.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationCandidate {
+    pub provider: String,
+    pub account_id: String,
+    pub model: String,
+    pub model_version: String,
+    pub effort: Option<String>,
+    pub route_class: String,
+    pub experimental_opted_in: bool,
+    pub external: bool,
+    pub consented: bool,
+    pub manual_selected: bool,
+    pub supports_tools: bool,
+    pub supports_structured: bool,
+    pub context_tokens: u64,
+    pub quality_tier: u8,
+    pub subscription: bool,
+    pub available: bool,
+    pub breaker_open: bool,
+    pub persistent_fault: bool,
+    pub quota: ProductRecommendationQuota,
+    pub cost_micros: u64,
+    pub fallback_billed: bool,
+    pub disclosure_refused: bool,
+}
+
+/// Caller-supplied route requirements of the recommendation preview request,
+/// mirroring the `RouteRequirements` fields of the quota/failover contract.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationRequirements {
+    pub route_mode: String,
+    pub policy: String,
+    pub local_only: bool,
+    pub allowed_providers: Vec<String>,
+    pub pinned_provider: Option<String>,
+    pub pinned_model: Option<String>,
+    pub requires_tools: bool,
+    pub requires_structured: bool,
+    pub min_context_tokens: u64,
+    pub budget_remaining_micros: u64,
+    pub paid_fallback_authorized: bool,
+}
+
+/// Optional caller-supplied task estimate; absent values stay `null` in the
+/// record and an `unknown` class requires both values absent.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationEstimate {
+    pub estimated_cost_micros: Option<u64>,
+    pub estimated_tokens: Option<u64>,
+    pub evidence_class: String,
+}
+
+/// Optional explicit manual selection; it wins over the advisory pick but
+/// must name an eligible ranked route.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationManualSelection {
+    pub provider: String,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+/// Contract-version-32 project recommendation preview request body: bounded
+/// exact-key caller-supplied preview inputs. `captured_at` is never a request
+/// field; the route reads it from the service clock.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRecommendationPreviewRequest {
+    pub task_id: String,
+    pub workload_class: Option<String>,
+    pub strategy_enabled: bool,
+    pub candidates: Vec<ProductRecommendationCandidate>,
+    pub requirements: ProductRecommendationRequirements,
+    pub estimate: Option<ProductRecommendationEstimate>,
+    pub manual_selection: Option<ProductRecommendationManualSelection>,
+}
+
+fn product_recommendation_token(value: &str, max_chars: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max_chars
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+fn product_recommendation_quota_valid(quota: &ProductRecommendationQuota) -> bool {
+    match quota.label.as_str() {
+        "unknown" => quota.limit.is_none() && quota.used.is_none() && quota.reset_at.is_none(),
+        "reported" | "calculated" | "estimated" => {
+            quota.limit.is_some_and(|limit| limit > 0)
+                && quota.used.is_some()
+                && quota.reset_at.is_none_or(|reset| reset > 0)
+        }
+        _ => false,
+    }
+}
+
+/// Fail-closed structural validation of a recommendation preview request:
+/// bounded tokens, fixed label vocabularies, candidate and provider list
+/// bounds, unique allowed providers and the Q29 quota and Q101 estimate
+/// label/value rules. Semantic preview validation (including WP06 hard
+/// exclusions and manual-selection eligibility) runs in the preview itself.
+pub fn product_recommendation_preview_valid(request: &ProductRecommendationPreviewRequest) -> bool {
+    if !product_recommendation_token(&request.task_id, 128)
+        || request
+            .workload_class
+            .as_deref()
+            .is_some_and(|class| !product_recommendation_token(class, 128))
+        || request.candidates.len() > PRODUCT_RECOMMENDATION_MAX_CANDIDATES
+    {
+        return false;
+    }
+    let candidates_ok = request.candidates.iter().all(|candidate| {
+        product_recommendation_token(&candidate.provider, 64)
+            && product_recommendation_token(&candidate.account_id, 128)
+            && product_recommendation_token(&candidate.model, 128)
+            && product_recommendation_token(&candidate.model_version, 64)
+            && candidate
+                .effort
+                .as_deref()
+                .is_none_or(|effort| PRODUCT_RECOMMENDATION_EFFORT_LABELS.contains(&effort))
+            && matches!(candidate.route_class.as_str(), "official" | "experimental")
+            && product_recommendation_quota_valid(&candidate.quota)
+    });
+    let requirements = &request.requirements;
+    let requirements_ok = matches!(
+        requirements.route_mode.as_str(),
+        "automatic"
+            | "quality"
+            | "balanced"
+            | "economy"
+            | "subscription_first"
+            | "local_first"
+            | "manual"
+            | "pinned"
+    ) && matches!(
+        requirements.policy.as_str(),
+        "local_only" | "approved_providers" | "standard" | "restricted" | "custom"
+    ) && requirements.allowed_providers.len()
+        <= PRODUCT_RECOMMENDATION_MAX_PROVIDERS
+        && requirements
+            .allowed_providers
+            .iter()
+            .all(|provider| product_recommendation_token(provider, 64))
+        && {
+            let mut sorted = requirements.allowed_providers.clone();
+            sorted.sort();
+            sorted.dedup();
+            sorted.len() == requirements.allowed_providers.len()
+        }
+        && requirements
+            .pinned_provider
+            .as_deref()
+            .is_none_or(|provider| product_recommendation_token(provider, 64))
+        && requirements
+            .pinned_model
+            .as_deref()
+            .is_none_or(|model| product_recommendation_token(model, 128));
+    let estimate_ok = request.estimate.as_ref().is_none_or(|estimate| {
+        matches!(
+            estimate.evidence_class.as_str(),
+            "unknown" | "preliminary" | "developing" | "established" | "stale"
+        ) && if estimate.evidence_class == "unknown" {
+            estimate.estimated_cost_micros.is_none() && estimate.estimated_tokens.is_none()
+        } else {
+            estimate.estimated_cost_micros.is_some() || estimate.estimated_tokens.is_some()
+        }
+    });
+    let manual_ok = request.manual_selection.as_ref().is_none_or(|manual| {
+        product_recommendation_token(&manual.provider, 64)
+            && product_recommendation_token(&manual.model, 128)
+            && manual
+                .effort
+                .as_deref()
+                .is_none_or(|effort| PRODUCT_RECOMMENDATION_EFFORT_LABELS.contains(&effort))
+    });
+    candidates_ok && requirements_ok && estimate_ok && manual_ok
+}
+
+/// Failure of one served recommendation preview call ([ADR 0215](../adr/0215-wp13-recommendation-preview-route.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductRecommendationError {
+    /// The preview source could not answer or returned an invalid record.
+    Unavailable,
+    /// The preview refused the request (an ineligible manual selection, an
+    /// inconsistent label or a record validation break).
+    Refused,
+}
+
+impl ProductRecommendationError {
+    pub fn status(self) -> u16 {
+        match self {
+            Self::Unavailable => 503,
+            Self::Refused => 400,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+            Self::Refused => impkeeper_core::adaptive_routing::ADAPTIVE_TASK_RECOMMENDATION_LABEL,
+        }
+    }
+}
+
+/// Contract-version-32 per-task advisory recommendation preview source: returns
+/// the validated adaptive-routing-contract-3 record for one bounded preview
+/// request at the service capture time. Producing a preview makes no provider
+/// request and writes nothing; the route revalidates the record.
+pub trait ProductRecommendationSource: Send + Sync {
+    fn preview(
+        &self,
+        request: &ProductRecommendationPreviewRequest,
+        captured_at: i64,
+    ) -> Result<TaskAdvisoryRecommendation, ProductRecommendationError>;
 }
 
 /// Durable SQLite-backed product data source over the existing storage read

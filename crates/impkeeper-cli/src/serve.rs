@@ -41,6 +41,7 @@ use crate::provider_route::{
     provider_broker, quota_injection, read_passphrase_file, runner_failover, same_path,
     validate_inject_quota_request, validate_provider_route_paths,
 };
+use crate::recommendation_api::ApiRecommendation;
 use crate::run::{report_job, report_worker_binary};
 use crate::setup_command::ApiSetup;
 
@@ -1021,6 +1022,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 && !server.attach_vault(Arc::new(BrokerVaultSource::new(Arc::clone(broker))))
             {
                 return Err("product API startup failed: vault".into());
+            }
+            // The contract-version-32 recommendation preview serves the accepted
+            // D11 preview over the unchanged ranking (ADR 0215). It is a POST,
+            // so a product_read_only instance refuses it as any write route.
+            if !server.attach_recommendation(Arc::new(ApiRecommendation::new())) {
+                return Err("product API startup failed: recommendation".into());
             }
             // Setup writes run the CLI's own setup code (ADR 0194).
             if options.write_enabled {

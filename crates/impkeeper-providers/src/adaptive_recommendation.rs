@@ -12,11 +12,12 @@ use impkeeper_core::adaptive_routing::{
     expected_effort_rationale, expected_recommendation_reason, is_adaptive_token,
 };
 use impkeeper_core::performance_registry::{EvidenceClass, PerformanceRegistry};
-use impkeeper_core::quota::RouteMode;
+use impkeeper_core::quota::{ProjectPolicy, QuotaLabel, RouteMode};
+use impkeeper_security::product_api::ProductRecommendationPreviewRequest;
 
 use crate::adaptive_router::{rank_routes, rank_routes_with_history};
-use crate::contract::{Effort, ProviderKind};
-use crate::quota_failover::{RouteCandidate, RouteRequirements};
+use crate::contract::{Effort, ProviderKind, RouteClass};
+use crate::quota_failover::{QuotaState, RouteCandidate, RouteRequirements};
 
 /// Caller-supplied estimate for one composed task. Absent values stay `null`
 /// in the record (`unknown` evidence class) and are never derived from route
@@ -179,6 +180,163 @@ pub fn preview_task_recommendation(
     };
     record.validate()?;
     Ok(record)
+}
+
+fn product_effort(value: &str) -> Option<Effort> {
+    match value {
+        "minimal" => Some(Effort::Minimal),
+        "low" => Some(Effort::Low),
+        "medium" => Some(Effort::Medium),
+        "high" => Some(Effort::High),
+        "extra_high" => Some(Effort::ExtraHigh),
+        "adaptive" => Some(Effort::Adaptive),
+        _ => None,
+    }
+}
+
+fn product_route_class(value: &str) -> Option<RouteClass> {
+    match value {
+        "official" => Some(RouteClass::Official),
+        "experimental" => Some(RouteClass::Experimental),
+        _ => None,
+    }
+}
+
+fn product_evidence_class(value: &str) -> Option<EvidenceClass> {
+    match value {
+        "unknown" => Some(EvidenceClass::Unknown),
+        "preliminary" => Some(EvidenceClass::Preliminary),
+        "developing" => Some(EvidenceClass::Developing),
+        "established" => Some(EvidenceClass::Established),
+        "stale" => Some(EvidenceClass::Stale),
+        _ => None,
+    }
+}
+
+/// Bounded server-side request builder over the unchanged preview: maps the
+/// contract-version-32 product API preview request to the `RecommendationRequest`
+/// inputs at one injected capture time and returns the validated record. No
+/// history registry, wall clock, provider client or write is involved; an
+/// unknown label, an invalid request or an ineligible manual selection fails
+/// closed with `adaptive_task_recommendation`.
+pub fn preview_product_recommendation(
+    request: &ProductRecommendationPreviewRequest,
+    captured_at: i64,
+) -> Result<TaskAdvisoryRecommendation, &'static str> {
+    let invalid = || ADAPTIVE_TASK_RECOMMENDATION_LABEL;
+    let mut candidates = Vec::with_capacity(request.candidates.len());
+    for candidate in &request.candidates {
+        let provider = candidate
+            .provider
+            .parse::<ProviderKind>()
+            .map_err(|_| invalid())?;
+        let effort = match candidate.effort.as_deref() {
+            Some(value) => Some(product_effort(value).ok_or_else(invalid)?),
+            None => None,
+        };
+        let route_class = product_route_class(&candidate.route_class).ok_or_else(invalid)?;
+        let quota_label = candidate
+            .quota
+            .label
+            .parse::<QuotaLabel>()
+            .map_err(|_| invalid())?;
+        candidates.push(RouteCandidate {
+            provider,
+            account_id: candidate.account_id.clone(),
+            model: candidate.model.clone(),
+            model_version: candidate.model_version.clone(),
+            effort,
+            route_class,
+            experimental_opted_in: candidate.experimental_opted_in,
+            external: candidate.external,
+            consented: candidate.consented,
+            manual_selected: candidate.manual_selected,
+            supports_tools: candidate.supports_tools,
+            supports_structured: candidate.supports_structured,
+            context_tokens: candidate.context_tokens,
+            quality_tier: candidate.quality_tier,
+            subscription: candidate.subscription,
+            available: candidate.available,
+            breaker_open: candidate.breaker_open,
+            persistent_fault: candidate.persistent_fault,
+            quota: QuotaState {
+                label: quota_label,
+                limit: candidate.quota.limit,
+                used: candidate.quota.used,
+                reset_at: candidate.quota.reset_at,
+            },
+            cost_micros: candidate.cost_micros,
+            fallback_billed: candidate.fallback_billed,
+            disclosure_refused: candidate.disclosure_refused,
+        });
+    }
+    let requirements = &request.requirements;
+    let allowed_providers = requirements
+        .allowed_providers
+        .iter()
+        .map(|provider| {
+            provider
+                .as_str()
+                .parse::<ProviderKind>()
+                .map_err(|_| invalid())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let pinned_provider = match requirements.pinned_provider.as_deref() {
+        Some(provider) => Some(provider.parse::<ProviderKind>().map_err(|_| invalid())?),
+        None => None,
+    };
+    let route_requirements = RouteRequirements {
+        route_mode: requirements
+            .route_mode
+            .parse::<RouteMode>()
+            .map_err(|_| invalid())?,
+        policy: requirements
+            .policy
+            .parse::<ProjectPolicy>()
+            .map_err(|_| invalid())?,
+        local_only: requirements.local_only,
+        allowed_providers,
+        pinned_provider,
+        pinned_model: requirements.pinned_model.clone(),
+        requires_tools: requirements.requires_tools,
+        requires_structured: requirements.requires_structured,
+        min_context_tokens: requirements.min_context_tokens,
+        budget_remaining_micros: requirements.budget_remaining_micros,
+        paid_fallback_authorized: requirements.paid_fallback_authorized,
+    };
+    let estimate = match &request.estimate {
+        Some(estimate) => Some(TaskEstimate {
+            estimated_cost_micros: estimate.estimated_cost_micros,
+            estimated_tokens: estimate.estimated_tokens,
+            evidence_class: product_evidence_class(&estimate.evidence_class).ok_or_else(invalid)?,
+        }),
+        None => None,
+    };
+    let manual_selection = match &request.manual_selection {
+        Some(manual) => Some(ManualSelection {
+            provider: manual
+                .provider
+                .parse::<ProviderKind>()
+                .map_err(|_| invalid())?,
+            model: manual.model.clone(),
+            effort: match manual.effort.as_deref() {
+                Some(value) => Some(product_effort(value).ok_or_else(invalid)?),
+                None => None,
+            },
+        }),
+        None => None,
+    };
+    preview_task_recommendation(RecommendationRequest {
+        task_id: &request.task_id,
+        candidates: &candidates,
+        requirements: &route_requirements,
+        workload_class: request.workload_class.as_deref(),
+        history: None,
+        captured_at,
+        strategy_enabled: request.strategy_enabled,
+        estimate: estimate.as_ref(),
+        manual_selection: manual_selection.as_ref(),
+    })
 }
 
 #[cfg(test)]
@@ -691,6 +849,150 @@ mod tests {
                 None,
                 None,
             ),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+    }
+
+    fn product_candidate(
+        provider: &str,
+        model: &str,
+        tier: u8,
+        cost: u64,
+        consented: bool,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "provider": provider,
+            "account_id": "acct-a",
+            "model": model,
+            "model_version": "v1",
+            "effort": "medium",
+            "route_class": "official",
+            "experimental_opted_in": false,
+            "external": true,
+            "consented": consented,
+            "manual_selected": false,
+            "supports_tools": true,
+            "supports_structured": true,
+            "context_tokens": 200000,
+            "quality_tier": tier,
+            "subscription": false,
+            "available": true,
+            "breaker_open": false,
+            "persistent_fault": false,
+            "quota": {"label": "reported", "limit": 100, "used": 0, "reset_at": null},
+            "cost_micros": cost,
+            "fallback_billed": false,
+            "disclosure_refused": false,
+        })
+    }
+
+    fn product_request(
+        manual_selection: Option<serde_json::Value>,
+        estimate: Option<serde_json::Value>,
+        all_unconsented: bool,
+    ) -> ProductRecommendationPreviewRequest {
+        use serde_json::json;
+        let consented = |value: bool| value && !all_unconsented;
+        let body = json!({
+            "task_id": "task-1",
+            "workload_class": null,
+            "strategy_enabled": true,
+            "candidates": [
+                product_candidate("openai", "model-a", 4, 300, consented(true)),
+                product_candidate("anthropic", "model-b", 5, 500, consented(true)),
+                product_candidate("mistral", "model-c", 4, 200, consented(true)),
+                product_candidate("deepseek", "model-d", 3, 100, consented(false)),
+                product_candidate("kimi", "model-e", 3, 900, consented(true)),
+            ],
+            "requirements": {
+                "route_mode": "automatic",
+                "policy": "standard",
+                "local_only": false,
+                "allowed_providers": [],
+                "pinned_provider": null,
+                "pinned_model": null,
+                "requires_tools": false,
+                "requires_structured": false,
+                "min_context_tokens": 0,
+                "budget_remaining_micros": 600,
+                "paid_fallback_authorized": false,
+            },
+            "estimate": estimate,
+            "manual_selection": manual_selection,
+        });
+        serde_json::from_value(body).expect("preview request")
+    }
+
+    #[test]
+    fn product_preview_builder_maps_request_manual_wins_and_unknown_estimate_stays_null() {
+        use serde_json::json;
+        let record = preview_product_recommendation(&product_request(None, None, false), 1_000)
+            .expect("recommendation");
+        assert_eq!(record.selection_source, SelectionSource::Recommendation);
+        let pick = record.recommended.as_ref().expect("pick");
+        assert_eq!(pick.model, "model-b");
+        assert_eq!(pick.effort.as_deref(), Some("medium"));
+        assert!(record.estimated_cost_micros.is_none());
+        assert!(record.estimated_tokens.is_none());
+        assert_eq!(record.estimate_evidence_class, EvidenceClass::Unknown);
+        // Manual selection of an eligible alternate wins; the advisory pick stays.
+        let manual = json!({"provider": "mistral", "model": "model-c", "effort": "high"});
+        let overridden =
+            preview_product_recommendation(&product_request(Some(manual), None, false), 1_000)
+                .expect("manual override");
+        assert_eq!(
+            overridden.selection_source,
+            SelectionSource::ManualSelection
+        );
+        assert_eq!(overridden.recommended, record.recommended);
+        let echo = overridden.manual_selection.as_ref().expect("echo");
+        assert_eq!(echo.model, "model-c");
+        assert_eq!(echo.effort.as_deref(), Some("high"));
+        // An excluded manual selection is refused, never reviving a hard exclusion.
+        let excluded = json!({"provider": "deepseek", "model": "model-d", "effort": null});
+        assert_eq!(
+            preview_product_recommendation(&product_request(Some(excluded), None, false), 1_000),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+        // A provided estimate is carried; an all-excluded list is a safe no-candidate.
+        let estimate = json!({
+            "estimated_cost_micros": 450,
+            "estimated_tokens": null,
+            "evidence_class": "preliminary",
+        });
+        let none =
+            preview_product_recommendation(&product_request(None, Some(estimate), true), 1_000)
+                .expect("no candidate");
+        assert_eq!(none.outcome, RankingOutcome::NoCandidate);
+        assert!(none.recommended.is_none());
+        assert!(none.alternates.is_empty());
+        assert_eq!(none.selection_source, SelectionSource::None);
+        assert_eq!(none.estimated_cost_micros, Some(450));
+        assert!(none.estimated_tokens.is_none());
+        assert_eq!(none.estimate_evidence_class, EvidenceClass::Preliminary);
+    }
+
+    #[test]
+    fn product_preview_builder_refuses_unknown_labels_and_local_only_manual() {
+        use serde_json::json;
+        let mut request = product_request(None, None, false);
+        request.candidates[0].provider = "nope".into();
+        assert_eq!(
+            preview_product_recommendation(&request, 1_000),
+            Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
+        );
+        // A local-only policy excludes every external route; a manual selection
+        // cannot revive one.
+        let mut request = product_request(None, None, false);
+        request.requirements.policy = "local_only".into();
+        request.manual_selection = Some(
+            serde_json::from_value(
+                json!({"provider": "anthropic", "model": "model-b", "effort": null}),
+            )
+            .expect("manual"),
+        );
+        assert_eq!(
+            preview_product_recommendation(&request, 1_000),
             Err(ADAPTIVE_TASK_RECOMMENDATION_LABEL)
         );
     }

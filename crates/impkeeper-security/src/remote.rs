@@ -49,8 +49,10 @@ use crate::product_api::{
     PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS,
     PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT,
     PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
-    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
-    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_RECOMMENDATION_MAX_BODY_BYTES, PRODUCT_RECOMMENDATION_RECORD_KEYS,
+    PRODUCT_RECOMMENDATION_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
@@ -63,10 +65,12 @@ use crate::product_api::{
     ProductApprovalPage, ProductApprovalSource, ProductChatSource, ProductControlAction,
     ProductControlError, ProductControlSource, ProductDataError, ProductDataSource,
     ProductDoctorSource, ProductEmergencyReport, ProductEvent, ProductExtensionsList,
-    ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay,
+    ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList,
+    ProductRecommendationPreviewRequest, ProductRecommendationSource, ProductReplay,
     ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource,
     ProductSteerUpdate, ProductTask, ProductVaultSource, RegistryCollection, has_exact_keys,
-    passes_redaction, pin_change_approval_scope, product_doctor_body, valid_product_goal,
+    passes_redaction, pin_change_approval_scope, product_doctor_body,
+    product_recommendation_preview_valid, valid_product_goal,
 };
 
 use crate::session_store::{SESSION_IDLE_TTL_SECONDS, SessionRecord, SessionStore, token_hash};
@@ -465,6 +469,9 @@ struct Shared {
     /// Optional served-vault control source (contract version 30). When absent
     /// the vault routes answer `503 source_unavailable`.
     vault: OnceLock<Arc<dyn ProductVaultSource>>,
+    /// Optional contract-version-32 recommendation preview source (beta U6).
+    /// When absent the preview route answers `503 source_unavailable`.
+    recommendation: OnceLock<Arc<dyn ProductRecommendationSource>>,
     /// Per-read and per-write timeout of accepted TCP sockets. Always
     /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
     socket_timeout_ms: AtomicU64,
@@ -607,6 +614,16 @@ impl RunningServer {
     /// already attached.
     pub fn attach_vault(&self, vault: Arc<dyn ProductVaultSource>) -> bool {
         self.shared.vault.set(vault).is_ok()
+    }
+
+    /// Serves the contract-version-32 recommendation preview route; without it
+    /// that route answers `source_unavailable`. `false` when a source is
+    /// already attached.
+    pub fn attach_recommendation(
+        &self,
+        recommendation: Arc<dyn ProductRecommendationSource>,
+    ) -> bool {
+        self.shared.recommendation.set(recommendation).is_ok()
     }
 
     pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
@@ -777,6 +794,7 @@ fn start_server_with_product(
         setup: OnceLock::new(),
         doctor: OnceLock::new(),
         vault: OnceLock::new(),
+        recommendation: OnceLock::new(),
         socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
@@ -2325,6 +2343,14 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && request.method == "GET"
     {
         return handle_product_extensions(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 6
+        && segments[4] == "recommendation"
+        && segments[5] == "preview"
+        && request.method == "POST"
+    {
+        return handle_product_recommendation_preview(shared, request, auth, project_id, path);
     }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
@@ -4459,6 +4485,138 @@ fn product_analytics_response(
         && body
             .get("report")
             .is_some_and(|report| has_exact_keys(report, &PRODUCT_ANALYTICS_REPORT_KEYS));
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// Contract-version-32 project recommendation preview: owner session, empty
+/// query, exact-key bounded body, the unchanged D11 preview through an attached
+/// source, and the exact three-key wrapper. The returned record must echo the
+/// requested `task_id`, or it fails closed like any drifted record. Allowed
+/// previews are not audited; refusals and failures are metadata-only blocked
+/// audit rows. The route writes nothing, creates no task, lease, grant or
+/// spend, changes no model and makes no provider call.
+fn handle_product_recommendation_preview(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let invalid_body = || {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_BODY}),
+        );
+        HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_BODY}))
+    };
+    if request.body.len() > PRODUCT_RECOMMENDATION_MAX_BODY_BYTES {
+        return invalid_body();
+    }
+    let Ok(preview_request) =
+        serde_json::from_slice::<ProductRecommendationPreviewRequest>(&request.body)
+    else {
+        return invalid_body();
+    };
+    if !product_recommendation_preview_valid(&preview_request) {
+        return invalid_body();
+    }
+    let Some(source) = shared.recommendation.get() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let captured_at = shared.clock.now_unix_seconds();
+    match source.preview(&preview_request, captured_at) {
+        Ok(record) => product_recommendation_response(
+            shared,
+            auth,
+            project_id,
+            path,
+            &preview_request.task_id,
+            record,
+        ),
+        Err(error) => {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": error.label()}),
+            );
+            HttpResponse::json(error.status(), json!({"error": error.label()}))
+        }
+    }
+}
+
+fn product_recommendation_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    expected_task_id: &str,
+    record: impkeeper_core::adaptive_routing::TaskAdvisoryRecommendation,
+) -> HttpResponse {
+    let record_ok = record.validate().is_ok()
+        && record.contract_version == impkeeper_core::ADAPTIVE_ROUTING_CONTRACT_VERSION
+        && record.task_id == expected_task_id;
+    let record_value = serde_json::to_value(&record).unwrap_or(Value::Null);
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "recommendation": record_value,
+    });
+    let shapes_ok = record_ok
+        && has_exact_keys(&body, &PRODUCT_RECOMMENDATION_RESPONSE_KEYS)
+        && body.get("recommendation").is_some_and(|recommendation| {
+            has_exact_keys(recommendation, &PRODUCT_RECOMMENDATION_RECORD_KEYS)
+        });
     if !shapes_ok
         || !shared
             .redactor
@@ -7266,6 +7424,7 @@ mod tests {
             setup: OnceLock::new(),
             doctor: OnceLock::new(),
             vault: OnceLock::new(),
+            recommendation: OnceLock::new(),
             socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
         });
         (shared, audit)
@@ -7834,9 +7993,9 @@ mod tests {
             ProductApprovalError, ProductApprovalPage, ProductApprovalSource,
             ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
             ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
-            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRouteScopeList,
-            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
-            pin_change_approval_scope,
+            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRecommendationError,
+            ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
+            StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -13020,6 +13179,611 @@ mod tests {
             conn.last_insert_rowid()
         }
 
+        fn recommendation_preview_body(manual_selection: Option<Value>) -> String {
+            let candidate = |provider: &str, model: &str, tier: u8, cost: u64, consented: bool| {
+                json!({
+                    "provider": provider,
+                    "account_id": "acct-a",
+                    "model": model,
+                    "model_version": "v1",
+                    "effort": "medium",
+                    "route_class": "official",
+                    "experimental_opted_in": false,
+                    "external": true,
+                    "consented": consented,
+                    "manual_selected": false,
+                    "supports_tools": true,
+                    "supports_structured": true,
+                    "context_tokens": 200_000,
+                    "quality_tier": tier,
+                    "subscription": false,
+                    "available": true,
+                    "breaker_open": false,
+                    "persistent_fault": false,
+                    "quota": {"label": "reported", "limit": 100, "used": 0, "reset_at": null},
+                    "cost_micros": cost,
+                    "fallback_billed": false,
+                    "disclosure_refused": false,
+                })
+            };
+            json!({
+                "task_id": "task-preview-1",
+                "workload_class": null,
+                "strategy_enabled": true,
+                "candidates": [
+                    candidate("anthropic", "model-b", 5, 500, true),
+                    candidate("mistral", "model-c", 4, 200, true),
+                    candidate("deepseek", "model-d", 3, 100, false),
+                ],
+                "requirements": {
+                    "route_mode": "automatic",
+                    "policy": "standard",
+                    "local_only": false,
+                    "allowed_providers": [],
+                    "pinned_provider": null,
+                    "pinned_model": null,
+                    "requires_tools": false,
+                    "requires_structured": false,
+                    "min_context_tokens": 0,
+                    "budget_remaining_micros": 600,
+                    "paid_fallback_authorized": false,
+                },
+                "estimate": null,
+                "manual_selection": manual_selection,
+            })
+            .to_string()
+        }
+
+        fn recommendation_test_record(
+            manual: Option<(&str, &str, Option<&str>)>,
+        ) -> impkeeper_core::adaptive_routing::TaskAdvisoryRecommendation {
+            use impkeeper_core::adaptive_routing::{
+                AdvisoryPick, EffortRationale, ManualSelectionRecord, RECOMMENDATION_VERSION,
+                RankingOutcome, RecommendationReason, SelectionSource, TaskAdvisoryRecommendation,
+                UNKNOWN_WORKLOAD_CLASS,
+            };
+            use impkeeper_core::performance_registry::EvidenceClass;
+            TaskAdvisoryRecommendation {
+                contract_version: impkeeper_core::ADAPTIVE_ROUTING_CONTRACT_VERSION,
+                recommendation_version: RECOMMENDATION_VERSION,
+                task_id: "task-preview-1".into(),
+                workload_class: UNKNOWN_WORKLOAD_CLASS.into(),
+                basis: impkeeper_core::adaptive_routing::RoutingBasis::RuleBased,
+                evidence_class: EvidenceClass::Unknown,
+                route_mode: impkeeper_core::quota::RouteMode::Automatic,
+                outcome: RankingOutcome::Recommended,
+                selection_source: if manual.is_some() {
+                    SelectionSource::ManualSelection
+                } else {
+                    SelectionSource::Recommendation
+                },
+                manual_selection_wins: true,
+                recommended: Some(AdvisoryPick {
+                    provider: "anthropic".into(),
+                    account_id: "acct-a".into(),
+                    model: "model-b".into(),
+                    model_version: "v1".into(),
+                    effort: Some("medium".into()),
+                    route_class: "official".into(),
+                    reason: RecommendationReason::RuleAutomaticPreference,
+                    effort_rationale: EffortRationale::ConfiguredRouteEffort,
+                }),
+                manual_selection: manual.map(|(provider, model, effort)| ManualSelectionRecord {
+                    provider: provider.into(),
+                    model: model.into(),
+                    effort: effort.map(str::to_string),
+                }),
+                alternates: Vec::new(),
+                excluded: Vec::new(),
+                estimated_cost_micros: None,
+                estimated_tokens: None,
+                estimate_evidence_class: EvidenceClass::Unknown,
+            }
+        }
+
+        enum RecommendationOutcome {
+            EchoRequest,
+            Refused,
+            Unavailable,
+            Drifted,
+            MismatchedTask,
+        }
+
+        struct RecommendationTestSource {
+            calls: Arc<std::sync::Mutex<Vec<i64>>>,
+            outcome: Arc<std::sync::Mutex<RecommendationOutcome>>,
+        }
+
+        impl ProductRecommendationSource for RecommendationTestSource {
+            fn preview(
+                &self,
+                request: &ProductRecommendationPreviewRequest,
+                captured_at: i64,
+            ) -> Result<
+                impkeeper_core::adaptive_routing::TaskAdvisoryRecommendation,
+                ProductRecommendationError,
+            > {
+                self.calls.lock().unwrap().push(captured_at);
+                match &*self.outcome.lock().unwrap() {
+                    RecommendationOutcome::EchoRequest => {
+                        let manual = request.manual_selection.as_ref();
+                        Ok(recommendation_test_record(manual.map(|manual| {
+                            (
+                                manual.provider.as_str(),
+                                manual.model.as_str(),
+                                manual.effort.as_deref(),
+                            )
+                        })))
+                    }
+                    RecommendationOutcome::Refused => Err(ProductRecommendationError::Refused),
+                    RecommendationOutcome::Unavailable => {
+                        Err(ProductRecommendationError::Unavailable)
+                    }
+                    RecommendationOutcome::Drifted => {
+                        let mut record = recommendation_test_record(None);
+                        record.manual_selection_wins = false;
+                        Ok(record)
+                    }
+                    RecommendationOutcome::MismatchedTask => {
+                        let mut record = recommendation_test_record(None);
+                        record.task_id = "other-task".into();
+                        Ok(record)
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn product_api_recommendation_preview_is_owner_scoped_and_redacted() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("recommendation.sqlite");
+            let empty = Redactor::empty();
+            {
+                let mut writer = open_writer(&clock, &db_path, 151);
+                clock.set(NOW);
+                writer
+                    .create_task("project-b", "foreign-canary-task", clock.as_ref(), &empty)
+                    .expect("create task");
+            }
+            clock.set(NOW);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let outcome = Arc::new(std::sync::Mutex::new(RecommendationOutcome::EchoRequest));
+            let source = Arc::new(RecommendationTestSource {
+                calls: Arc::clone(&calls),
+                outcome: Arc::clone(&outcome),
+            });
+            assert!(server.attach_recommendation(source));
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+            let tasks_count = || -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open state db");
+                conn.query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+                    .expect("count tasks")
+            };
+            let route = "/api/v1/projects/project-a/recommendation/preview";
+
+            // Allowed preview: exact wrapper and record, null unknown estimates,
+            // one source call at the service clock, no task, no audit row.
+            let tasks_before = tasks_count();
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let body = recommendation_preview_body(None);
+            let (status, headers, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(
+                status,
+                200,
+                "recommendation preview: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before,
+                "an allowed preview adds no audit row"
+            );
+            assert_eq!(tasks_count(), tasks_before, "a preview creates no task");
+            assert_eq!(*calls.lock().unwrap(), vec![NOW]);
+            let text = String::from_utf8_lossy(&response);
+            assert!(!text.contains("foreign-canary-task"));
+            assert!(!text.contains("project-b"));
+            for (name, value) in &headers {
+                assert!(
+                    !name.contains("foreign-canary-task") && !value.contains("foreign-canary-task"),
+                    "foreign-project canary leaked into header {name}"
+                );
+                assert!(
+                    !name.contains("project-b") && !value.contains("project-b"),
+                    "foreign project echoed in header {name}"
+                );
+            }
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    assert!(
+                        !bytes
+                            .windows("foreign-canary-task".len())
+                            .any(|w| w == b"foreign-canary-task"),
+                        "foreign-project canary reached audit storage {:?}",
+                        entry.path()
+                    );
+                }
+            }
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_RECOMMENDATION_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["project_id"], "project-a");
+            let record = &value["recommendation"];
+            assert_keys(record, &PRODUCT_RECOMMENDATION_RECORD_KEYS);
+            assert_eq!(record["contract_version"], 3);
+            assert_eq!(record["recommendation_version"], 1);
+            assert_eq!(record["task_id"], "task-preview-1");
+            assert_eq!(record["selection_source"], "recommendation");
+            assert_eq!(record["manual_selection_wins"], true);
+            assert!(record["manual_selection"].is_null());
+            assert_eq!(record["recommended"]["model"], "model-b");
+            assert_eq!(record["recommended"]["effort"], "medium");
+            assert_eq!(record["recommended"]["reason"], "rule_automatic_preference");
+            assert_eq!(
+                record["recommended"]["effort_rationale"],
+                "configured_route_effort"
+            );
+            assert!(record["estimated_cost_micros"].is_null());
+            assert!(record["estimated_tokens"].is_null());
+            assert_eq!(record["estimate_evidence_class"], "unknown");
+            assert_eq!(PRODUCT_RECOMMENDATION_MAX_BODY_BYTES, 32768);
+            assert_eq!(
+                crate::product_api::PRODUCT_RECOMMENDATION_MAX_CANDIDATES,
+                impkeeper_core::adaptive_routing::MAX_ADAPTIVE_ROUTES
+            );
+
+            // A manual selection wins with its echo while the advisory pick stays.
+            let manual_body = recommendation_preview_body(Some(
+                json!({"provider": "mistral", "model": "model-c", "effort": "high"}),
+            ));
+            let (status, _, response) = owner.send_raw("POST", route, &[], manual_body.as_bytes());
+            assert_eq!(status, 200, "manual preview: {response:?}");
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            let record = &value["recommendation"];
+            assert_eq!(record["selection_source"], "manual_selection");
+            assert_eq!(record["recommended"]["model"], "model-b");
+            assert_eq!(
+                record["manual_selection"],
+                json!({"provider": "mistral", "model": "model-c", "effort": "high"})
+            );
+
+            // Refused, unavailable and drifted source answers fail closed.
+            *outcome.lock().unwrap() = RecommendationOutcome::Refused;
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "adaptive_task_recommendation"})
+            );
+            assert_eq!(blocked_count("adaptive_task_recommendation"), 1);
+            *outcome.lock().unwrap() = RecommendationOutcome::Unavailable;
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert_eq!(blocked_count("source_unavailable"), 1);
+            *outcome.lock().unwrap() = RecommendationOutcome::Drifted;
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert_eq!(blocked_count("source_unavailable"), 2);
+            *outcome.lock().unwrap() = RecommendationOutcome::MismatchedTask;
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 503, "a mismatched task_id echo fails closed");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert_eq!(blocked_count("source_unavailable"), 3);
+            *outcome.lock().unwrap() = RecommendationOutcome::EchoRequest;
+
+            // Invalid bodies and query refuse before any source call.
+            let calls_before = calls.lock().unwrap().len();
+            let mut over_bound = json!({
+                "task_id": "task-preview-1",
+                "workload_class": null,
+                "strategy_enabled": true,
+                "candidates": [],
+                "requirements": {
+                    "route_mode": "automatic", "policy": "standard", "local_only": false,
+                    "allowed_providers": [], "pinned_provider": null, "pinned_model": null,
+                    "requires_tools": false, "requires_structured": false,
+                    "min_context_tokens": 0, "budget_remaining_micros": 600,
+                    "paid_fallback_authorized": false,
+                },
+                "estimate": null,
+                "manual_selection": null,
+            });
+            let candidate = |index: usize| {
+                json!({
+                    "provider": "anthropic", "account_id": "acct-a",
+                    "model": format!("model-{index}"), "model_version": "v1",
+                    "effort": null, "route_class": "official",
+                    "experimental_opted_in": false, "external": true, "consented": true,
+                    "manual_selected": false, "supports_tools": true,
+                    "supports_structured": true, "context_tokens": 200_000,
+                    "quality_tier": 3, "subscription": false, "available": true,
+                    "breaker_open": false, "persistent_fault": false,
+                    "quota": {"label": "unknown", "limit": null, "used": null, "reset_at": null},
+                    "cost_micros": 100, "fallback_billed": false, "disclosure_refused": false,
+                })
+            };
+            over_bound["candidates"] = json!((0..65).map(candidate).collect::<Vec<_>>());
+            let mut extra = serde_json::from_str::<Value>(&body).unwrap();
+            extra["score"] = json!(1);
+            let mut bad_provider = serde_json::from_str::<Value>(&body).unwrap();
+            bad_provider["candidates"][0]["quota"] =
+                json!({"label": "unknown", "limit": 5, "used": null, "reset_at": null});
+            let bad_bodies = [
+                "not json".to_string(),
+                extra.to_string(),
+                serde_json::json!({"task_id": "task-preview-1"}).to_string(),
+                over_bound.to_string(),
+                bad_provider.to_string(),
+                format!("{{\"task_id\":\"{}\"}}", "a".repeat(33_000)),
+                recommendation_preview_body(None).replace("task-preview-1", "bad task"),
+            ];
+            let mut invalid_bodies = 0;
+            for bad in &bad_bodies {
+                let (status, _, response) = owner.send_raw("POST", route, &[], bad.as_bytes());
+                assert_eq!(
+                    status,
+                    400,
+                    "invalid body refused: {}",
+                    &bad[..bad.len().min(80)]
+                );
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+                invalid_bodies += 1;
+            }
+            assert_eq!(blocked_count("invalid_body"), invalid_bodies);
+            let query_route = format!("{route}?x=1");
+            let (status, _, response) = owner.send_raw("POST", &query_route, &[], body.as_bytes());
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert_eq!(blocked_count("invalid_query"), 1);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                calls_before,
+                "an invalid body or query makes no source call"
+            );
+
+            // Missing X-CSRF-Token on the new POST is refused before any source call.
+            let saved_csrf = owner.csrf.clone();
+            owner.csrf.clear();
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "csrf or origin check failed"})
+            );
+            assert_eq!(blocked_count("csrf_or_origin_invalid"), 1);
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                calls_before,
+                "a CSRF refusal makes no source call"
+            );
+            owner.csrf = saved_csrf;
+
+            // Non-owner role, foreign project, revoked and anonymous refusals.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            assert_eq!(blocked_count("owner_required"), 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'owner' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '{}' WHERE session_id = '{}'",
+                    json!(["project-b"]),
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-b/recommendation/preview",
+                &[],
+                body.as_bytes(),
+            );
+            assert_eq!(status, 200, "allowed project: {response:?}");
+            let (status, _, response) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert_eq!(blocked_count("project_not_allowed"), 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '{}' WHERE session_id = '{}'",
+                    json!(["project-a", "project-b"]),
+                    owner.session_id
+                ));
+            }
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) = owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 401);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 0 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 401);
+            server.shutdown();
+
+            // A product_read_only instance refuses the POST as any write route.
+            let read_only_db = open_writer(&clock, &db_path, 152);
+            let (read_only_server, read_only_certs, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(read_only_db)),
+                &[],
+                vec!["project-a".into(), "project-b".into()],
+                true,
+            );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(
+                status,
+                403,
+                "read-only preview: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            read_only_server.shutdown();
+
+            // A durable server without an attached source answers 503.
+            let data_only_db = open_writer(&clock, &db_path, 153);
+            let (data_only_server, data_only_certs, data_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(data_only_db)),
+                    &[],
+                    vec!["project-a".into()],
+                    false,
+                );
+            let mut data_only_owner =
+                connect_tls(&data_only_server, data_only_certs.path(), "localhost");
+            data_only_owner.enroll();
+            let (status, _, response) =
+                data_only_owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let conn = rusqlite::Connection::open_with_flags(
+                data_only_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let missing_source_rows: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(missing_source_rows >= 1);
+            data_only_server.shutdown();
+
+            // A redactor matching the recommended model fails closed without it.
+            let (canary_server, canary_certs, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["model-b"]);
+            let canary_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            assert!(
+                canary_server.attach_recommendation(Arc::new(RecommendationTestSource {
+                    calls: canary_calls,
+                    outcome: Arc::new(std::sync::Mutex::new(RecommendationOutcome::EchoRequest)),
+                }))
+            );
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, headers, response) =
+                canary_owner.send_raw("POST", route, &[], body.as_bytes());
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("model-b"));
+            for (name, value) in &headers {
+                assert!(
+                    !name.contains("model-b") && !value.contains("model-b"),
+                    "redaction canary leaked into header {name}"
+                );
+            }
+            let conn = rusqlite::Connection::open_with_flags(
+                canary_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+            drop(conn);
+            for entry in std::fs::read_dir(canary_audit.path()).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    assert!(
+                        !bytes.windows(b"model-b".len()).any(|w| w == b"model-b"),
+                        "redaction canary reached audit storage {:?}",
+                        entry.path()
+                    );
+                }
+            }
+            canary_server.shutdown();
+        }
+
         #[test]
         fn product_api_extensions_route_reads_bounded_metadata_rows_and_enforces_boundaries() {
             const BODY_CANARY: &str = "BODY_CANARY_EXTENSION_ROUTE_5F1A";
@@ -13131,7 +13895,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 31);
+            assert_eq!(value["contract_version"], 32);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -13215,7 +13979,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 31);
+            assert_eq!(member["contract_version"], 32);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -13437,7 +14201,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 31,
+                        "contract_version": 32,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
