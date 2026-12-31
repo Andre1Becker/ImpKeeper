@@ -19,7 +19,7 @@ use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::cursor::encode_cursor;
 use impkeeper_core::event::{EventType, NewEvent};
 use impkeeper_core::ids::DeterministicRandom;
-use impkeeper_core::quota::{LimitScope, QuotaLabel, QuotaWindow};
+use impkeeper_core::quota::{LimitScope, QuotaLabel, QuotaWindow, TelemetryLabel, TelemetryTokens};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::TaskStatus;
 use impkeeper_security::approvals::{ApprovalScope, ApprovalStore};
@@ -33,7 +33,7 @@ use impkeeper_security::remote::{
     BindMode, RemoteConfig, RunningServer, start_server_with_product_api,
     start_server_with_product_data,
 };
-use impkeeper_storage::{Database, QuotaSnapshotDraft, Transition};
+use impkeeper_storage::{CostEvidenceDraft, Database, QuotaSnapshotDraft, Transition};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -457,6 +457,42 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         writer.complete_setup_step(step, &serde_json::json!({}), NOW)?;
     }
     writer.activate_setup(NOW)?;
+    // Analytics fixture: an earlier task with one cost-evidence record so the
+    // contract-version-31 analytics read model carries a tasks breakdown, an
+    // estimated token total and an unknown (null) cost total. It is cancelled
+    // so it is terminal before the emergency-stop goldens.
+    clock.set(NOW - 1_000);
+    writer.create_task(PROJECT, "task-analytics", clock.as_ref(), &redactor)?;
+    let analytics_version = writer.get_task(PROJECT, "task-analytics")?.version;
+    clock.set(NOW - 950);
+    writer.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "task-analytics",
+            token_label: TelemetryLabel::Estimated,
+            tokens: TelemetryTokens {
+                input_tokens: Some(12),
+                output_tokens: Some(4),
+                cache_read_tokens: Some(2),
+                ..TelemetryTokens::default()
+            },
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        clock.as_ref(),
+        &redactor,
+    )?;
+    clock.set(NOW - 900);
+    writer.cancel_task(
+        PROJECT,
+        "task-analytics",
+        analytics_version,
+        clock.as_ref(),
+        &redactor,
+    )?;
+    clock.set(NOW);
     writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
     seed_golden_extensions(&db_path)?;
     seed_golden_quota(&mut writer, clock.as_ref())?;
@@ -1639,7 +1675,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 30);
+    assert_eq!(extensions_list_value["contract_version"], 31);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1687,6 +1723,41 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert!(unknown_row["used_value"].is_null(), "unknown used is null");
     assert!(unknown_row["reset_at"].is_null(), "unknown reset is null");
+
+    let analytics_query = format!(
+        "window_start={}&window_end={}&comparison_start={}&comparison_end={}",
+        NOW - 1_200,
+        NOW - 800,
+        NOW - 1_500,
+        NOW - 1_200
+    );
+    let analytics_report = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/analytics?{analytics_query}"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(
+        analytics_report.status,
+        200,
+        "analytics report: {}",
+        String::from_utf8_lossy(&analytics_report.body)
+    );
+    let analytics_value = json_body(&analytics_report);
+    assert_eq!(
+        analytics_value["contract_version"],
+        json!(impkeeper_security::product_api::PRODUCT_API_CONTRACT_VERSION)
+    );
+    assert_eq!(analytics_value["project_id"], json!(PROJECT));
+    assert_eq!(analytics_value["report"]["project_id"], json!(PROJECT));
+    assert_eq!(
+        analytics_value["report"]["window"],
+        json!({"start_at": NOW - 1_200, "end_at": NOW - 800})
+    );
+    assert_eq!(
+        analytics_value["report"]["comparison"],
+        json!({"start_at": NOW - 1_500, "end_at": NOW - 1_200})
+    );
 
     server.shutdown();
     Ok(json!({
@@ -1766,6 +1837,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "route_scope_pin_consumed": response_record(&route_scope_pin_consumed),
         "extensions_list": response_record(&extensions_list),
         "quota_usage_list": response_record(&quota_usage_list),
+        "analytics_report": response_record(&analytics_report),
         "route_scope_set_approved": response_record(&route_scope_set_approved),
     }))
 }

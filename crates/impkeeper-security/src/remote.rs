@@ -14,6 +14,9 @@ use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::{RandomSource, SystemRandom};
 use impkeeper_core::quota::{RouteScopeKind, valid_quota_window_label};
 use impkeeper_core::redaction::Redactor;
+use impkeeper_core::telemetry::{
+    AnalyticsFilter, AnalyticsFilterDimension, AnalyticsRequest, AnalyticsWindow,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
@@ -24,29 +27,30 @@ use crate::audit::{AuditAction, AuditInput, AuditLog};
 use crate::enrollment::generate_enrollment_token;
 use crate::enrollment_store::EnrollmentTokenStore;
 use crate::product_api::{
-    PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS, PRODUCT_APPROVAL_KEYS,
-    PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS,
-    PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
-    PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
-    PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
-    PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
-    PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY,
-    PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESULT_UNSUPPORTED,
-    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
-    PRODUCT_EXTENSION_ACTIVATION_STATES, PRODUCT_EXTENSION_CREDENTIAL_LIMIT,
-    PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS, PRODUCT_EXTENSION_DIGEST_CHARS,
-    PRODUCT_EXTENSION_ID_MAX_CHARS, PRODUCT_EXTENSION_INSTALL_SCOPES,
-    PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS, PRODUCT_EXTENSION_NAME_MAX_CHARS,
-    PRODUCT_EXTENSION_PERMISSION_KEYS, PRODUCT_EXTENSION_PERMISSION_KINDS,
-    PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
-    PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
-    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS, PRODUCT_FILE_DIFF_RESPONSE_KEYS,
-    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
-    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
-    PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
-    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
-    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_ANALYTICS_MAX_FILTERS, PRODUCT_ANALYTICS_QUERY_MAX_BYTES,
+    PRODUCT_ANALYTICS_RESPONSE_KEYS, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS,
+    PRODUCT_APPROVAL_KEYS, PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
+    PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS,
+    PRODUCT_EMERGENCY_HALTED_TASK_KEYS, PRODUCT_EMERGENCY_REPORT_KEYS,
+    PRODUCT_EMERGENCY_REPORT_LIMIT, PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS,
+    PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS,
+    PRODUCT_ERROR_CURSOR_BINDING_MISMATCH, PRODUCT_ERROR_INVALID_BODY,
+    PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND,
+    PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESULT_UNSUPPORTED, PRODUCT_ERROR_RESYNC_REQUIRED,
+    PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS, PRODUCT_EXTENSION_ACTIVATION_STATES,
+    PRODUCT_EXTENSION_CREDENTIAL_LIMIT, PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS,
+    PRODUCT_EXTENSION_DIGEST_CHARS, PRODUCT_EXTENSION_ID_MAX_CHARS,
+    PRODUCT_EXTENSION_INSTALL_SCOPES, PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS,
+    PRODUCT_EXTENSION_NAME_MAX_CHARS, PRODUCT_EXTENSION_PERMISSION_KEYS,
+    PRODUCT_EXTENSION_PERMISSION_KINDS, PRODUCT_EXTENSION_PERMISSION_LIMIT,
+    PRODUCT_EXTENSION_REVIEW_STATES, PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES,
+    PRODUCT_EXTENSIONS_LIMIT, PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS,
+    PRODUCT_FILE_DIFF_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
+    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS,
+    PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT,
+    PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
+    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
+    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
@@ -1332,6 +1336,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "projects", _, "extensions"]
+            | ["api", "v1", "projects", _, "analytics"]
             | ["api", "v1", "emergency-stop"]
             | ["api", "v1", "projects"]
             | ["api", "v1", "agent-profiles"]
@@ -2306,6 +2311,13 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && request.method == "GET"
     {
         return handle_product_quota_usage(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "analytics"
+        && request.method == "GET"
+    {
+        return handle_product_analytics(shared, request, auth, project_id, path);
     }
     if durable_product_mode(shared)
         && segments.len() == 5
@@ -4243,6 +4255,210 @@ fn product_quota_usage_response(
                         .and_then(Value::as_array)
                         .is_some_and(|items| items.len() == PRODUCT_QUOTA_USAGE_LIMIT)
             });
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// Exact keys of the telemetry-contract-9 report inside the analytics wrapper.
+const PRODUCT_ANALYTICS_REPORT_KEYS: [&str; 7] = [
+    "contract_version",
+    "project_id",
+    "captured_at",
+    "window",
+    "comparison",
+    "filters",
+    "categories",
+];
+
+/// Canonical non-negative decimal unix second for the analytics query grammar.
+fn product_analytics_seconds(value: &str) -> Result<i64, ()> {
+    if value.is_empty()
+        || value.len() > 12
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0'))
+    {
+        return Err(());
+    }
+    value.parse::<i64>().map_err(|_| ())
+}
+
+/// Contract-version-31 analytics read query parser: fixed query grammar
+/// (`window_start`, `window_end`, optional `comparison_start`/`comparison_end`
+/// pair, repeatable `filter=DIMENSION=VALUE` up to the bound), raw ASCII only
+/// (no percent-encoding), then the core request validation (bounds, filter
+/// support, order and uniqueness). The capture time is the service clock.
+fn product_analytics_request(
+    query: &str,
+    project_id: &str,
+    captured_at: i64,
+) -> Result<AnalyticsRequest, ()> {
+    if query.is_empty()
+        || query.len() > PRODUCT_ANALYTICS_QUERY_MAX_BYTES
+        || !query
+            .bytes()
+            .all(|byte| byte.is_ascii() && !byte.is_ascii_control() && byte != b' ' && byte != b'%')
+    {
+        return Err(());
+    }
+    let mut window_start: Option<i64> = None;
+    let mut window_end: Option<i64> = None;
+    let mut comparison_start: Option<i64> = None;
+    let mut comparison_end: Option<i64> = None;
+    let mut filters: Vec<AnalyticsFilter> = Vec::new();
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').ok_or(())?;
+        match key {
+            "window_start" => {
+                if window_start.is_some() {
+                    return Err(());
+                }
+                window_start = Some(product_analytics_seconds(value)?);
+            }
+            "window_end" => {
+                if window_end.is_some() {
+                    return Err(());
+                }
+                window_end = Some(product_analytics_seconds(value)?);
+            }
+            "comparison_start" => {
+                if comparison_start.is_some() {
+                    return Err(());
+                }
+                comparison_start = Some(product_analytics_seconds(value)?);
+            }
+            "comparison_end" => {
+                if comparison_end.is_some() {
+                    return Err(());
+                }
+                comparison_end = Some(product_analytics_seconds(value)?);
+            }
+            "filter" => {
+                if filters.len() >= PRODUCT_ANALYTICS_MAX_FILTERS {
+                    return Err(());
+                }
+                let (dimension, value) = value.split_once('=').ok_or(())?;
+                let dimension: AnalyticsFilterDimension = dimension.parse().map_err(|_| ())?;
+                if value.is_empty() {
+                    return Err(());
+                }
+                filters.push(AnalyticsFilter {
+                    dimension,
+                    value: value.to_string(),
+                });
+            }
+            _ => return Err(()),
+        }
+    }
+    let window = AnalyticsWindow {
+        start_at: window_start.ok_or(())?,
+        end_at: window_end.ok_or(())?,
+    };
+    let comparison = match (comparison_start, comparison_end) {
+        (None, None) => None,
+        (Some(start_at), Some(end_at)) => Some(AnalyticsWindow { start_at, end_at }),
+        _ => return Err(()),
+    };
+    let request = AnalyticsRequest {
+        project_id: project_id.to_string(),
+        captured_at,
+        window,
+        comparison,
+        filters,
+    };
+    request.validate().map_err(|_| ())?;
+    Ok(request)
+}
+
+/// Contract-version-31 project analytics read: owner session, fixed query
+/// grammar, project-scoped read model served verbatim. Allowed reads are not
+/// audited; refusals and failures are metadata-only blocked audit rows.
+fn handle_product_analytics(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    let captured_at = shared.clock.now_unix_seconds();
+    let Ok(analytics_request) = product_analytics_request(&request.query, project_id, captured_at)
+    else {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    };
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match product.analytics_report(&analytics_request) {
+        Ok(report) => product_analytics_response(shared, auth, project_id, path, report),
+        Err(_) => product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        ),
+    }
+}
+
+fn product_analytics_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    report: impkeeper_core::telemetry::AnalyticsReadModel,
+) -> HttpResponse {
+    let report_ok = report.validate().is_ok() && report.project_id == project_id;
+    let report_value = serde_json::to_value(&report).unwrap_or(Value::Null);
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "report": report_value,
+    });
+    let shapes_ok = report_ok
+        && has_exact_keys(&body, &PRODUCT_ANALYTICS_RESPONSE_KEYS)
+        && body
+            .get("report")
+            .is_some_and(|report| has_exact_keys(report, &PRODUCT_ANALYTICS_REPORT_KEYS));
     if !shapes_ok
         || !shared
             .redactor
@@ -7599,10 +7815,10 @@ mod tests {
         use crate::approvals::{ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore};
         use crate::policy::RiskTier;
         use crate::product_api::{
-            ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
-            PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
-            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_DOCTOR_CHECK_KEYS, PRODUCT_DOCTOR_KEYS,
-            PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
+            ApprovalStoreSource, PRODUCT_ANALYTICS_MAX_FILTERS, PRODUCT_ANALYTICS_RESPONSE_KEYS,
+            PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS, PRODUCT_APPROVAL_LIST_KEYS,
+            PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_DOCTOR_CHECK_KEYS,
+            PRODUCT_DOCTOR_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
             PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
             PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
             PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
@@ -7628,11 +7844,15 @@ mod tests {
         use impkeeper_core::ids::DeterministicRandom;
         use impkeeper_core::quota::{
             LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
+            TelemetryLabel, TelemetryTokens,
         };
         use impkeeper_core::task::TaskStatus;
+        use impkeeper_core::telemetry::AnalyticsWindow;
         use impkeeper_storage::NewEffect;
         use impkeeper_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
-        use impkeeper_storage::{Database, QuotaSnapshotDraft, RouteScopeSettingDraft, Transition};
+        use impkeeper_storage::{
+            CostEvidenceDraft, Database, QuotaSnapshotDraft, RouteScopeSettingDraft, Transition,
+        };
         use impkeeper_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
         use std::sync::Mutex;
 
@@ -12176,6 +12396,579 @@ mod tests {
             canary_server.shutdown();
         }
 
+        #[test]
+        fn product_api_analytics_report_is_owner_project_scoped_and_redacted() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("analytics.sqlite");
+            let empty = Redactor::empty();
+            let mut writer = open_writer(&clock, &db_path, 141);
+            let record_task = |writer: &mut Database, project: &str, task: &str, at: i64| {
+                clock.set(at);
+                writer
+                    .create_task(project, task, clock.as_ref(), &empty)
+                    .expect("create task");
+            };
+            record_task(&mut writer, "project-a", "task-a", NOW - 1_500);
+            record_task(&mut writer, "project-a", "task-a2", NOW - 500);
+            record_task(&mut writer, "project-a", "task-b", NOW - 400);
+            record_task(&mut writer, "project-b", "foreign-canary-task", NOW - 500);
+            clock.set(NOW - 300);
+            writer
+                .record_cost_evidence(
+                    CostEvidenceDraft {
+                        project_id: "project-a",
+                        task_id: "task-a2",
+                        token_label: TelemetryLabel::Estimated,
+                        tokens: TelemetryTokens {
+                            input_tokens: Some(4),
+                            output_tokens: Some(2),
+                            ..TelemetryTokens::default()
+                        },
+                        cost_label: TelemetryLabel::Unknown,
+                        cost_micros: None,
+                        pricing: None,
+                        note: None,
+                    },
+                    clock.as_ref(),
+                    &empty,
+                )
+                .expect("cost evidence");
+            clock.set(NOW);
+            drop(writer);
+
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+            let window_query = format!(
+                "window_start={}&window_end={}&comparison_start={}&comparison_end={}",
+                NOW - 1_000,
+                NOW,
+                NOW - 2_000,
+                NOW - 1_000
+            );
+            let route = |query: &str| format!("/api/v1/projects/project-a/analytics?{query}");
+
+            let allowed_before_read = allowed_audit_rows(&audit_path);
+            let (status, _, response) = owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "analytics route: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before_read,
+                "an allowed analytics read adds no audit row"
+            );
+            let text = String::from_utf8_lossy(&response);
+            assert!(!text.contains("foreign-canary-task"));
+            assert!(!text.contains("project-b"));
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_ANALYTICS_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["project_id"], "project-a");
+            let report = &value["report"];
+            assert_keys(
+                report,
+                &[
+                    "contract_version",
+                    "project_id",
+                    "captured_at",
+                    "window",
+                    "comparison",
+                    "filters",
+                    "categories",
+                ],
+            );
+            assert_eq!(
+                report["contract_version"],
+                impkeeper_core::TELEMETRY_CONTRACT_VERSION
+            );
+            assert_eq!(report["project_id"], "project-a");
+            assert_eq!(report["captured_at"], NOW);
+            assert_eq!(
+                report["window"],
+                json!({"start_at": NOW - 1_000, "end_at": NOW})
+            );
+            assert_eq!(
+                report["comparison"],
+                json!({"start_at": NOW - 2_000, "end_at": NOW - 1_000})
+            );
+            assert_eq!(report["filters"], json!([]));
+            let categories = report["categories"].as_array().unwrap();
+            assert_eq!(categories.len(), 11);
+            assert_eq!(categories[0]["category"], "overview");
+            let records_metric = categories[0]["metrics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|metric| metric["id"] == "records")
+                .expect("records metric");
+            assert_eq!(records_metric["unit"], "count");
+            assert_eq!(
+                records_metric["totals"],
+                json!([{"label": "calculated", "value": 3}])
+            );
+            assert_eq!(
+                records_metric["comparison"],
+                json!([{"label": "calculated", "value": 1}])
+            );
+            let task_keys: Vec<&str> = categories[1]["breakdown"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["key"].as_str().unwrap())
+                .collect();
+            assert_eq!(task_keys, vec!["task-a2", "task-b"]);
+            assert_eq!(categories[8]["category"], "financial");
+            let cost_metric = categories[8]["metrics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|metric| metric["id"] == "cost_micros")
+                .expect("cost metric");
+            assert!(
+                cost_metric["totals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|total| total["label"] == "unknown" && total["value"].is_null()),
+                "unknown cost total is null: {cost_metric}"
+            );
+            let input_metric = categories[8]["metrics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|metric| metric["id"] == "input_tokens")
+                .expect("input token metric");
+            assert_eq!(
+                input_metric["totals"],
+                json!([{"label": "estimated", "value": 4}])
+            );
+
+            // A filter narrows the response to the matching task only.
+            let (status, _, response) = owner.send_raw(
+                "GET",
+                &route(&format!(
+                    "window_start={}&window_end={}&filter=task=task-a2",
+                    NOW - 1_000,
+                    NOW
+                )),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 200, "filtered analytics");
+            let filtered: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(
+                filtered["report"]["filters"],
+                json!([{"dimension": "task", "value": "task-a2"}])
+            );
+            let filtered_tasks: Vec<&str> = filtered["report"]["categories"][1]["breakdown"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["key"].as_str().unwrap())
+                .collect();
+            assert_eq!(filtered_tasks, vec!["task-a2"]);
+            assert!(!String::from_utf8_lossy(&response).contains("task-b"));
+
+            // Query grammar and request validation refusals are audited.
+            let long_filter = format!("{}a", "filter=task=".repeat(210));
+            let bad_queries = [
+                format!("window_start={}", NOW - 1_000),
+                format!("window_start={0}&window_end={1}&extra=1", NOW - 1_000, NOW),
+                format!(
+                    "window_start={0}&window_start={0}&window_end={1}",
+                    NOW - 1_000,
+                    NOW
+                ),
+                format!(
+                    "window_start={}&window_end={}&comparison_start={}",
+                    NOW - 1_000,
+                    NOW,
+                    NOW - 2_000
+                ),
+                format!("window_start={}&window_end={}", NOW - 1_000, NOW + 1),
+                format!(
+                    "window_start={}&window_end={}&filter=agent=ops",
+                    NOW - 1_000,
+                    NOW
+                ),
+                format!(
+                    "window_start={}&window_end={}&filter=task=task%2Da2",
+                    NOW - 1_000,
+                    NOW
+                ),
+                format!(
+                    "window_start={}&window_end={}&{}",
+                    NOW - 1_000,
+                    NOW,
+                    long_filter
+                ),
+            ];
+            let mut refusals = 0;
+            for query in &bad_queries {
+                let (status, _, response) = owner.send_raw("GET", &route(query), &[], b"");
+                assert_eq!(status, 400, "query refused: {query}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_query"}),
+                    "query label: {query}"
+                );
+                refusals += 1;
+            }
+            assert_eq!(blocked_count("invalid_query"), refusals);
+
+            // Filter bound constant mirrors the accepted model limit.
+            assert_eq!(PRODUCT_ANALYTICS_MAX_FILTERS, 8);
+
+            // Non-owner role is refused and audited.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            assert_eq!(blocked_count("owner_required"), 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'owner' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+
+            // A session scoped to project-b cannot read project-a.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '{}' WHERE session_id = '{}'",
+                    json!(vec!["project-b"]),
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert_eq!(blocked_count("project_not_allowed"), 1);
+            let (status, _, response) = owner.send_raw(
+                "GET",
+                &format!(
+                    "/api/v1/projects/project-b/analytics?window_start={}&window_end={}",
+                    NOW - 1_000,
+                    NOW
+                ),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 200);
+            let foreign: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(foreign["report"]["project_id"], "project-b");
+            assert!(String::from_utf8_lossy(&response).contains("foreign-canary-task"));
+            assert!(!String::from_utf8_lossy(&response).contains("task-a2"));
+
+            // Revoked session and anonymous requests are the inherited 401.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) = owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(status, 401);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 0 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+
+            // The route is served on a product_read_only instance.
+            let read_only_db = open_writer(&clock, &db_path, 142);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into(), "project-b".into()],
+                    true,
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only analytics: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let read_only_value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(
+                read_only_value["report"]["categories"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                11
+            );
+            read_only_server.shutdown();
+
+            // A redactor matching a stored breakdown key fails closed.
+            let (canary_server, canary_certs, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["task-a2"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, _, response) =
+                canary_owner.send_raw("GET", &route(&window_query), &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("task-a2"));
+            let conn = rusqlite::Connection::open_with_flags(
+                canary_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+            canary_server.shutdown();
+
+            // A source returning a foreign-project report fails closed.
+            struct ForeignAnalyticsSource(impkeeper_core::telemetry::AnalyticsReadModel);
+            impl ProductDataSource for ForeignAnalyticsSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn analytics_report(
+                    &self,
+                    _request: &AnalyticsRequest,
+                ) -> Result<impkeeper_core::telemetry::AnalyticsReadModel, ProductDataError>
+                {
+                    Ok(self.0.clone())
+                }
+            }
+            let model_reader = open_writer(&clock, &db_path, 143);
+            let foreign_model = model_reader
+                .project_analytics_read_model(&AnalyticsRequest {
+                    project_id: "project-b".to_string(),
+                    captured_at: NOW,
+                    window: AnalyticsWindow {
+                        start_at: NOW - 1_000,
+                        end_at: NOW,
+                    },
+                    comparison: None,
+                    filters: Vec::new(),
+                })
+                .expect("foreign model");
+            assert_eq!(foreign_model.project_id, "project-b");
+            let (foreign_server, foreign_certs, _foreign_audit) = start_product_server(
+                Arc::clone(&clock),
+                Arc::new(ForeignAnalyticsSource(foreign_model)),
+                &[],
+            );
+            let mut foreign_owner = connect_tls(&foreign_server, foreign_certs.path(), "localhost");
+            foreign_owner.enroll();
+            let (status, _, response) = foreign_owner.send_raw(
+                "GET",
+                &format!(
+                    "/api/v1/projects/project-a/analytics?window_start={}&window_end={}",
+                    NOW - 1_000,
+                    NOW
+                ),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 503, "foreign report fails closed");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("foreign-canary-task"));
+            foreign_server.shutdown();
+
+            // A source without analytics data answers source_unavailable.
+            struct NoAnalyticsSource;
+            impl ProductDataSource for NoAnalyticsSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+            }
+            let (unavailable_server, unavailable_certs, _unavailable_audit) =
+                start_product_server(Arc::clone(&clock), Arc::new(NoAnalyticsSource), &[]);
+            let mut unavailable_owner =
+                connect_tls(&unavailable_server, unavailable_certs.path(), "localhost");
+            unavailable_owner.enroll();
+            let (status, _, response) = unavailable_owner.send_raw(
+                "GET",
+                &route(&format!("window_start={}&window_end={}", NOW - 1_000, NOW)),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            unavailable_server.shutdown();
+
+            // An invalid query is refused before any analytics source call.
+            struct CountingAnalyticsSource {
+                inner: impkeeper_core::telemetry::AnalyticsReadModel,
+                calls: Arc<std::sync::atomic::AtomicUsize>,
+            }
+            impl ProductDataSource for CountingAnalyticsSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn analytics_report(
+                    &self,
+                    _request: &AnalyticsRequest,
+                ) -> Result<impkeeper_core::telemetry::AnalyticsReadModel, ProductDataError>
+                {
+                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(self.inner.clone())
+                }
+            }
+            let project_model = model_reader
+                .project_analytics_read_model(&AnalyticsRequest {
+                    project_id: "project-a".to_string(),
+                    captured_at: NOW,
+                    window: AnalyticsWindow {
+                        start_at: NOW - 1_000,
+                        end_at: NOW,
+                    },
+                    comparison: None,
+                    filters: Vec::new(),
+                })
+                .expect("project-a model");
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (counting_server, counting_certs, _counting_audit) = start_product_server(
+                Arc::clone(&clock),
+                Arc::new(CountingAnalyticsSource {
+                    inner: project_model,
+                    calls: Arc::clone(&calls),
+                }),
+                &[],
+            );
+            let mut counting_owner =
+                connect_tls(&counting_server, counting_certs.path(), "localhost");
+            counting_owner.enroll();
+            let (status, _, _) = counting_owner.send_raw(
+                "GET",
+                &route(&format!("window_start={}", NOW - 1_000)),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400, "an invalid query is refused");
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "an invalid query makes no analytics source call"
+            );
+            let (status, _, _) = counting_owner.send_raw(
+                "GET",
+                &route(&format!("window_start={}&window_end={}", NOW - 1_000, NOW)),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 200, "a valid query is served");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            counting_server.shutdown();
+        }
+
         use crate::product_api::{ProductExtension, ProductExtensionPermission};
 
         const EXTENSION_MANIFEST: &str =
@@ -12338,7 +13131,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 30);
+            assert_eq!(value["contract_version"], 31);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -12422,7 +13215,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 30);
+            assert_eq!(member["contract_version"], 31);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -12644,7 +13437,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 30,
+                        "contract_version": 31,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

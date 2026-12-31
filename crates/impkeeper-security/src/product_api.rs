@@ -45,6 +45,7 @@ use impkeeper_core::clock::Clock;
 use impkeeper_core::cursor::{CursorError, encode_cursor};
 use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use impkeeper_core::redaction::Redactor;
+use impkeeper_core::telemetry::{AnalyticsReadModel, AnalyticsRequest};
 use impkeeper_storage::Database;
 use impkeeper_storage::ExtensionOverviewRecord;
 use impkeeper_storage::FileChange;
@@ -73,7 +74,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 30;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 31;
 /// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
 /// the live lock state only, never a credential, passphrase or vault path.
 pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
@@ -932,6 +933,16 @@ pub fn pin_change_approval_scope(
     }
 }
 
+/// Contract-version-31 project analytics read route bounds and exact wrapper
+/// keys ([ADR 0214](../adr/0214-wp13-analytics-read-route.md)): the accepted
+/// telemetry-contract-9 read model is served verbatim inside `report`.
+pub const PRODUCT_ANALYTICS_RESPONSE_KEYS: [&str; 3] = ["contract_version", "project_id", "report"];
+/// Maximum `filter` query rows accepted by the analytics read route, mirroring
+/// `MAX_ANALYTICS_FILTERS` in the telemetry contract.
+pub const PRODUCT_ANALYTICS_MAX_FILTERS: usize = 8;
+/// Maximum raw query-string bytes accepted by the analytics read route.
+pub const PRODUCT_ANALYTICS_QUERY_MAX_BYTES: usize = 2048;
+
 /// Contract-version-10 project quota-usage listing bounds and exact key sets.
 /// The listing is capped at `PRODUCT_QUOTA_USAGE_LIMIT = 256` latest snapshot
 /// rows (one per `(scope, scope_ref, window)`) in ascending
@@ -1600,6 +1611,15 @@ pub trait ProductDataSource: Send + Sync {
     fn extensions(&self, _project_id: &str) -> Result<ProductExtensionsList, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+    /// Contract-version-31 project analytics read model (telemetry contract
+    /// 9) over the retained rows of one project. A source without analytics
+    /// data answers `Unavailable`; the model is never reshaped.
+    fn analytics_report(
+        &self,
+        _request: &AnalyticsRequest,
+    ) -> Result<AnalyticsReadModel, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
 }
 
 /// Durable SQLite-backed product data source over the existing storage read
@@ -1827,6 +1847,15 @@ impl ProductDataSource for StorageProductData {
                 .collect(),
             truncated,
         })
+    }
+
+    fn analytics_report(
+        &self,
+        request: &AnalyticsRequest,
+    ) -> Result<AnalyticsReadModel, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        db.project_analytics_read_model(request)
+            .map_err(map_storage_error)
     }
 }
 

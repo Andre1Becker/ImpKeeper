@@ -12,6 +12,8 @@ export * from './live-vault';
 export * from './components/LiveVault';
 export * from './live-quota';
 export * from './components/LiveQuotaUsage';
+export * from './live-analytics';
+export * from './components/LiveAnalytics';
 export * from './live-registry';
 export * from './live-setup';
 export * from './live-doctor';

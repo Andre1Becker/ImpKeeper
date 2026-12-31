@@ -100,6 +100,7 @@ import { LiveChatCentre } from './LiveChat';
 import { LiveDevices } from './LiveDevices';
 import { LiveVault } from './LiveVault';
 import { LiveQuotaUsage } from './LiveQuotaUsage';
+import { LiveAnalytics } from './LiveAnalytics';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveSetupNotice } from './LiveSetupNotice';
 import { LiveTaskListSection } from './LiveTaskListSection';
@@ -3824,6 +3825,15 @@ export function LiveWorkspace({
               {connectedProject !== null ? (
                 <LiveQuotaUsage
                   key={`quota:${sessionId}:${connectedProject}`}
+                  apiBase={base}
+                  project={connectedProject}
+                  fetchImpl={sessionFetch}
+                />
+              ) : null}
+
+              {connectedProject !== null ? (
+                <LiveAnalytics
+                  key={`analytics:${sessionId}:${connectedProject}`}
                   apiBase={base}
                   project={connectedProject}
                   fetchImpl={sessionFetch}

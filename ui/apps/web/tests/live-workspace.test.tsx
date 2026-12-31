@@ -107,7 +107,7 @@ function goldenFrameBlocks(): { first: string; second: string; third: string } {
   ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
   const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 30,
+    contract_version: 31,
     cursor: 'v1.synthetic-cursor-frame-3',
     event: thirdEvent,
   })}\n\n`;
@@ -209,6 +209,7 @@ describe('live product API workspace', () => {
       'Route scope',
       'Extensions',
       'Quota usage',
+      'Analytics',
       'Emergency stop',
     ]) {
       expect(inPane('Inspector', region)).toBe(true);
@@ -237,11 +238,11 @@ describe('live product API workspace', () => {
       }
       if (url.endsWith('/api/v1/vault')) {
         vaultCalls.push({ url, init });
-        return jsonResponse(200, { contract_version: 30, locked: true });
+        return jsonResponse(200, { contract_version: 31, locked: true });
       }
       if (url.endsWith('/api/v1/vault/unlock')) {
         vaultCalls.push({ url, init });
-        return jsonResponse(200, { contract_version: 30, locked: false });
+        return jsonResponse(200, { contract_version: 31, locked: false });
       }
       return base.fetchImpl(url, init);
     }) as unknown as typeof fetch;
@@ -352,6 +353,87 @@ describe('live product API workspace', () => {
     expect(screen.getAllByTestId(/^live-quota-snapshot-/)).toHaveLength(5);
   });
 
+  it('mounts the live analytics panel and starts it fresh for a new session', async () => {
+    const base = apiHarness(() => streamResponse([], true));
+    const CSRF2 = 'csrf-3-abcdef0123456789';
+    let enrollments = 0;
+    const analyticsCalls: Call[] = [];
+    const analyticsWindow = (
+      golden.write.analytics_report!.body as {
+        report: { window: { start_at: number; end_at: number } };
+      }
+    ).report.window;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollments += 1;
+        return enrollments === 1
+          ? jsonResponse(200, {
+              session_id: 'session-2',
+              cookie_value: 'tok-2',
+              csrf_token: CSRF,
+            })
+          : jsonResponse(200, {
+              session_id: 'session-3',
+              cookie_value: 'tok-3',
+              csrf_token: CSRF2,
+            });
+      }
+      if (url.includes(`/projects/${golden.project_id}/analytics?`)) {
+        analyticsCalls.push({ url, init });
+        return jsonResponse(200, golden.write.analytics_report!.body);
+      }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const region = screen.getByRole('region', { name: 'Analytics' });
+    expect(region.getAttribute('data-testid')).toBe('live-analytics');
+    expect(region.getAttribute('data-live-source')).toBe('live');
+    // No analytics request on connect or mount; the panel loads only on demand.
+    expect(analyticsCalls).toHaveLength(0);
+    fireEvent.change(screen.getByTestId('live-analytics-window-start'), {
+      target: { value: String(analyticsWindow.start_at) },
+    });
+    fireEvent.change(screen.getByTestId('live-analytics-window-end'), {
+      target: { value: String(analyticsWindow.end_at) },
+    });
+    fireEvent.click(screen.getByTestId('live-analytics-load'));
+    await settle();
+    expect(analyticsCalls).toHaveLength(1);
+    expect(analyticsCalls[0]!.init.method).toBe('GET');
+    expect(analyticsCalls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(screen.getByTestId('live-analytics-category-list').children).toHaveLength(11);
+
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    await settle();
+    expect(screen.queryByRole('region', { name: 'Analytics' })).toBeNull();
+    connectForm();
+    await settle();
+    // A new session mounts a fresh panel: no carried report and nothing
+    // fetched until the explicit load.
+    expect(screen.getByRole('region', { name: 'Analytics' })).toBeTruthy();
+    expect(screen.queryByTestId('live-analytics-report')).toBeNull();
+    expect(analyticsCalls).toHaveLength(1);
+    fireEvent.change(screen.getByTestId('live-analytics-window-start'), {
+      target: { value: String(analyticsWindow.start_at) },
+    });
+    fireEvent.change(screen.getByTestId('live-analytics-window-end'), {
+      target: { value: String(analyticsWindow.end_at) },
+    });
+    fireEvent.click(screen.getByTestId('live-analytics-load'));
+    await settle();
+    expect(analyticsCalls).toHaveLength(2);
+    expect(screen.getByTestId('live-analytics-report')).toBeTruthy();
+  });
+
   it('marks the emergency-stop indicator unconfirmed after a failed write until the next read', async () => {
     let loadStatus = 200;
     let activate = () => jsonResponse(503, { error: 'source_unavailable' });
@@ -425,7 +507,7 @@ describe('live product API workspace', () => {
         return ended
           ? jsonResponse(401, { error: 'session expired or revoked' })
           : jsonResponse(200, {
-              contract_version: 30,
+              contract_version: 31,
               phase: 'not_started',
               done_steps: [],
               missing_steps: [
@@ -671,7 +753,7 @@ describe('live product API workspace', () => {
     ) as { event: Record<string, unknown> };
     // The steering event recorded while the browser was disconnected.
     const steered = `id: 2\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 30,
+      contract_version: 31,
       cursor: 'v1.synthetic-cursor-steer-2',
       event: {
         ...secondFrame.event,
@@ -1830,14 +1912,14 @@ describe('live product API workspace', () => {
       updated_at: 1767225600,
     });
     const fullList = {
-      contract_version: 30,
+      contract_version: 31,
       project_id: golden.project_id,
       truncated: false,
       tasks: Array.from({ length: 256 }, (_, index) =>
         task(`task-${String(index).padStart(3, '0')}`),
       ),
     };
-    const created = { contract_version: 30, task: task('task-zzz') };
+    const created = { contract_version: 31, task: task('task-zzz') };
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
       if (url.endsWith('/api/v1/auth/enroll')) {
@@ -2025,7 +2107,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let controlResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2142,7 +2224,7 @@ describe('live product API workspace', () => {
     // The next gate takes the updated version from the merged summary.
     controlResponse = () =>
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.control_resume!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2252,7 +2334,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           task: {
             ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -2285,7 +2367,7 @@ describe('live product API workspace', () => {
     await settle();
     controlPending!(
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2338,7 +2420,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2356,7 +2438,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let enrollCount = 0;
     const stopBody = {
-      contract_version: 30,
+      contract_version: 31,
       task: {
         ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -2451,7 +2533,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let steerResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2695,7 +2777,7 @@ describe('live product API workspace', () => {
       if (/\/tasks\/[^/]+\/steer$/.test(url)) {
         steerCalls += 1;
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           task: {
             ...(golden.write.steer_invalidated!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -2833,7 +2915,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           task: {
             ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -2869,7 +2951,7 @@ describe('live product API workspace', () => {
     await settle();
     steerPending!(
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2925,7 +3007,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2944,7 +3026,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let enrollCount = 0;
     const steeredBody = {
-      contract_version: 30,
+      contract_version: 31,
       task: {
         ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -3962,7 +4044,7 @@ describe('live product API workspace', () => {
     fireEvent.click(screen.getByTestId('live-route-scope-load'));
     await settle();
     clearResponse = () =>
-      jsonResponse(200, { contract_version: 30, action: 'clear', setting: null });
+      jsonResponse(200, { contract_version: 31, action: 'clear', setting: null });
     fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
     fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
     await settle();
@@ -4029,7 +4111,7 @@ describe('live product API workspace', () => {
     pinResponse = () => {
       const body = pinBody as { contract_version: number; approval: Record<string, unknown> };
       return jsonResponse(200, {
-        contract_version: 30,
+        contract_version: 31,
         approval: {
           ...body.approval,
           parameters: {
@@ -4156,7 +4238,7 @@ describe('live product API workspace', () => {
           return jsonResponse(200, setBody);
         }
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -4216,7 +4298,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -4289,7 +4371,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -4884,7 +4966,7 @@ describe('live product API workspace', () => {
       if (url.endsWith('/approvals/approval-000101/decision')) {
         decisionCalls += 1;
         return jsonResponse(200, {
-          contract_version: 30,
+          contract_version: 31,
           approval: decidedExtensionApproval,
         });
       }
@@ -5323,7 +5405,7 @@ describe('live cursor retention across reload', () => {
     const blocks = goldenFrameBlocks();
     storage.map.set(BETA_KEY, storedCursor('v1.beta-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 30,
+      contract_version: 31,
       cursor: 'v1.beta-frame-1',
       event: {
         seq: 1,
@@ -5390,7 +5472,7 @@ describe('live cursor retention across reload', () => {
     storage.map.set(FIRST_KEY, storedCursor('v1.first-project-cursor'));
     storage.map.set(SECOND_KEY, storedCursor('v1.second-project-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 30,
+      contract_version: 31,
       cursor: 'v1.beta-project-frame-1',
       event: {
         seq: 1,
@@ -5486,7 +5568,7 @@ describe('live stream anchoring', () => {
     payload: Record<string, unknown> = { project_id: golden.project_id, task_id: taskId },
   ): string {
     return `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 30,
+      contract_version: 31,
       cursor: `v1.anchor-${taskId}-${seq}`,
       event: {
         seq,
@@ -5709,7 +5791,7 @@ describe('live stream anchoring', () => {
 
   const toolResult = (seq: number, report: unknown) =>
     jsonResponse(200, {
-      contract_version: 30,
+      contract_version: 31,
       project_id: golden.project_id,
       task_id: golden.task_id,
       seq,

@@ -2,7 +2,7 @@
   "activate": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": [
         "deployment_mode",
         "owner_authentication",
@@ -25,7 +25,7 @@
   "activated": {
     "api": {
       "body": {
-        "contract_version": 30,
+        "contract_version": 31,
         "done_steps": [
           "deployment_mode",
           "owner_authentication",
@@ -55,7 +55,7 @@
           "slug": "helper"
         }
       ],
-      "contract_version": 30,
+      "contract_version": 31,
       "truncated": false
     },
     "status": 200
@@ -69,7 +69,7 @@
   "awaiting_activation": {
     "api": {
       "body": {
-        "contract_version": 30,
+        "contract_version": 31,
         "done_steps": [
           "deployment_mode",
           "owner_authentication",
@@ -90,7 +90,7 @@
   "not_started": {
     "api": {
       "body": {
-        "contract_version": 30,
+        "contract_version": 31,
         "done_steps": [],
         "missing_steps": [
           "deployment_mode",
@@ -117,7 +117,7 @@
   "partial": {
     "api": {
       "body": {
-        "contract_version": 30,
+        "contract_version": 31,
         "done_steps": ["deployment_mode", "owner_authentication"],
         "missing_steps": ["vault", "agent_profiles", "projects"],
         "phase": "partial"
@@ -131,7 +131,7 @@
   },
   "projects": {
     "body": {
-      "contract_version": 30,
+      "contract_version": 31,
       "projects": [
         {
           "agent_profile": "helper",
@@ -150,7 +150,7 @@
   },
   "review": {
     "body": {
-      "contract_version": 30,
+      "contract_version": 31,
       "review": {
         "activate": true,
         "create": {
@@ -245,7 +245,7 @@
   "step_agent_profiles": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": ["deployment_mode", "owner_authentication", "vault", "agent_profiles"],
       "missing_steps": ["projects"],
       "phase": "partial",
@@ -256,7 +256,7 @@
   "step_deployment_mode": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": ["deployment_mode"],
       "missing_steps": ["owner_authentication", "vault", "agent_profiles", "projects"],
       "phase": "partial",
@@ -273,7 +273,7 @@
   "step_owner_authentication": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": ["deployment_mode", "owner_authentication"],
       "missing_steps": ["vault", "agent_profiles", "projects"],
       "phase": "partial",
@@ -284,7 +284,7 @@
   "step_projects": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": [
         "deployment_mode",
         "owner_authentication",
@@ -301,7 +301,7 @@
   "step_vault": {
     "body": {
       "audit_incomplete": false,
-      "contract_version": 30,
+      "contract_version": 31,
       "done_steps": ["deployment_mode", "owner_authentication", "vault"],
       "missing_steps": ["agent_profiles", "projects"],
       "phase": "partial",
@@ -392,7 +392,7 @@
           "severity": "ok"
         }
       ],
-      "contract_version": 30,
+      "contract_version": 31,
       "doctor_contract_version": 1,
       "passed": false,
       "strict": false,
