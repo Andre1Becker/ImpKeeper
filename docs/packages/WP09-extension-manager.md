@@ -13,5 +13,5 @@
 - [Slice history; Result](evidence/WP09/records-03.md)
 - [Pinned third-party extension isolation (beta D3)](evidence/WP09/records-04.md)
 - [Scoped retrieval with extension activation (beta D2)](evidence/WP08/records-03.md)
-- [Cross-link — U10 doctor checks for extension integrity and workers/MCP with per-item gap analysis (beta U10 partial; WP01 lead, WP09 mirror only; record-only verification, no worker spawn or MCP call)](evidence/WP01/records-10.md)
+- [Cross-link — U10 doctor checks for extension integrity and workers/MCP with per-item gap analysis (beta U10 partial accepted; WP01 lead, WP09 mirror only; record-only verification, no worker spawn or MCP call)](evidence/WP01/records-10.md)
 - [Evidence by topic](evidence/WP09-extension-manager-slices.md)

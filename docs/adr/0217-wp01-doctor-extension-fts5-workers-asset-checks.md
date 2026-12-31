@@ -1,6 +1,6 @@
 # ADR 0217 — Read-only doctor checks for extension records, FTS5, workers/MCP and the served web UI bundle
 
-- Status: proposed (standing owner approval for beta U10; fixture evidence only)
+- Status: accepted partial (standing owner approval for beta U10; fixture evidence only; implementation `237a9d34`, CI run 53038416487; asset version binding, package digest and record-only boundaries stay open)
 - Decision scope: WP01 lead with WP09/WP13 mirrors; doctor contract v1 check table rows 14–17 and optional `--ui-dir`; product API 32, SQLite schema 51, extension/knowledge/interface contracts unchanged
 
 ## Context

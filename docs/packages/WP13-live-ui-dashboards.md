@@ -13,7 +13,7 @@
 - [Slice proposal — first-run setup views in the live view (beta S6); Slice history; Cross-package slices](evidence/WP13/records-01.md)
 - [Result](evidence/WP13/records-02.md)
 - [Accepted slice — doctor report in the live setup view (beta S6)](evidence/WP13/records-03.md)
-- [Cross-link — U10 doctor asset compatibility check for the served web UI bundle with per-item gap analysis (beta U10 partial; WP01 lead, WP13 mirror only; bundle validity and index asset references, no contract-version binding or desktop check)](evidence/WP01/records-10.md)
+- [Cross-link — U10 doctor asset compatibility check for the served web UI bundle with per-item gap analysis (beta U10 partial accepted; WP01 lead, WP13 mirror only; bundle validity and index asset references, no contract-version binding or desktop check)](evidence/WP01/records-10.md)
 - [Accepted slice — real-browser first-connect resume against a loopback service (beta S6 follow-up)](evidence/WP13/records-04.md)
 - [Accepted slice — U1 replay gaps on disconnect, cursor expiry and revocation (beta U1; fixture/loopback evidence)](evidence/WP13/records-05.md)
 - [Accepted partial slice — U3 live vault lock/unlock controls with masking, confirmation, audit and refused revoked sessions (beta U3; fixture/loopback evidence; grant binding open)](evidence/WP13/records-06.md)

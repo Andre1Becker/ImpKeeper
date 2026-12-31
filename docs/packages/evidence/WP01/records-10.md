@@ -54,9 +54,25 @@ One implementation session (cap 4 agent-hours); fixtures only, no live provider 
 - Asset compatibility: no contract-version-to-bundle binding (no bundle manifest; the loader refuses `.json`), no desktop-wrapper asset check (Tauri build-time embedding), and the check only runs when `--ui-dir` is given (the product API route and `setup` closing run report `info`).
 - Also open: WP01/WP09/WP13 closures, Gate D, live evidence and the open `V` rows (U7, U9, U11).
 
-## Result — implementation after review fixes (beta U10, partial)
+## Result
 
-Recorded under the standing owner approval for beta U10. Status stays **partial**; acceptance (with CI run ids) is a separate commit.
+**Status:** partial slice accepted 2026-12-31 under the standing owner approval for beta U10 (fixture evidence) — doctor contract v1 checks 14–17 are appended (`doctor.extension_integrity`, `doctor.fts5`, `doctor.workers_mcp`, `doctor.asset_compatibility`) with stable IDs, fail-closed severities, strict exit codes, actionable remedies and no writes, network, vault unlock, worker spawn or MCP call; `DOCTOR_CONTRACT_VERSION` stays 1, no migration and product API 32 unchanged, the CI check-ID list is updated, and [ADR 0217](../../../adr/0217-wp01-doctor-extension-fts5-workers-asset-checks.md) records the read-only boundary. Asset compatibility stays bounded to bundle validity and index references (no bundle contract-version binding, no desktop-wrapper check), workers/MCP stay record-only and an install package `integrity_digest` is not recomputed, so the row stays partial, never accepted in full. Proposal `2133ba4d`; implementation `237a9d34`, implementation CI run [53038416487](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53038416487) (`checks`, `desktop`, `commit-policy` and `ui` jobs all succeeded).
+
+Result per item of the row (honest accepted/partial status):
+
+| Item of the row | Result | Evidence / remaining gap |
+|---|---|---|
+| 1. Doctor check framework | **present** | Checks 14–17 are appended to the fixed-order check list; `DOCTOR_CONTRACT_VERSION` stays 1; optional `--ui-dir` argument; contract table rows 14–17, CI check-ID list and `crates/impkeeper-cli/tests/doctor.rs` are updated and the existing doctor tests stay green. |
+| 2. Extension integrity | **partial accepted** | Delivered `doctor.extension_integrity`: verifies installs, cache renditions and lockfile revisions (manifest identity, permission digest, inventory/count/entry points, exact cache-rendition and lock-revision digests); a database recorded at schema 26 verifies the installs only; tampered package content stays refused at load/reproduce time with `extension_integrity_mismatch`. Open: the install package `integrity_digest` is not recomputable from stored redacted rows; no repair. |
+| 3. FTS5 | **partial accepted** | Delivered `doctor.fts5`: `events_fts` presence, FTS5 definition, shadow tables, `events_fts.rowid` against `events.seq` parity (missing and extra index rows) and the knowledge schema state; fails with `knowledge_schema` when the knowledge tables are absent at schema 50 or later or the schema is partial/drifted. Open: the check reports but never rebuilds (`--fix` is a non-goal); knowledge has no FTS5 table. |
+| 4. Workers/MCP | **partial accepted** | Delivered `doctor.workers_mcp`: verifies recorded worker runs against the install, manifest, file inventory, permission digest and timeout, `registered` MCP servers against declaration, transport and timeout, and orphaned MCP history. Open: record-only — no worker spawn, MCP call, network, worker-binary check or review/activation re-evaluation. |
+| 5. Asset compatibility | **partial accepted** | Delivered `doctor.asset_compatibility`: optional `--ui-dir` runs the same fail-closed loader as `serve --api-ui-dir` and verifies the local `src`/`href` asset references in `index.html`; `info` without `--ui-dir`. Open: no bundle contract-version binding (no bundle manifest; the loader refuses `.json`), no desktop-wrapper asset check, and the reference scan is a text heuristic. |
+| 6. Product API / doctor report surface | **present** | The S6 route is unchanged: 17 checks stay under the 32-check bound and product API 32 is unchanged; `--ui-dir` stays CLI-only. |
+| 7. Scope honesty | **partial** | Bounded proven gaps delivered; the open remainder above stays open; no live evidence and no WP01/WP09/WP13 closure or Gate D claim. |
+
+### Review and fixes
+
+Independent read-only review round 1 returned verdict **approve with fixes**: 2 IMPORTANT (`doctor.fts5` reported `ok` when the knowledge schema was absent at schema ≥50, a state the runtime refuses; missing-table and knowledge-schema remedies named `impkeeper migrate`, a no-op because `apply_pending` skips every recorded version) and 5 MINOR (schema-26 database hit a false `unreadable` fail in check 14; `doctor.fts5` row-count message overclaimed coverage; the asset reference scanner matched substrings such as `data-href`; contract/ADR/records wording mismatches; coverage observations recorded as limits). All 7 findings were fixed in `237a9d34`; a focused read-only re-review returned verdict **approve**, all 7 closed, no new BLOCKING/IMPORTANT.
 
 Review fixes applied:
 
@@ -66,5 +82,13 @@ Review fixes applied:
 - `doctor.fts5` compares `events_fts.rowid` with `events.seq` (missing and extra index row counts) instead of row counts, and its `ok` message no longer overclaims coverage.
 - The asset reference scan requires an attribute boundary, so `data-href`/`xlink:href` values no longer count as references; it stays a text heuristic (not an HTML parser) and quoted text inside inline scripts or comments is not told apart from markup.
 - Contract rows 13–16, the check 17 paragraph, the read-only guarantee and ADR 0217 match the emitted values, `subjects` (`id@version` for installs and cache renditions, `project@revision` for lock revisions), `registered` MCP server coverage and the `--ui-dir` bundle read.
+
+### Local gates
+
+Measurements from the implementation and fix reports (fixtures only, zero external spend): `cargo fmt --all --check` exit 0; `cargo test --locked -p impkeeper-cli --test doctor` 40 passed, `--test setup_cli` 22 passed, `--test setup_activation` 1 passed, `--test setup_api` 7 passed; `cargo test --locked -p impkeeper-security --lib doctor` 1 passed and `--lib web_ui` 6 passed; `cargo test --locked -p impkeeper-storage --lib` 7 passed; `cargo test --locked -p impkeeper-core --test docs_links` 1 passed; strict clippy on the touched crates exit 0 after the fix; `git diff --check` exit 0; `scripts/check-commits.sh origin/master..HEAD` 2 commits; `scripts/pre-push.sh --base origin/master` exit 0 in 703 s (149 targets, 2020 passed / 0 failed, gitleaks no leaks).
+
+**Gate note:** the first local gate run failed at strict clippy on `collapsible_if` at `crates/impkeeper-cli/src/doctor.rs:1935`; fixed with a let-chain in `237a9d34` and the rerun passed (counts above).
+
+### Limits
 
 Honest limits recorded (no code change): the four new checks never emit `warn`; some refusal labels are not exercised by a fixture test (`lock_dependency_invalid`, `skill_entry_missing`, `worker_install_missing`, `mcp_install_missing`, `manifest_invalid`, `identity_mismatch`, `permission_mismatch`, `worker_timeout_invalid`, `mcp_timeout_invalid`, `mcp_declaration_missing`, `cache_body_invalid`); `doctor.workers_mcp` verifies `registered` MCP server rows and skips other states (as the contract now states); an install package `integrity_digest` is still not recomputable from stored rows; asset version binding and the desktop wrapper remain open; WP01/WP09/WP13 closures, Gate D and live evidence stay open.
