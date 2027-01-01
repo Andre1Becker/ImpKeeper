@@ -102,6 +102,7 @@ import { LiveVault } from './LiveVault';
 import { LiveQuotaUsage } from './LiveQuotaUsage';
 import { LiveAnalytics } from './LiveAnalytics';
 import { LiveEta } from './LiveEta';
+import { LiveAutonomy } from './LiveAutonomy';
 import { LiveRecommendation } from './LiveRecommendation';
 import { LiveRegistry } from './LiveRegistry';
 import { LiveSetupNotice } from './LiveSetupNotice';
@@ -3861,6 +3862,16 @@ export function LiveWorkspace({
                   key={`eta:${sessionId}:${connectedProject}`}
                   apiBase={base}
                   project={connectedProject}
+                  fetchImpl={sessionFetch}
+                />
+              ) : null}
+
+              {csrfToken !== null && connectedProject !== null ? (
+                <LiveAutonomy
+                  key={`autonomy:${sessionId}:${connectedProject}`}
+                  apiBase={base}
+                  project={connectedProject}
+                  csrfToken={csrfToken}
                   fetchImpl={sessionFetch}
                 />
               ) : null}

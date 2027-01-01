@@ -459,6 +459,38 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         writer.complete_setup_step(step, &serde_json::json!({}), NOW)?;
     }
     writer.activate_setup(NOW)?;
+    // A registry profile and project record for the project-scope autonomy
+    // override route pair. Registered before any task exists for the project:
+    // the registry refuses a project id that already carries task state. The
+    // profile creation level `developer` is the effective level before any
+    // project override.
+    writer.create_agent_profile(
+        &impkeeper_storage::registry::AgentProfileDraft {
+            name: "Golden profile".into(),
+            slug: Some("golden-profile".into()),
+            instructions: None,
+            preferred_model: None,
+            autonomy_level: Some("developer".into()),
+        },
+        NOW,
+    )?;
+    writer.create_project(
+        &impkeeper_storage::registry::ProjectDraft {
+            name: "Golden project".into(),
+            slug: Some(PROJECT.into()),
+            root: dir
+                .path()
+                .join("golden-project")
+                .to_string_lossy()
+                .into_owned(),
+            policy_preset: "standard".into(),
+            agent_profile: "golden-profile".into(),
+            adopt: false,
+            indexing: None,
+        },
+        NOW,
+        &[],
+    )?;
     // Analytics fixture: an earlier task with one cost-evidence record so the
     // contract-version-31 analytics read model carries a tasks breakdown, an
     // estimated token total and an unknown (null) cost total. It is cancelled
@@ -1720,7 +1752,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 33);
+    assert_eq!(extensions_list_value["contract_version"], 34);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1768,6 +1800,79 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert!(unknown_row["used_value"].is_null(), "unknown used is null");
     assert!(unknown_row["reset_at"].is_null(), "unknown reset is null");
+
+    let autonomy_path = format!("/api/v1/projects/{PROJECT}/autonomy");
+    let project_autonomy_get = get(addr, &autonomy_path, Some(&cookie), None);
+    assert_eq!(
+        project_autonomy_get.status,
+        200,
+        "autonomy get: {}",
+        String::from_utf8_lossy(&project_autonomy_get.body)
+    );
+    let autonomy_value = json_body(&project_autonomy_get);
+    assert_eq!(
+        autonomy_value["contract_version"],
+        json!(impkeeper_security::product_api::PRODUCT_API_CONTRACT_VERSION)
+    );
+    assert_eq!(autonomy_value["project_id"], json!(PROJECT));
+    assert_eq!(autonomy_value["autonomy"]["scope"], json!("project"));
+    assert_eq!(autonomy_value["autonomy"]["override"], Value::Null);
+    assert_eq!(autonomy_value["autonomy"]["effective"], json!("developer"));
+    assert_eq!(autonomy_value["autonomy"]["source"], json!("profile"));
+    let project_autonomy_set = post_json(
+        addr,
+        &autonomy_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"set","level":"operator","expected_version":null}"#,
+    );
+    assert_eq!(
+        project_autonomy_set.status,
+        200,
+        "autonomy set: {}",
+        String::from_utf8_lossy(&project_autonomy_set.body)
+    );
+    let autonomy_set_value = json_body(&project_autonomy_set);
+    assert_eq!(autonomy_set_value["action"], json!("set"));
+    assert_eq!(autonomy_set_value["audit_recorded"], json!(true));
+    assert_eq!(
+        autonomy_set_value["autonomy"]["override"],
+        json!("operator")
+    );
+    assert_eq!(
+        autonomy_set_value["autonomy"]["effective"],
+        json!("operator")
+    );
+    assert_eq!(
+        autonomy_set_value["autonomy"]["source"],
+        json!("project_override")
+    );
+    let project_autonomy_conflict = post_json(
+        addr,
+        &autonomy_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"set","level":"observer","expected_version":"autonomous"}"#,
+    );
+    assert_eq!(
+        project_autonomy_conflict.status,
+        409,
+        "autonomy conflict: {}",
+        String::from_utf8_lossy(&project_autonomy_conflict.body)
+    );
+    assert_eq!(
+        json_body(&project_autonomy_conflict)["error"],
+        json!("autonomy_conflict")
+    );
+    let project_autonomy_after = get(addr, &autonomy_path, Some(&cookie), None);
+    assert_eq!(
+        project_autonomy_after.status, 200,
+        "autonomy read-back after conflict"
+    );
+    assert_eq!(
+        json_body(&project_autonomy_after)["autonomy"],
+        autonomy_set_value["autonomy"]
+    );
 
     let analytics_query = format!(
         "window_start={}&window_end={}&comparison_start={}&comparison_end={}",
@@ -1882,6 +1987,9 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "route_scope_pin_consumed": response_record(&route_scope_pin_consumed),
         "extensions_list": response_record(&extensions_list),
         "quota_usage_list": response_record(&quota_usage_list),
+        "project_autonomy_get": response_record(&project_autonomy_get),
+        "project_autonomy_set": response_record(&project_autonomy_set),
+        "project_autonomy_conflict": response_record(&project_autonomy_conflict),
         "analytics_report": response_record(&analytics_report),
         "eta_report": response_record(&eta_report),
         "route_scope_set_approved": response_record(&route_scope_set_approved),

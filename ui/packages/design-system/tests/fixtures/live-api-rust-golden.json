@@ -53,15 +53,15 @@
     }
   },
   "event_stream": {
-    "body": "id: 1\nevent: task_event\ndata: {\"contract_version\":33,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a317d.b1592a10524b4a012033eb5b04f92564b9c82bc83bffde010d691b731960f895\",\"event\":{\"created_at\":1767225600,\"payload\":{\"project_id\":\"golden-project\",\"task_id\":\"task-alpha\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":1,\"state_version\":1,\"task_id\":\"task-alpha\",\"type\":\"task_created\"}}\n\nid: 2\nevent: task_event\ndata: {\"contract_version\":33,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a327d.28bcdc0a1212237b99e1f005f5bcdfe633e347792b6b34dab131be5598355ecd\",\"event\":{\"created_at\":1767225600,\"payload\":{\"to\":\"running\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":2,\"state_version\":2,\"task_id\":\"task-alpha\",\"type\":\"task_status_changed\"}}\n\n",
+    "body": "id: 1\nevent: task_event\ndata: {\"contract_version\":34,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a317d.b1592a10524b4a012033eb5b04f92564b9c82bc83bffde010d691b731960f895\",\"event\":{\"created_at\":1767225600,\"payload\":{\"project_id\":\"golden-project\",\"task_id\":\"task-alpha\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":1,\"state_version\":1,\"task_id\":\"task-alpha\",\"type\":\"task_created\"}}\n\nid: 2\nevent: task_event\ndata: {\"contract_version\":34,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a327d.28bcdc0a1212237b99e1f005f5bcdfe633e347792b6b34dab131be5598355ecd\",\"event\":{\"created_at\":1767225600,\"payload\":{\"to\":\"running\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":2,\"state_version\":2,\"task_id\":\"task-alpha\",\"type\":\"task_status_changed\"}}\n\n",
     "content_type": "text/event-stream",
     "status": 200
   },
   "generated_by": "cargo test -p impkeeper-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
   "project_id": "golden-project",
-  "resync_stream_frame": "event: resync\ndata: {\"contract_version\":33,\"error\":\"resync_required\",\"min_seq\":4}\n\n",
+  "resync_stream_frame": "event: resync\ndata: {\"contract_version\":34,\"error\":\"resync_required\",\"min_seq\":4}\n\n",
   "task_detail": {
-    "contract_version": 33,
+    "contract_version": 34,
     "task": {
       "attempt": 1,
       "next_eligible_at": null,
@@ -76,7 +76,7 @@
   },
   "task_id": "task-alpha",
   "task_list": {
-    "contract_version": 33,
+    "contract_version": 34,
     "project_id": "golden-project",
     "tasks": [
       {
@@ -107,7 +107,7 @@
   "write": {
     "analytics_report": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "project_id": "golden-project",
         "report": {
           "captured_at": 1767225600,
@@ -444,7 +444,7 @@
           "task_id": "task-alpha",
           "tool": "filesystem"
         },
-        "contract_version": 33
+        "contract_version": 34
       },
       "content_type": "application/json",
       "status": 200
@@ -472,7 +472,7 @@
           "task_id": "task-beta",
           "tool": "shell"
         },
-        "contract_version": 33
+        "contract_version": 34
       },
       "content_type": "application/json",
       "status": 200
@@ -541,7 +541,7 @@
           "task_id": "task-gamma",
           "tool": "shell"
         },
-        "contract_version": 33
+        "contract_version": 34
       },
       "content_type": "application/json",
       "status": 200
@@ -633,7 +633,7 @@
             "tool": "filesystem"
           }
         ],
-        "contract_version": 33,
+        "contract_version": 34,
         "project_id": "golden-project",
         "truncated": false
       },
@@ -656,7 +656,7 @@
     },
     "control_cancel": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -702,7 +702,7 @@
     },
     "control_pause": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -720,7 +720,7 @@
     },
     "control_resume": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -738,7 +738,7 @@
     },
     "control_stop": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -763,7 +763,7 @@
     },
     "emergency_stop_activate": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "emergency_stop": {
           "activated_at": 1767225600,
           "active": true,
@@ -786,7 +786,7 @@
     },
     "emergency_stop_get": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "emergency_stop": {
           "activated_at": 1767225600,
           "active": true,
@@ -825,7 +825,7 @@
     },
     "emergency_stop_get_after_release": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "emergency_stop": {
           "activated_at": 1767225600,
           "active": false,
@@ -871,7 +871,7 @@
     },
     "emergency_stop_release": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "emergency_stop": {
           "activated_at": 1767225600,
           "active": false,
@@ -901,7 +901,7 @@
     },
     "eta_report": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "eta": {
           "agent_hint": null,
           "coarse_stage": "under1_hour",
@@ -976,7 +976,7 @@
     },
     "extensions_list": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "extensions": [
           {
             "credential_names": ["docs-token"],
@@ -1021,9 +1021,48 @@
       "content_type": "application/json",
       "status": 200
     },
+    "project_autonomy_conflict": {
+      "body": {
+        "error": "autonomy_conflict"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "project_autonomy_get": {
+      "body": {
+        "autonomy": {
+          "effective": "developer",
+          "override": null,
+          "scope": "project",
+          "slug": "golden-project",
+          "source": "profile"
+        },
+        "contract_version": 34,
+        "project_id": "golden-project"
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "project_autonomy_set": {
+      "body": {
+        "action": "set",
+        "audit_recorded": true,
+        "autonomy": {
+          "effective": "operator",
+          "override": "operator",
+          "scope": "project",
+          "slug": "golden-project",
+          "source": "project_override"
+        },
+        "contract_version": 34,
+        "project_id": "golden-project"
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
     "quota_usage_list": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "project_id": "golden-project",
         "snapshots": [
           {
@@ -1090,7 +1129,7 @@
     "route_scope_clear": {
       "body": {
         "action": "clear",
-        "contract_version": 33,
+        "contract_version": 34,
         "setting": {
           "allowed_providers": ["provider-a", "provider-b"],
           "local_only": false,
@@ -1116,7 +1155,7 @@
     },
     "route_scope_list": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "project_id": "golden-project",
         "settings": [
           {
@@ -1162,7 +1201,7 @@
           "task_id": "",
           "tool": "route_scope"
         },
-        "contract_version": 33
+        "contract_version": 34
       },
       "content_type": "application/json",
       "status": 200
@@ -1199,7 +1238,7 @@
           "task_id": "",
           "tool": "route_scope"
         },
-        "contract_version": 33
+        "contract_version": 34
       },
       "content_type": "application/json",
       "status": 200
@@ -1256,7 +1295,7 @@
     "route_scope_set": {
       "body": {
         "action": "set",
-        "contract_version": 33,
+        "contract_version": 34,
         "setting": {
           "allowed_providers": ["provider-a", "provider-b"],
           "local_only": false,
@@ -1276,7 +1315,7 @@
     "route_scope_set_approved": {
       "body": {
         "action": "set",
-        "contract_version": 33,
+        "contract_version": 34,
         "setting": {
           "allowed_providers": null,
           "local_only": false,
@@ -1295,7 +1334,7 @@
     },
     "setup": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "done_steps": [
           "deployment_mode",
           "owner_authentication",
@@ -1346,7 +1385,7 @@
     },
     "steer_invalidated": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -1378,7 +1417,7 @@
     },
     "steer_success": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,
@@ -1417,7 +1456,7 @@
     },
     "submit_created": {
       "body": {
-        "contract_version": 33,
+        "contract_version": 34,
         "task": {
           "attempt": 1,
           "next_eligible_at": null,

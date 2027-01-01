@@ -2,7 +2,7 @@
  * Live ETA read of the workbench (beta U5): strict client over the accepted
  * product API `GET /api/v1/projects/{project}/tasks/{task}/eta` read route
  * (route contract version 33; responses report the current wrapper
- * `contract_version` 33), which serves the accepted ETA contract version 2
+ * `contract_version` 34), which serves the accepted ETA contract version 2
  * read model (`EtaValue`) verbatim as the task-scope value plus at most the 64
  * most recent recorded history rows. The parser validates the exact wrapper
  * and every fourteen-key row fail-closed, requires the project and task echoes
@@ -321,7 +321,7 @@ export function parseLiveEtaValue(
 
 /**
  * Parses the `200` task ETA read response (`{contract_version, project_id,
- * task_id, eta, history}`): exact keys, current wrapper `contract_version` 33,
+ * task_id, eta, history}`): exact keys, current wrapper `contract_version` 34,
  * project and task echoes equal to the request, a task-scope `eta` row and at
  * most 64 validated `history` rows. Any drift fails closed as `payload_invalid`.
  */

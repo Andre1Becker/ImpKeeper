@@ -29,7 +29,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 33;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 34;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',

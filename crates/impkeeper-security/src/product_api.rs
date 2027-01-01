@@ -55,6 +55,7 @@ use impkeeper_storage::FileChangeState;
 use impkeeper_storage::MAX_FILE_CHANGE_BYTES;
 use impkeeper_storage::MIN_ETA_HISTORY_SAMPLES;
 use impkeeper_storage::RouteScopeSettingDraft;
+use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::db::{ReplayOutcome, Task};
 use impkeeper_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use impkeeper_storage::error::StorageError;
@@ -78,7 +79,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 33;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 34;
 /// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
 /// the live lock state only, never a credential, passphrase or vault path.
 pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
@@ -514,6 +515,9 @@ pub const PRODUCT_ERROR_PIN_APPROVAL_LIMIT: &str = "pin_approval_limit";
 /// The presented passphrase did not unlock the served vault; the lock state is
 /// unchanged.
 pub const PRODUCT_ERROR_VAULT_UNLOCK_FAILED: &str = "vault_unlock_failed";
+/// The stored autonomy override differs from the presented `expected_version`
+/// stale-write token; the stored row is unchanged.
+pub const PRODUCT_ERROR_AUTONOMY_CONFLICT: &str = "autonomy_conflict";
 
 /// Exact approval-summary keys shared by the contract-version-4 inbox listing
 /// and decision response. `decided_at` and `decided_by` are `null` unless the
@@ -1026,6 +1030,80 @@ pub const PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES: usize = MIN_ETA_HISTORY_SAMPL
 /// Maximum timestamp or remaining value served by the ETA read route, mirroring
 /// the UI displayable unix-second bound (`ETA_MAX_DISPLAY_SECONDS`).
 pub const PRODUCT_TASK_ETA_UNIX_SECONDS_MAX: i64 = 8_640_000_000_000;
+
+/// Contract-version-34 project autonomy override management route bounds and
+/// exact key sets ([ADR 0220](../adr/0220-wp13-project-autonomy-route.md)):
+/// the route pair reads and writes the project-scope autonomy override with
+/// the `expected_version` stale-write token (the last-read `override` value).
+pub const PRODUCT_AUTONOMY_STATE_KEYS: [&str; 5] =
+    ["scope", "slug", "override", "effective", "source"];
+pub const PRODUCT_AUTONOMY_RESPONSE_KEYS: [&str; 3] =
+    ["contract_version", "project_id", "autonomy"];
+pub const PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS: [&str; 5] = [
+    "contract_version",
+    "project_id",
+    "action",
+    "autonomy",
+    "audit_recorded",
+];
+pub const PRODUCT_AUTONOMY_SET_BODY_KEYS: [&str; 3] = ["action", "level", "expected_version"];
+pub const PRODUCT_AUTONOMY_CLEAR_BODY_KEYS: [&str; 2] = ["action", "expected_version"];
+/// The five accepted autonomy level labels, mirroring
+/// `impkeeper_storage::registry::AUTONOMY_LEVELS`.
+pub const PRODUCT_AUTONOMY_LEVELS: [&str; 5] = [
+    "observer",
+    "assistant",
+    "developer",
+    "operator",
+    "autonomous",
+];
+/// Fixed effective-level source labels of the autonomy state.
+pub const PRODUCT_AUTONOMY_SOURCES: [&str; 4] =
+    ["project_override", "profile_override", "profile", "default"];
+/// Body `action` labels of the autonomy write route.
+pub const PRODUCT_AUTONOMY_ACTIONS: [&str; 2] = ["set", "clear"];
+
+/// Contract-version-34 project autonomy override state with the exact five-key
+/// shape `{scope, slug, override, effective, source}` (no `project_id` inside
+/// the state; the wrapper carries the echo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductAutonomyState {
+    pub scope: String,
+    pub slug: String,
+    pub override_level: Option<String>,
+    pub effective: String,
+    pub source: String,
+}
+
+impl ProductAutonomyState {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "scope": self.scope,
+            "slug": self.slug,
+            "override": self.override_level,
+            "effective": self.effective,
+            "source": self.source,
+        })
+    }
+}
+
+/// Reads the project-scope autonomy override and effective level of one stored
+/// project. `RegistryError::Invalid("unknown_project")` for an unregistered
+/// project; `autonomy_unavailable` on a missing or inconsistent store.
+fn project_autonomy_state(
+    db: &Database,
+    project_id: &str,
+) -> Result<ProductAutonomyState, RegistryError> {
+    let stored = db.autonomy_override(AutonomyScope::Project, project_id)?;
+    let effective = db.effective_autonomy(&stored.slug)?;
+    Ok(ProductAutonomyState {
+        scope: AutonomyScope::Project.as_str().to_string(),
+        slug: stored.slug,
+        override_level: stored.level.map(str::to_string),
+        effective: effective.level.to_string(),
+        source: effective.source.to_string(),
+    })
+}
 
 /// Contract-version-33 project task ETA read model: the task-scope `EtaValue`
 /// and at most `PRODUCT_TASK_ETA_HISTORY_LIMIT` recorded rows oldest first.
@@ -1722,6 +1800,14 @@ pub trait ProductDataSource: Send + Sync {
     ) -> Result<ProductTaskEta, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+    /// Contract-version-34 project autonomy override state of one stored
+    /// project. A source without autonomy data answers `Unavailable`.
+    fn project_autonomy(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProductAutonomyState, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
 }
 
 /// Quota state of one preview request candidate: the Q29 label/value rule
@@ -2208,6 +2294,14 @@ impl ProductDataSource for StorageProductData {
             .map_err(map_storage_error)?;
         Ok(ProductTaskEta { eta, history })
     }
+
+    fn project_autonomy(&self, project_id: &str) -> Result<ProductAutonomyState, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        project_autonomy_state(&db, project_id).map_err(|error| match error {
+            RegistryError::Invalid("unknown_project") => ProductDataError::NotFound,
+            _ => ProductDataError::Unavailable,
+        })
+    }
 }
 
 /// Fixed task-control actions exposed by the product API write route.
@@ -2271,6 +2365,9 @@ pub enum ProductControlError {
     /// ADR 0160: the presented pin approval was created at or before the
     /// current emergency-stop watermark and is stale.
     PinApprovalEmergencyStop,
+    /// Contract-version-34 project autonomy override: the presented
+    /// `expected_version` stale-write token differs from the stored override.
+    AutonomyConflict,
     Unavailable,
 }
 
@@ -2298,6 +2395,7 @@ impl ProductControlError {
             Self::PinApprovalLimit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
             Self::GrantRevokeFailed => PRODUCT_ERROR_GRANT_REVOKE_FAILED,
             Self::PinApprovalEmergencyStop => PRODUCT_ERROR_EMERGENCY_STOP_AUTHORITY,
+            Self::AutonomyConflict => PRODUCT_ERROR_AUTONOMY_CONFLICT,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -2306,6 +2404,7 @@ impl ProductControlError {
         match self {
             Self::NotFound => 404,
             Self::InvalidBody => 400,
+            Self::AutonomyConflict => 409,
             Self::AlreadyExists
             | Self::VersionConflict
             | Self::InvalidTransition
@@ -2728,6 +2827,27 @@ pub trait ProductControlSource: Send + Sync {
         scope_ref: &str,
         approval_id: Option<&str>,
     ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError>;
+    /// Contract-version-34 read-only project autonomy state used to audit the
+    /// previous override before a write; an unregistered project answers
+    /// `NotFound`.
+    fn project_autonomy_plan(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProductAutonomyState, ProductControlError> {
+        Err(ProductControlError::Unavailable)
+    }
+    /// Contract-version-34 project autonomy override set (`Some` level) or
+    /// clear (`None`) only while the stored override equals `expected`
+    /// (`autonomy_conflict` otherwise with zero side effect); returns the
+    /// authoritative re-read state after the write.
+    fn set_project_autonomy(
+        &self,
+        _project_id: &str,
+        _level: Option<&str>,
+        _expected: Option<&str>,
+    ) -> Result<ProductAutonomyState, ProductControlError> {
+        Err(ProductControlError::Unavailable)
+    }
 }
 
 /// Commits the emergency stop, or with `adopt_active` returns the stop that is
@@ -2879,6 +2999,21 @@ fn pin_approval_error(error: &ApprovalError) -> ProductControlError {
         ApprovalError::SchemaMismatch
         | ApprovalError::RedactionFailed
         | ApprovalError::StoreUnavailable => ProductControlError::Unavailable,
+    }
+}
+
+/// Contract-version-34 autonomy write refusal mapping: a stale
+/// `expected_version` token is `autonomy_conflict`, an unregistered project
+/// `not_found`, an invalid level `invalid_body` and an unreadable or
+/// inconsistent store `source_unavailable`.
+fn map_autonomy_error(error: RegistryError) -> ProductControlError {
+    match error {
+        RegistryError::Invalid("autonomy_conflict") => ProductControlError::AutonomyConflict,
+        RegistryError::Invalid("unknown_project") | RegistryError::UnknownAgentProfile => {
+            ProductControlError::NotFound
+        }
+        RegistryError::Invalid("invalid_autonomy_level") => ProductControlError::InvalidBody,
+        _ => ProductControlError::Unavailable,
     }
 }
 
@@ -3308,6 +3443,38 @@ impl ProductControlSource for StorageProductControl {
             .clear_route_scope_setting(project_id, scope, scope_ref, approved, self.clock.as_ref())
             .map_err(map_control_error)?;
         Ok(removed.map(ProductRouteScopeSetting::from_storage))
+    }
+
+    fn project_autonomy_plan(
+        &self,
+        project_id: &str,
+    ) -> Result<ProductAutonomyState, ProductControlError> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        project_autonomy_state(&db, project_id).map_err(map_autonomy_error)
+    }
+
+    fn set_project_autonomy(
+        &self,
+        project_id: &str,
+        level: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<ProductAutonomyState, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        db.set_autonomy_override(
+            AutonomyScope::Project,
+            project_id,
+            level,
+            expected,
+            self.clock.now_unix_seconds(),
+        )
+        .map_err(map_autonomy_error)?;
+        project_autonomy_state(&db, project_id).map_err(map_autonomy_error)
     }
 }
 

@@ -30,29 +30,31 @@ use crate::product_api::{
     PRODUCT_ANALYTICS_MAX_FILTERS, PRODUCT_ANALYTICS_QUERY_MAX_BYTES,
     PRODUCT_ANALYTICS_RESPONSE_KEYS, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS,
     PRODUCT_APPROVAL_KEYS, PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
-    PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS,
-    PRODUCT_EMERGENCY_HALTED_TASK_KEYS, PRODUCT_EMERGENCY_REPORT_KEYS,
-    PRODUCT_EMERGENCY_REPORT_LIMIT, PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS,
-    PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS,
-    PRODUCT_ERROR_CURSOR_BINDING_MISMATCH, PRODUCT_ERROR_INVALID_BODY,
-    PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND,
-    PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESULT_UNSUPPORTED, PRODUCT_ERROR_RESYNC_REQUIRED,
-    PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS, PRODUCT_EXTENSION_ACTIVATION_STATES,
-    PRODUCT_EXTENSION_CREDENTIAL_LIMIT, PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS,
-    PRODUCT_EXTENSION_DIGEST_CHARS, PRODUCT_EXTENSION_ID_MAX_CHARS,
-    PRODUCT_EXTENSION_INSTALL_SCOPES, PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS,
-    PRODUCT_EXTENSION_NAME_MAX_CHARS, PRODUCT_EXTENSION_PERMISSION_KEYS,
-    PRODUCT_EXTENSION_PERMISSION_KINDS, PRODUCT_EXTENSION_PERMISSION_LIMIT,
-    PRODUCT_EXTENSION_REVIEW_STATES, PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES,
-    PRODUCT_EXTENSIONS_LIMIT, PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS,
-    PRODUCT_FILE_DIFF_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
-    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS,
-    PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT,
-    PRODUCT_QUOTA_USAGE_RESPONSE_KEYS, PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS,
-    PRODUCT_RECOMMENDATION_MAX_BODY_BYTES, PRODUCT_RECOMMENDATION_RECORD_KEYS,
-    PRODUCT_RECOMMENDATION_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
-    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
-    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_AUTONOMY_CLEAR_BODY_KEYS, PRODUCT_AUTONOMY_LEVELS,
+    PRODUCT_AUTONOMY_RESPONSE_KEYS, PRODUCT_AUTONOMY_SET_BODY_KEYS, PRODUCT_AUTONOMY_SOURCES,
+    PRODUCT_AUTONOMY_STATE_KEYS, PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS,
+    PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
+    PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
+    PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
+    PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
+    PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY,
+    PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESULT_UNSUPPORTED,
+    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
+    PRODUCT_EXTENSION_ACTIVATION_STATES, PRODUCT_EXTENSION_CREDENTIAL_LIMIT,
+    PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS, PRODUCT_EXTENSION_DIGEST_CHARS,
+    PRODUCT_EXTENSION_ID_MAX_CHARS, PRODUCT_EXTENSION_INSTALL_SCOPES,
+    PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS, PRODUCT_EXTENSION_NAME_MAX_CHARS,
+    PRODUCT_EXTENSION_PERMISSION_KEYS, PRODUCT_EXTENSION_PERMISSION_KINDS,
+    PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
+    PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
+    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS, PRODUCT_FILE_DIFF_RESPONSE_KEYS,
+    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
+    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
+    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_RECOMMENDATION_MAX_BODY_BYTES,
+    PRODUCT_RECOMMENDATION_RECORD_KEYS, PRODUCT_RECOMMENDATION_RESPONSE_KEYS,
+    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
+    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
@@ -1356,6 +1358,7 @@ fn is_product_read_path(path: &str) -> bool {
             ]
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
+            | ["api", "v1", "projects", _, "autonomy"]
             | ["api", "v1", "projects", _, "extensions"]
             | ["api", "v1", "projects", _, "analytics"]
             | ["api", "v1", "emergency-stop"]
@@ -2340,6 +2343,20 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && request.method == "GET"
     {
         return handle_product_quota_usage(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "autonomy"
+        && request.method == "GET"
+    {
+        return handle_product_project_autonomy(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "autonomy"
+        && request.method == "POST"
+    {
+        return handle_product_project_autonomy_write(shared, request, auth, project_id, path);
     }
     if durable_product_mode(shared)
         && segments.len() == 5
@@ -4208,6 +4225,347 @@ fn product_quota_snapshot_shape_ok(snapshot: &Value) -> bool {
         _ => false,
     };
     scope_ok && window_ok && scope_ref_ok && window_label_ok && recorded_at_ok && values_ok
+}
+
+/// Exact-shape gate of one five-key contract-version-34 autonomy state
+/// `{scope, slug, override, effective, source}`: `scope` is `project`, `slug`
+/// is a bounded project slug equal to the requested project id (ASCII
+/// case-insensitive, matching the `COLLATE NOCASE` `projects.slug`), `override`
+/// is `null` or a level, `effective` is a level and `source` is one of the
+/// four fixed source labels.
+fn product_autonomy_state_shape_ok(state: &Value, project_id: &str) -> bool {
+    if !has_exact_keys(state, &PRODUCT_AUTONOMY_STATE_KEYS) {
+        return false;
+    }
+    let slug_ok = state
+        .get("slug")
+        .and_then(Value::as_str)
+        .is_some_and(|slug| {
+            (1..=64).contains(&slug.len())
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                && slug.eq_ignore_ascii_case(project_id)
+        });
+    let override_ok = state.get("override").is_some_and(|value| {
+        value.is_null()
+            || value
+                .as_str()
+                .is_some_and(|level| PRODUCT_AUTONOMY_LEVELS.contains(&level))
+    });
+    state.get("scope").and_then(Value::as_str) == Some("project")
+        && slug_ok
+        && override_ok
+        && state
+            .get("effective")
+            .and_then(Value::as_str)
+            .is_some_and(|level| PRODUCT_AUTONOMY_LEVELS.contains(&level))
+        && state
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|source| PRODUCT_AUTONOMY_SOURCES.contains(&source))
+}
+
+/// Exact-shape and redaction gate of the contract-version-34 autonomy read
+/// response `{contract_version, project_id, autonomy}`.
+fn product_autonomy_response_ok(shared: &Shared, body: &Value, project_id: &str) -> bool {
+    has_exact_keys(body, &PRODUCT_AUTONOMY_RESPONSE_KEYS)
+        && body.get("contract_version").and_then(Value::as_u64)
+            == Some(u64::from(PRODUCT_API_CONTRACT_VERSION))
+        && body.get("project_id").and_then(Value::as_str) == Some(project_id)
+        && body
+            .get("autonomy")
+            .is_some_and(|state| product_autonomy_state_shape_ok(state, project_id))
+        && passes_redaction(&shared.redactor, body)
+}
+
+/// Contract-version-34 project autonomy override read: owner session, empty
+/// query, read-path allowlist, exact three-key wrapper over the stored
+/// project override and effective level. Allowed reads are not audited.
+fn handle_product_project_autonomy(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_QUERY,
+        );
+    }
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let state = match product.project_autonomy(project_id) {
+        Ok(state) => state,
+        Err(ProductDataError::NotFound) => {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                404,
+                PRODUCT_ERROR_NOT_FOUND,
+            );
+        }
+        Err(_) => {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                503,
+                PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+            );
+        }
+    };
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "autonomy": state.to_json(),
+    });
+    if !product_autonomy_response_ok(shared, &body, project_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+fn autonomy_invalid_body(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    product_write_denial(
+        shared,
+        auth,
+        Some(project_id),
+        path,
+        400,
+        PRODUCT_ERROR_INVALID_BODY,
+    )
+}
+
+/// Contract-version-34 project autonomy override write: owner session,
+/// Origin/CSRF, empty query, an exact-key `set`/`clear` body with the
+/// `expected_version` stale-write token (the last-read `override` value), a
+/// `started` audit row before the write, the storage `autonomy_conflict`
+/// precondition with zero side effect, the authoritative re-read state and a
+/// metadata-only `allowed` audit row.
+fn handle_product_project_autonomy_write(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    if !request.query.is_empty() {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_QUERY,
+        );
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
+        return autonomy_invalid_body(shared, auth, project_id, path);
+    };
+    let Some(object) = body.as_object() else {
+        return autonomy_invalid_body(shared, auth, project_id, path);
+    };
+    let Some(action) = object.get("action").and_then(Value::as_str) else {
+        return autonomy_invalid_body(shared, auth, project_id, path);
+    };
+    let is_set = match action {
+        "set" => {
+            if object.len() != PRODUCT_AUTONOMY_SET_BODY_KEYS.len()
+                || !object
+                    .keys()
+                    .all(|key| PRODUCT_AUTONOMY_SET_BODY_KEYS.contains(&key.as_str()))
+            {
+                return autonomy_invalid_body(shared, auth, project_id, path);
+            }
+            true
+        }
+        "clear" => {
+            if object.len() != PRODUCT_AUTONOMY_CLEAR_BODY_KEYS.len()
+                || !object
+                    .keys()
+                    .all(|key| PRODUCT_AUTONOMY_CLEAR_BODY_KEYS.contains(&key.as_str()))
+            {
+                return autonomy_invalid_body(shared, auth, project_id, path);
+            }
+            false
+        }
+        _ => return autonomy_invalid_body(shared, auth, project_id, path),
+    };
+    let level = if is_set {
+        let Some(level) = object
+            .get("level")
+            .and_then(Value::as_str)
+            .filter(|level| PRODUCT_AUTONOMY_LEVELS.contains(level))
+        else {
+            return autonomy_invalid_body(shared, auth, project_id, path);
+        };
+        Some(level)
+    } else {
+        None
+    };
+    let expected = match object.get("expected_version") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if PRODUCT_AUTONOMY_LEVELS.contains(&value.as_str()) => {
+            Some(value.clone())
+        }
+        _ => return autonomy_invalid_body(shared, auth, project_id, path),
+    };
+    // A draft the redactor would change is refused, never stored.
+    if !passes_redaction(&shared.redactor, &body) {
+        return autonomy_invalid_body(shared, auth, project_id, path);
+    }
+    let Some(control) = shared.product_control.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let plan = match control.project_autonomy_plan(project_id) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return product_control_error_response(shared, auth, Some(project_id), path, &error);
+        }
+    };
+    // A plan that echoes a foreign project slug is refused before any audit
+    // row or write.
+    if !plan.slug.eq_ignore_ascii_case(project_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    let action_label = if is_set {
+        "autonomy_set"
+    } else {
+        "autonomy_clear"
+    };
+    let detail = json!({
+        "action": action_label,
+        "scope": "project",
+        "slug": plan.slug,
+        "previous": plan.override_level,
+        "level": level.map(str::to_string),
+    });
+    // Audit before mutation: without a `started` row nothing is written.
+    if shared
+        .audit
+        .append(AuditInput {
+            project_id: Some(project_id.to_string()),
+            actor: auth.session.device_id.clone(),
+            action: AuditAction::PolicyChange,
+            target: path.to_string(),
+            outcome: "started".to_string(),
+            detail: detail.clone(),
+        })
+        .is_err()
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    let state = match control.set_project_autonomy(project_id, level, expected.as_deref()) {
+        Ok(state) => state,
+        Err(error) => {
+            return product_control_error_response(shared, auth, Some(project_id), path, &error);
+        }
+    };
+    let audit_recorded = shared
+        .audit
+        .append(AuditInput {
+            project_id: Some(project_id.to_string()),
+            actor: auth.session.device_id.clone(),
+            action: AuditAction::PolicyChange,
+            target: path.to_string(),
+            outcome: "allowed".to_string(),
+            detail,
+        })
+        .is_ok();
+    let action_text = if is_set { "set" } else { "clear" };
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "action": action_text,
+        "autonomy": state.to_json(),
+        "audit_recorded": audit_recorded,
+    });
+    let shapes_ok = has_exact_keys(&body, &PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS)
+        && body.get("contract_version").and_then(Value::as_u64)
+            == Some(u64::from(PRODUCT_API_CONTRACT_VERSION))
+        && body.get("project_id").and_then(Value::as_str) == Some(project_id)
+        && body.get("action").and_then(Value::as_str) == Some(action_text)
+        && body.get("audit_recorded").and_then(Value::as_bool) == Some(audit_recorded)
+        && body
+            .get("autonomy")
+            .is_some_and(|state| product_autonomy_state_shape_ok(state, project_id))
+        && passes_redaction(&shared.redactor, &body);
+    if !shapes_ok {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
 }
 
 /// Contract-version-10 project quota-usage read: owner session (no fresh
@@ -8106,8 +8464,10 @@ mod tests {
         use crate::product_api::{
             ApprovalStoreSource, PRODUCT_ANALYTICS_MAX_FILTERS, PRODUCT_ANALYTICS_RESPONSE_KEYS,
             PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS, PRODUCT_APPROVAL_LIST_KEYS,
-            PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_DOCTOR_CHECK_KEYS,
-            PRODUCT_DOCTOR_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
+            PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_AUTONOMY_LEVELS,
+            PRODUCT_AUTONOMY_RESPONSE_KEYS, PRODUCT_AUTONOMY_STATE_KEYS,
+            PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS, PRODUCT_DOCTOR_CHECK_KEYS, PRODUCT_DOCTOR_KEYS,
+            PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
             PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
             PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
             PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
@@ -8121,12 +8481,12 @@ mod tests {
             PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES,
             PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
             ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
-            ProductApprovalPage, ProductApprovalSource, ProductEmergencyHaltedTask,
-            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
-            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
-            ProductQuotaUsageList, ProductRecommendationError, ProductRouteScopeList,
-            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
-            pin_change_approval_scope,
+            ProductApprovalPage, ProductApprovalSource, ProductAutonomyState,
+            ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
+            ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
+            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRecommendationError,
+            ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
+            StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -8139,11 +8499,14 @@ mod tests {
         use impkeeper_core::task::TaskStatus;
         use impkeeper_core::telemetry::AnalyticsWindow;
         use impkeeper_storage::NewEffect;
+        use impkeeper_storage::autonomy::AutonomyScope;
         use impkeeper_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
+        use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
         use impkeeper_storage::{
             CostEvidenceDraft, Database, QuotaSnapshotDraft, RouteScopeSettingDraft, Transition,
         };
         use impkeeper_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
+        use rusqlite::OptionalExtension;
         use std::sync::Mutex;
 
         fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
@@ -12687,6 +13050,790 @@ mod tests {
         }
 
         #[test]
+        fn product_api_project_autonomy_is_owner_scoped_stale_refused_and_redacted() {
+            const FOREIGN_CANARY: &str = "foreign-canary-project";
+            assert_eq!(
+                PRODUCT_AUTONOMY_LEVELS,
+                impkeeper_storage::registry::AUTONOMY_LEVELS
+            );
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("autonomy.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 161);
+            writer
+                .create_agent_profile(
+                    &AgentProfileDraft {
+                        name: "Helper".into(),
+                        slug: Some("helper".into()),
+                        instructions: None,
+                        preferred_model: None,
+                        autonomy_level: Some("developer".into()),
+                    },
+                    NOW,
+                )
+                .unwrap();
+            let project = |slug: &str| ProjectDraft {
+                name: "App".into(),
+                slug: Some(slug.into()),
+                root: dir.path().join(slug).to_string_lossy().into_owned(),
+                policy_preset: "standard".into(),
+                agent_profile: "helper".into(),
+                adopt: false,
+                indexing: None,
+            };
+            writer
+                .create_project(&project("project-a"), NOW, &[])
+                .unwrap();
+            writer
+                .create_project(&project(FOREIGN_CANARY), NOW, &[])
+                .unwrap();
+            writer
+                .set_autonomy_override(
+                    AutonomyScope::Project,
+                    FOREIGN_CANARY,
+                    Some("observer"),
+                    None,
+                    NOW,
+                )
+                .unwrap();
+            drop(writer);
+
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+            let policy_rows = |outcome: &str| -> Vec<(String, String)> {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT target, detail_json FROM audit_log
+                         WHERE action = 'policy_change' AND outcome = ?1 ORDER BY rowid",
+                    )
+                    .expect("prepare audit rows");
+                let rows = stmt
+                    .query_map([outcome], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .expect("query audit rows");
+                rows.map(|row| row.unwrap()).collect()
+            };
+            let stored_level = |project: &str| -> Option<String> {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open state db");
+                conn.query_row(
+                    "SELECT level FROM autonomy_overrides
+                     WHERE scope = 'project' AND slug = ?1 COLLATE NOCASE",
+                    [project],
+                    |row| row.get(0),
+                )
+                .optional()
+                .expect("read override level")
+            };
+
+            // GET before any override: the profile creation level is effective.
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let (status, headers, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before,
+                "an allowed autonomy read adds no audit row"
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(FOREIGN_CANARY));
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains(FOREIGN_CANARY))
+            );
+            let initial: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&initial, &PRODUCT_AUTONOMY_RESPONSE_KEYS);
+            assert_eq!(initial["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(initial["project_id"], "project-a");
+            assert_keys(&initial["autonomy"], &PRODUCT_AUTONOMY_STATE_KEYS);
+            assert_eq!(
+                initial["autonomy"],
+                json!({
+                    "scope": "project",
+                    "slug": "project-a",
+                    "override": null,
+                    "effective": "developer",
+                    "source": "profile"
+                })
+            );
+
+            // A POST without the allowlisted Origin and CSRF token is refused
+            // before any handler, audit or store change.
+            let policy_started_before_origin = policy_rows("started").len();
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[("Origin", "https://evil.test")],
+                br#"{"action":"set","level":"observer","expected_version":null}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "csrf or origin check failed"})
+            );
+            assert_eq!(stored_level("project-a"), None);
+            assert_eq!(policy_rows("started").len(), policy_started_before_origin);
+            assert!(blocked_count("csrf_or_origin_invalid") >= 1);
+
+            // A valid set with the last-read override (null) applies and audits.
+            let policy_started_before = policy_rows("started").len();
+            let policy_allowed_before = policy_rows("allowed").len();
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"set","level":"operator","expected_version":null}"#,
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let set_body: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&set_body, &PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS);
+            assert_eq!(set_body["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(set_body["project_id"], "project-a");
+            assert_eq!(set_body["action"], "set");
+            assert_eq!(set_body["audit_recorded"], true);
+            assert_keys(&set_body["autonomy"], &PRODUCT_AUTONOMY_STATE_KEYS);
+            assert_eq!(
+                set_body["autonomy"],
+                json!({
+                    "scope": "project",
+                    "slug": "project-a",
+                    "override": "operator",
+                    "effective": "operator",
+                    "source": "project_override"
+                })
+            );
+            assert_eq!(stored_level("project-a").as_deref(), Some("operator"));
+            // The authoritative read-back equals the stored state.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 200);
+            let read_back: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(read_back["autonomy"], set_body["autonomy"]);
+            // Audit rows: started before and allowed after the write, metadata only.
+            assert_eq!(policy_rows("started").len(), policy_started_before + 1);
+            assert_eq!(policy_rows("allowed").len(), policy_allowed_before + 1);
+            let (target, detail) = policy_rows("allowed").last().unwrap().clone();
+            assert_eq!(target, "/api/v1/projects/project-a/autonomy");
+            let detail: Value = serde_json::from_str(&detail).unwrap();
+            assert_keys(&detail, &["action", "scope", "slug", "previous", "level"]);
+            assert_eq!(
+                detail,
+                json!({
+                    "action": "autonomy_set",
+                    "scope": "project",
+                    "slug": "project-a",
+                    "previous": null,
+                    "level": "operator"
+                })
+            );
+            assert!(!detail.to_string().contains(FOREIGN_CANARY));
+
+            // A stale expected_version is refused with zero side effect: the same
+            // valid request an unguarded path would accept leaves the row intact.
+            let policy_allowed_before_stale = policy_rows("allowed").len();
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"set","level":"observer","expected_version":"autonomous"}"#,
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "autonomy_conflict"})
+            );
+            assert_eq!(stored_level("project-a").as_deref(), Some("operator"));
+            assert_eq!(
+                policy_rows("allowed").len(),
+                policy_allowed_before_stale,
+                "a stale write adds no allowed audit row"
+            );
+            assert!(blocked_count("autonomy_conflict") >= 1);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap()["autonomy"]["override"],
+                "operator",
+                "a stale write leaves the stored override unchanged"
+            );
+
+            // Clear with the matching expected_version applies and reads back.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":"operator"}"#,
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let clear_body: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&clear_body, &PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS);
+            assert_eq!(clear_body["action"], "clear");
+            assert_eq!(
+                clear_body["autonomy"],
+                json!({
+                    "scope": "project",
+                    "slug": "project-a",
+                    "override": null,
+                    "effective": "developer",
+                    "source": "profile"
+                })
+            );
+            assert_eq!(stored_level("project-a"), None);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap()["autonomy"],
+                clear_body["autonomy"]
+            );
+            // Repeating the clear with the stale token is refused with no change.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":"operator"}"#,
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "autonomy_conflict"})
+            );
+            assert_eq!(stored_level("project-a"), None);
+
+            // Invalid bodies are refused before any control call or write.
+            for body in [
+                r#"{"action":"set","level":"operator"}"#,
+                r#"{"action":"set","level":"operator","expected_version":1}"#,
+                r#"{"action":"set","level":"commander","expected_version":null}"#,
+                r#"{"action":"set","level":null,"expected_version":null}"#,
+                r#"{"action":"set","level":"operator","expected_version":null,"extra":1}"#,
+                r#"{"action":"delete","expected_version":null}"#,
+                r#"{"action":"clear","expected_version":null,"level":"operator"}"#,
+                r#"{"clear":true}"#,
+                "not json",
+            ] {
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/autonomy",
+                    &[],
+                    body.as_bytes(),
+                );
+                assert_eq!(status, 400, "{body}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"}),
+                    "{body}"
+                );
+            }
+            assert_eq!(stored_level("project-a"), None);
+
+            // Non-empty query is refused on both routes and audited.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy?x=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy?x=1",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert!(blocked_count("invalid_query") >= 2);
+
+            // An allowed project without a registry record answers 404.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/autonomy", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not_found"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-b/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not_found"})
+            );
+
+            // Non-owner role is refused on read and write.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'owner' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+
+            // The foreign-project canary is absent from every response, header and
+            // audit row recorded so far, before any foreign-project request.
+            let audit_conn = rusqlite::Connection::open_with_flags(
+                &audit_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let audit_dump: String = audit_conn
+                .query_row(
+                    "SELECT COALESCE(group_concat(target || ' ' || detail_json, ' '), '')
+                     FROM audit_log",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                !audit_dump.contains(FOREIGN_CANARY),
+                "foreign canary in audit storage"
+            );
+
+            // A project outside the session scope is refused and never echoed.
+            let (status, headers, response) = owner.send_raw(
+                "GET",
+                &format!("/api/v1/projects/{FOREIGN_CANARY}/autonomy"),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(FOREIGN_CANARY));
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains(FOREIGN_CANARY))
+            );
+            assert!(blocked_count("project_not_allowed") >= 1);
+
+            // Anonymous and revoked sessions are the inherited 401.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 401);
+            let (status, _, _) = anonymous.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 401);
+            let auth_failure: i64 = audit_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'auth_failure'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                auth_failure >= 1,
+                "an anonymous request writes an auth_failure audit row"
+            );
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 401);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 0 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            server.shutdown();
+
+            // The GET route is served on a product_read_only instance; the POST is
+            // refused as any write route.
+            let read_only_db = open_writer(&clock, &db_path, 162);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into(), "project-b".into()],
+                    true,
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only autonomy read: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let read_only_value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(read_only_value["autonomy"]["effective"], "developer");
+            let (status, _, response) = read_only_owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            read_only_server.shutdown();
+
+            // A redactor matching the response project id fails the read closed.
+            let (canary_server, canary_certs, _canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["project-a"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, _, response) =
+                canary_owner.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("project-a"));
+            // A POST whose response would carry the redactor-matched stored
+            // slug fails closed without emitting the slug.
+            let (status, headers, response) = canary_owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("project-a"));
+            assert!(
+                headers.values().all(|value| !value.contains("project-a")),
+                "redactor canary in POST headers"
+            );
+            canary_server.shutdown();
+
+            // A draft the redactor would change is refused before any write.
+            let (draft_server, draft_certs, _draft_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["observer"]);
+            let mut draft_owner = connect_tls(&draft_server, draft_certs.path(), "localhost");
+            draft_owner.enroll();
+            let (status, _, response) = draft_owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"set","level":"observer","expected_version":null}"#,
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            assert_eq!(stored_level("project-a"), None);
+            draft_server.shutdown();
+
+            // A failed allowed-audit entry after the write does not turn into a
+            // refusal: the row stays changed and the response reports
+            // `audit_recorded: false` while the `started` row is present.
+            let (late_server, late_certs, late_audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let late_audit_path = late_audit_dir.path().join("audit.db");
+            let mut late_owner = connect_tls(&late_server, late_certs.path(), "localhost");
+            late_owner.enroll();
+            rusqlite::Connection::open(&late_audit_path)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_allowed BEFORE INSERT ON audit_log
+                     WHEN NEW.outcome = 'allowed' BEGIN SELECT RAISE(ABORT, 'x'); END;",
+                )
+                .unwrap();
+            let (status, _, response) = late_owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"set","level":"assistant","expected_version":null}"#,
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let late_body: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&late_body, &PRODUCT_AUTONOMY_WRITE_RESPONSE_KEYS);
+            assert_eq!(late_body["audit_recorded"], false);
+            assert_eq!(late_body["autonomy"]["override"], "assistant");
+            assert_eq!(stored_level("project-a").as_deref(), Some("assistant"));
+            let late_audit = rusqlite::Connection::open_with_flags(
+                &late_audit_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let started_rows: i64 = late_audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'policy_change' AND outcome = 'started'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(started_rows, 1);
+            let allowed_rows: i64 = late_audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'policy_change' AND outcome = 'allowed'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed_rows, 0);
+            late_server.shutdown();
+
+            // A source without autonomy data answers 503 on read and write.
+            struct NoAutonomySource;
+            impl ProductDataSource for NoAutonomySource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+            }
+            let (unavailable_server, unavailable_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(NoAutonomySource),
+                &[],
+                vec!["project-a".into()],
+                false,
+            );
+            let mut unavailable =
+                connect_tls(&unavailable_server, unavailable_cert.path(), "localhost");
+            unavailable.enroll();
+            let (status, _, response) =
+                unavailable.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, response) = unavailable.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/autonomy",
+                &[],
+                br#"{"action":"clear","expected_version":null}"#,
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            unavailable_server.shutdown();
+
+            // A source returning a drifted state fails closed without a body canary.
+            struct DriftAutonomySource;
+            impl ProductDataSource for DriftAutonomySource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn project_autonomy(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<ProductAutonomyState, ProductDataError> {
+                    Ok(ProductAutonomyState {
+                        scope: "project".into(),
+                        slug: "project-a".into(),
+                        override_level: None,
+                        effective: "commander".into(),
+                        source: "profile".into(),
+                    })
+                }
+            }
+            let (drift_server, drift_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(DriftAutonomySource),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut drift = connect_tls(&drift_server, drift_cert.path(), "localhost");
+            drift.enroll();
+            let (status, _, response) =
+                drift.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("commander"));
+            drift_server.shutdown();
+
+            // A source echoing a foreign project slug fails closed without a
+            // body canary.
+            struct ForeignSlugAutonomySource;
+            impl ProductDataSource for ForeignSlugAutonomySource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn project_autonomy(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<ProductAutonomyState, ProductDataError> {
+                    Ok(ProductAutonomyState {
+                        scope: "project".into(),
+                        slug: "project-b".into(),
+                        override_level: None,
+                        effective: "developer".into(),
+                        source: "profile".into(),
+                    })
+                }
+            }
+            let (foreign_server, foreign_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(ForeignSlugAutonomySource),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut foreign = connect_tls(&foreign_server, foreign_cert.path(), "localhost");
+            foreign.enroll();
+            let (status, headers, response) =
+                foreign.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("project-b"));
+            assert!(
+                headers.values().all(|value| !value.contains("project-b")),
+                "foreign slug canary in headers"
+            );
+            foreign_server.shutdown();
+
+            // The in-memory fixture server keeps its unknown-route 404.
+            let (fixture_server, fixture_cert, _) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&fixture_server, fixture_cert.path(), "localhost");
+            fixture.enroll();
+            let (status, _, response) =
+                fixture.send_raw("GET", "/api/v1/projects/project-a/autonomy", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not found"})
+            );
+            fixture_server.shutdown();
+        }
+
+        #[test]
         fn product_api_analytics_report_is_owner_project_scoped_and_redacted() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -14593,7 +15740,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 33);
+            assert_eq!(value["contract_version"], 34);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -14677,7 +15824,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 33);
+            assert_eq!(member["contract_version"], 34);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -14899,7 +16046,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 33,
+                        "contract_version": 34,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

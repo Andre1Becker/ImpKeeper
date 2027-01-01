@@ -217,8 +217,8 @@ describe('live vault controls', () => {
     await click('live-vault-load');
     expect(drifted.calls).toHaveLength(1);
     expect(screen.queryByTestId('live-vault-state')).toBeNull();
-    expect(parseLiveVaultStatus({ contract_version: 33, locked: true, extra: 1 })).toBeNull();
-    expect(parseLiveVaultStatus({ contract_version: 33, locked: true })).toEqual({
+    expect(parseLiveVaultStatus({ contract_version: 34, locked: true, extra: 1 })).toBeNull();
+    expect(parseLiveVaultStatus({ contract_version: 34, locked: true })).toEqual({
       contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION,
       locked: true,
     });
