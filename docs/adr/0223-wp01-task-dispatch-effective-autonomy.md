@@ -10,8 +10,8 @@
 ## Decision
 
 - `Orchestrator::run_task_shell` resolves `Database::effective_autonomy(config.project)` from the state database at each call and evaluates the WP02 policy with that level. `ShellConfig.profile` is ignored for the task-bound call and no caller profile argument is added.
-- The precedence stays the registry contract's: project override, then agent profile override, then the profile's level, then `autonomous` for an id without a project record. An unreadable state, a missing profile or a level outside the five refuses `autonomy_unavailable` before policy evaluation, admission or spawn.
-- The task-bound check order (emergency stop, lease, steering, impact budget), the refusal labels and the Q310 invariants are unchanged; the stored level never widens isolation, secret/redaction, emergency-stop or budget denials.
+- The precedence stays the registry contract's: project override, then agent profile override, then the profile's level, then `autonomous` for an id without a project record. An unreadable state (including a project whose agent profile record is missing) or a level outside the five refuses `autonomy_unavailable` as the first decision, before cancellation, deadline, command validation, policy evaluation, approval, emergency stop, lease, steering, admission or spawn.
+- The task-bound check order (emergency stop, lease, steering, impact budget), the refusal labels and the Q310 invariants are unchanged; the stored level never widens isolation, secret/redaction, emergency-stop or budget denials. The dispatch-level tests prove isolation, emergency stop and over-budget admission at an `autonomous` override with a completed positive control; the secret/redaction refusal at that override is inherited from the file-change proof and no dispatch-level secret assertion is added.
 - Extension worker and extension MCP task dispatch have no policy profile decision today and are left unchanged; the runner report read keeps `Observer` at `R0Observe`, which every level allows. The fixture-only `run_shell` and the shell-fixture CLI keep their configured profile because they are unbound calls.
 
 ## Consequences
@@ -19,7 +19,8 @@
 - A tightened or loosened override counts from the next `run_task_shell` call of any task, including running tasks; a dispatch already past the check is not stopped. This implements Q311 for this boundary.
 - A caller cannot widen the stored level; only a lower level narrows the allowed actions.
 - No production caller invokes `run_task_shell` yet (the task-bound production caller is the next B3 slice), so this slice proves the boundary with fixture tests only.
-- Orphaned profile ids and unregistered project ids keep the ADR 0193 behavior (`autonomous`, not overridable for unregistered ids).
+- Orphaned profile ids and unregistered project ids keep the ADR 0193 behavior (`autonomous`, not overridable for unregistered ids). A registered project whose agent profile record is missing resolves as `autonomy_unavailable`, never a default.
+- The refusal precedence is pinned by tests: an unreadable level refuses `autonomy_unavailable` while a cancellation is requested and an emergency stop is active.
 
 ## Alternatives rejected
 

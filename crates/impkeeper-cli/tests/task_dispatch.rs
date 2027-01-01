@@ -1040,6 +1040,27 @@ fn shell_as(
     risk: RiskTier,
     isolation_satisfied: bool,
 ) -> ShellReport {
+    shell_as_cancelled(
+        fixture,
+        task,
+        spawned,
+        profile,
+        risk,
+        isolation_satisfied,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shell_as_cancelled(
+    fixture: &mut Fixture,
+    task: &TaskDispatch<'_>,
+    spawned: &Arc<AtomicUsize>,
+    profile: Profile,
+    risk: RiskTier,
+    isolation_satisfied: bool,
+    cancelled: bool,
+) -> ShellReport {
     let root = fixture.dir.path().to_path_buf();
     let outside = tempfile::NamedTempFile::new().unwrap();
     let counter = spawned.clone();
@@ -1083,7 +1104,7 @@ fn shell_as(
         step,
         &PolicyEngine::new(),
         &config,
-        &|| false,
+        &|| cancelled,
         &fixture.clock,
         &Redactor::empty(),
     )
@@ -1251,17 +1272,56 @@ fn unreadable_or_unknown_autonomy_refuses_the_shell_dispatch() {
     assert!(!report.dispatched);
     assert_eq!(spawned.load(Ordering::SeqCst), 0);
 
-    // A missing override table makes the state unreadable and refuses too.
+    // A missing override table makes the state unreadable and refuses too, and
+    // the refusal precedes cancellation and an active emergency stop.
     let mut missing = setup();
     let missing_epoch = missing.epoch;
     register_project(&mut missing, "developer");
+    missing
+        .orch
+        .activate_emergency_stop("owner", None, &missing.clock)
+        .unwrap();
     rusqlite::Connection::open(&missing.db)
         .unwrap()
         .execute_batch("DROP TABLE autonomy_overrides")
         .unwrap();
+    for cancelled in [false, true] {
+        let report = shell_as_cancelled(
+            &mut missing,
+            &binding(
+                missing_epoch,
+                if cancelled { "cancelled" } else { "missing" },
+            ),
+            &spawned,
+            Profile::Autonomous,
+            RiskTier::R1Low,
+            true,
+            cancelled,
+        );
+        assert_eq!(report.outcome, ShellOutcome::ToolDenied);
+        assert_eq!(
+            report.denial_reason.as_deref(),
+            Some("autonomy_unavailable")
+        );
+        assert!(!report.dispatched);
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    }
+
+    // A project whose agent profile record is missing cannot resolve and refuses too.
+    let mut orphan = setup();
+    let orphan_epoch = orphan.epoch;
+    register_project(&mut orphan, "developer");
+    let connection = rusqlite::Connection::open(&orphan.db).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    connection
+        .execute("DELETE FROM agent_profiles WHERE slug = 'helper'", [])
+        .unwrap();
+    drop(connection);
     let report = shell_as(
-        &mut missing,
-        &binding(missing_epoch, "missing"),
+        &mut orphan,
+        &binding(orphan_epoch, "orphan"),
         &spawned,
         Profile::Autonomous,
         RiskTier::R1Low,
@@ -1286,11 +1346,29 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
     register_project(&mut fixture, "observer");
     set_override(&mut fixture, AutonomyScope::Project, Some("autonomous"));
 
+    // Positive control: the stored autonomous override governs the dispatch even
+    // though the caller declares the narrower observer profile.
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "control"),
+        &spawned,
+        Profile::Observer,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
+
     let report = shell_as(
         &mut fixture,
         &binding(epoch, "isolation"),
         &spawned,
-        Profile::Autonomous,
+        Profile::Observer,
         RiskTier::R1Low,
         false,
     );
@@ -1298,7 +1376,7 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
         report.denial_reason.as_deref(),
         Some("isolation_unavailable")
     );
-    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
 
     fixture
         .orch
@@ -1308,7 +1386,7 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
         &mut fixture,
         &binding(epoch, "stop"),
         &spawned,
-        Profile::Autonomous,
+        Profile::Observer,
         RiskTier::R1Low,
         true,
     );
@@ -1316,7 +1394,7 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
         report.denial_reason.as_deref(),
         Some("emergency_stop_active")
     );
-    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
 
     let mut budgeted = setup();
     let budgeted_epoch = budgeted.epoch;
@@ -1329,7 +1407,7 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
         &mut budgeted,
         &binding(budgeted_epoch, "budget"),
         &spawned,
-        Profile::Autonomous,
+        Profile::Observer,
         RiskTier::R1Low,
         true,
     );
@@ -1337,6 +1415,6 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
         report.denial_reason.as_deref(),
         Some("task_dispatch_impact_wait")
     );
-    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
     assert_eq!(status(&budgeted), TaskStatus::Waiting);
 }
