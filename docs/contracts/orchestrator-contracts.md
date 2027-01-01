@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 54`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 55`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 51 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 54, 2026-12-30: fixed `mcp_oversize` extension MCP failure reason label for oversized tool output plus extension contract 7 |
+| Latest change | Version 55, 2027-01-01: one metadata-only `file_change_applied` task event on the applied file-change transition (beta U2 continuation, [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md)) |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -32,6 +32,8 @@ Version 52 adds the thin WP08 experience wrappers `Orchestrator::resolve_experie
 Version 53 adds the thin WP08/WP09 wrapper `Orchestrator::search_project_knowledge_with_activated_extension` over `impkeeper-storage::extensions` under the [project knowledge contract](project-knowledge-contracts.md) version 7 and [ADR 0202](../adr/0202-wp08-scoped-retrieval-extension-activation.md): it runs the WP08 scope-before-search retrieval first and then loads WP09 extension instruction content only for an active, project/task-matching activation, withholding content with `withheld_reason = "extension_not_active"` on inactive, deactivated, revoked, disabled, non-activatable or advisory-revoked installs. Schema 50 is unchanged (no migration, no new event type) and the [extension contract](extension-contracts.md) stays at version 6.
 
 Version 54 maps an oversized extension MCP tool result (`McpError::Oversize`, above the runtime 16 KiB text cap) to the fixed `failed`/`mcp_oversize` health and call reason label instead of `mcp_schema_invalid`, under the [extension contract](extension-contracts.md) version 7 (no schema, migration, event or API change; beta D3).
+
+Version 55 adds one metadata-only `file_change_applied` task event when `Orchestrator::apply_file_change` moves a reversible file change from `intent` to `applied`, under [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md): the payload has exactly `change_id`, `rel_path`, `kind` and `state` (`applied`), never diff lines, file content or secrets; the event commits in the same immediate transaction as the state row; denied, refused, unwritten and repeated applies and revert transitions emit none. Schema 51, the migration set, `EVENT_SCHEMA_VERSION = 1`, the [product API contract](product-api-contracts.md) 35 and the [interface contract](interface-contracts.md) 71 live diff fetch are unchanged by this event addition.
 
 ## Schema and lifecycle
 
@@ -93,7 +95,7 @@ On success the acquire allocates the next monotonic `lease_epoch` for the projec
 [ADR 0182](../adr/0182-wp05-reversible-file-changes.md) defines the version-46, schema-41 boundary: migration `0041_task_file_changes.sql` adds `task_file_changes`. The headless CLI caller is `impkeeper file-change preview|apply|revert` (`crates/impkeeper-cli/src/file_change.rs`); it is the only production caller, with the host supplying the task scope and lease proof it holds. No runner tool loop, product API or UI calls them. There is no undo for external effects.
 
 - `Orchestrator::preview_file_change(root, scope, change_id, path, FileEdit, clock, redactor)` runs the same path confinement, size, precondition, existing-change, redaction, task scope/version/lease, policy and impact-budget evaluation read-only and returns `FileChangePreview` (`change_id`, `root`, `rel_path`, `kind`, `pre_digest`, `pre_mode`, `post_digest`, `would_write`, `impact_wait`). It writes no file, no `task_file_changes` row, no impact ledger row, no event and no task version; `impact_wait` is true when a configured budget would park the task and no decided approval of the exact scope exists, and preview never parks the task or consumes an approval. Refusals carry the same labels as apply; `OrchestratorError::label()` returns the fixed `file_change_*` reason. The `impkeeper file-change` CLI opens and migrates the state database like its other commands before the call, so this claim covers the file-change call, not the open.
-- `Orchestrator::apply_file_change(root, scope, change_id, path, FileEdit, …)` records intent and inverse, then creates, replaces or deletes one file of at most 1 MiB below `root`. It needs an active task, its version and its lease proof. Repeating an applied request returns the record without a write.
+- `Orchestrator::apply_file_change(root, scope, change_id, path, FileEdit, …)` records intent and inverse, then creates, replaces or deletes one file of at most 1 MiB below `root`. It needs an active task, its version and its lease proof. Repeating an applied request returns the record without a write. The transition from `intent` to `applied` records one `file_change_applied` task event with exactly `change_id`, `rel_path`, `kind` and `state` (`applied`) in the same immediate transaction, redacted fail-closed (`file_change_secret`); a denied, refused, unwritten or repeated apply and a revert transition emit none.
 - `Orchestrator::revert_file_change(root, scope, change_id, …)` restores the preimage only while the file has the recorded post digest, then drops the stored preimage. Repeating it writes nothing. An inactive task needs no lease proof.
 - `.git` components are denied. Overlapping roots share one path. An apply that knows it wrote nothing returns its error and records `reverted`.
 - States: `intent`, `applied`, `reverting`, `reverted`. `intent` and `reverting` are unresolved and are settled only by `revert_file_change`, by digest.

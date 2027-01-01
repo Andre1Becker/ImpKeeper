@@ -12,4 +12,5 @@
 - [Task-bound tool dispatch (beta B3, partial)](evidence/WP04/records-02.md)
 - [Pinned extension isolation and bounded MCP output (beta D3, accepted with fixture evidence)](evidence/WP09/records-04.md)
 - [Slice — U2 bounded redacted file-change diffs in the service (beta U2; partial accepted with fixture/loopback evidence, live-view replay open)](evidence/WP04/records-03.md)
+- [Slice — U2 continued: file-change task event and bounded live-view diff replay (beta U2; proposed, metadata-only event plus on-demand diff preview)](evidence/WP04/records-04.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)
