@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next action: A1 — bind the existing Office and achievements projections to live scoped events in the [clients plan](beta-clients.md), with reconnect and replay without duplicate unlocks and reduced motion and privacy checks.
+**Linux beta: not ready.** Next action: finish [S4](beta-chat-setup.md) (after S3), then finish the [B3 remainder](beta-dispatch.md) (after B2 and S4). U2 file-change diff replay is accepted partial with fixture/loopback evidence ([record](../packages/evidence/WP04/records-04.md)); remaining U2 limits stay open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
