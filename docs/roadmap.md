@@ -2,7 +2,7 @@
 
 [Beta status and next action](work-plan/beta-release-ready.md) · [Package briefs](#package-status) · [Gate criteria](work-plan.md#delivery-sequence) · [Quality follow-up](work-plan/code-quality.md)
 
-Current-only program view: package state and open work. Slice history, test counts and CI run IDs live in the [package briefs](packages/README.md) and their evidence files; removed text is in the [roadmap history archive](archive/roadmap-history.md). Scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md), open MVP items in the [MVP task list](mvp-task-list.md).
+Current-only program view: package state and open work. Slice history, test counts and CI run IDs live in the [package briefs](packages/README.md) and their evidence files; removed text is in the [roadmap history archive](archive/roadmap-history.md). Scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md), MVP acceptance and follow-ups in the [MVP task list](mvp-task-list.md).
 
 Accepted slices are fixture-backed unless a package records live evidence. Standing approval closes no package or gate.
 
@@ -30,9 +30,9 @@ Open work is in the linked briefs. WP03 and WP04 completion covers fixture scope
 | [WP15 Integration and release](packages/WP15-integration-release.md) | In progress |
 | [WP16 Mobile companion](packages/WP16-mobile-companion.md) | Proposed |
 | [WP17 Activity office and achievements](packages/WP17-activity-office-achievements.md) | In progress |
-| [WP18 Conversations](packages/WP18-conversations.md) | In progress |
+| [WP18 Conversations](packages/WP18-conversations.md) | Complete |
 
-[Signature](packages/details/WP12-signature.md) is the selected default template and layout reference for WP12/WP13; implementation remains open. WP12 also depends on WP10 (historical ETA) and WP13 (live binding).
+[Signature](packages/details/WP12-signature.md) is the default Workbench template. [U8](work-plan/beta-workbench.md) tracks remaining layout parity and contextual controls. WP12 depends on WP10 for historical ETA and WP13 for service integration.
 
 [Phases, decisions and risks](roadmap-details.md)
 
@@ -46,9 +46,7 @@ Open work is in the linked briefs. WP03 and WP04 completion covers fixture scope
 
 ## Open work (ordered)
 
-[Beta status and next action](work-plan/beta-release-ready.md) links to the Linux candidate phases. Formal gate exits remain separate.
-
-**Implementation priority:** [WP18 Conversations](packages/WP18-conversations.md) → [WP01 first-run wizard](packages/WP01-foundation.md) → remaining work below. This follows the [post-MVP decision](mvp-task-list.md#after-the-mvp-not-mvp-blocking). Finish the named scope, not every remainder in its package.
+**Implementation priority:** Follow the next action in the [Linux beta index](work-plan/beta-release-ready.md). Update that action there only. The gate order below describes full closures, not a second implementation queue.
 
 The list ranks remaining work, not mandatory start dates. Dependencies take precedence: for example, schedule required WP16/WP17 work before WP15 release sign-off. Apply the [slice selection and parallel work rules](work-plan.md#slice-selection-and-parallel-work) at each handoff.
 
