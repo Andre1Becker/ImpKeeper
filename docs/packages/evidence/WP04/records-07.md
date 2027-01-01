@@ -45,3 +45,51 @@ Live provider calls/credentials/paid services, real external MCP servers or netw
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures and loopback only; one independent review; no live calls, no paid services, €0 external spend.
+
+## Result
+
+Accepted as a partial slice under the standing owner approval 2027-01-01 (fixture/loopback evidence) for beta B3 remainder: proposal `9674318e` (evidence-link fix `95ddeca7`), implementation `4dcb4aa7` (`feat(wp04): enforce worker limits and mid-run lease expiry`, CI run [53157041099](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53157041099) on `4dcb4aa7`: checks, commit-policy, desktop and ui all success), review-fix `cb938b36` (`fix(wp04): capture lease expiry after admission and harden worker limits`, CI run [53160066094](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53160066094) on `cb938b36`: commit-policy, desktop and ui success, `checks` failed on a race in the new extension-worker expiry test), review-fix `21fafd42` (`fix(wp04): make extension-worker lease expiry test deterministic`, CI run [53161395965](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53161395965) on `21fafd42`: checks, commit-policy, desktop and ui all success), PR #70. Independent review returned block; its findings are applied in `cb938b36`, `21fafd42` and this acceptance commit (see Review fixes below). The acceptance docs commit triggers a further CI run recorded in the follow-up record commit.
+
+### Per-item result
+
+| Item | Result | Evidence and limits |
+|---|---|---|
+| 1. Existing worker limits | **accepted** | `ProcessSpec.limits`/`McpClientSpec.limits` optional `WorkerLimits` override with zero fields normalized to host defaults (60 CPU s / 8192 MiB address space); `run_limited_process_worker` keeps explicit-limit behavior; extension manifest limits and zero mapping unchanged. |
+| 2. Remaining process paths | **accepted** | Shell, MCP stdio server, browser, dry-run, report process, pool and workflow spawns run under `RLIMIT_AS`/`RLIMIT_CPU`; over-limit and within-limit controls cover each path in `crates/impkeeper-cli/tests/resource_limits.rs` (6 tests). Fixture-only `--burn`/`--allocate-mb` controls and exit 125 exist in the sandboxed fixture workers; no host toolchain was added. |
+| 3. Refusal labels | **accepted** | `WorkerOutcome::ResourceLimitExceeded` and `McpError::ResourceLimitExceeded` (SIGXCPU/SIGKILL or fixture exit 125) map to the fixed `resource_limit_exceeded` label in shell, browser, dry-run, report and pool/workflow outcomes; `PoolOutcome::ResourceLimitExceeded`, snapshot counter and `worker_resource_limit_exceeded` event added. Extension worker run rows keep `worker_failed` and extension MCP records keep `mcp_failed` (extension contract 7 label sets). |
+| 4. Lease expiry during a run | **accepted partial** | Task-bound shell, extension worker and task-scoped MCP health/call capture the dispatch lease expiry after admission and pass a lease-watch cancellation closure into the supervisor/client. Fixture tests cover mid-run shell kill (`lease_expired`), extension-worker kill/reap (`cancelled`/`worker_cancelled`, `lease_expired` error), MCP discovery refusal, MCP `tools/call` cancellation after the request was sent (record `cancelled`/`mcp_cancelled`, `lease_expired`) and a task-scoped MCP health expiry during discovery, with valid-lease controls. Limits: observed at the next supervisor poll/safe point; no OS-level hard-kill guarantee, cgroup or resident-memory accounting. |
+| 5. Toolchain/MCP fixtures | **accepted partial** | Sandboxed fixture binaries exercise burn/allocation failure under limits and the existing stdio MCP fixture server is used for the stdio limit tests; no isolated real host toolchain and no real external MCP server or network. |
+| 6. Scope the honest slice | **accepted partial** | Items 1–5 delivered with fixture/loopback evidence only; the open limits below remain. |
+
+### Delivered changes
+
+- `crates/impkeeper-runtime/src/lib.rs`: `WorkerLimits` host defaults/normalization/`apply_to`, `ProcessSpec.limits`, limited supervision, `WorkerOutcome::ResourceLimitExceeded` and `resource_limit_exit` (SIGXCPU/SIGKILL fail-closed, fixture exit code 125 documented).
+- `crates/impkeeper-runtime/src/{shell.rs,browser.rs,dryrun.rs,pool.rs,handoff.rs}`: limited worker spawns, `resource_limit_exceeded` mapping, `PoolOutcome::ResourceLimitExceeded`, snapshot counter and event.
+- `crates/impkeeper-runtime/src/mcp.rs`: `McpClientSpec.limits` stdio limit enforcement, `McpError::ResourceLimitExceeded`, bounded 50 × 2 ms stdio close status poll (I3).
+- `crates/impkeeper-orchestrator/src/{dispatch.rs,extensions.rs}`: lease-watch closure capture after admission/gate on shell, extension worker and task-scoped MCP health/call; extension run/MCP labels unchanged; fixture start-hook variant of `run_task_extension_worker` for the deterministic expiry test (M1).
+- Fixture binaries (`shell_worker`, `mcp_fixture_server`, `browser_worker`, `dryrun_worker`, `report_worker`, `extension_worker`) gain `--burn`/`--allocate-mb` controls and exit 125 allocation-failure fixture behavior.
+- Fixture tests: `crates/impkeeper-cli/tests/resource_limits.rs` (6 tests incl. MCP stdio label), `crates/impkeeper-cli/tests/task_dispatch.rs` (new MCP `tools/call` expiry test, deterministic extension-worker expiry test, worker limit controls) and `crates/impkeeper-orchestrator/tests/extension_worker.rs` (new task-scoped MCP health expiry test).
+- Docs: orchestrator contract 59 and changelog row 59 (implementation and review-fix CI), runtime contract paragraph (M4 wording tightened), shell/dry-run/browser/pool/mcp contracts, ADR 0226 accepted partial, ADR README row 0226, beta-dispatch B3 row, beta-release-ready next action, `docs/mvp-task-list.md` item 1 remainder.
+
+### Tests actually run
+
+- `cargo fmt --all --check` — clean on the fix candidates.
+- `cargo test --locked -p impkeeper-orchestrator --test extension_worker` — 19 passed (includes new `task_scoped_mcp_health_lease_expiry_during_discovery_cancels_and_records_cancelled` and existing health gate test).
+- `cargo test --locked -p impkeeper-cli --test task_dispatch --test resource_limits` — 16 passed and 6 passed (includes new `a_lease_that_expires_during_mcp_tool_call_cancels_it_and_marks_cancelled`; MCP stdio over-limit label and controls).
+- `cargo test --locked -p impkeeper-cli --test task_dispatch a_lease_that_expires_during_an_extension_worker_run_stops_and_reaps_it` — 5/5 repeated runs passed after the deterministic hook fix.
+- `cargo clippy --locked --all-targets --all-features -p impkeeper-runtime -p impkeeper-orchestrator -p impkeeper-cli -- -D warnings` — clean.
+- `cargo test --locked -p impkeeper-core --test docs_links` — passed on the acceptance candidate.
+- `scripts/check-commits.sh origin/master..HEAD` — passed on the pushed range.
+- Remote CI: implementation run 53157041099 on `4dcb4aa7` (checks, commit-policy, desktop, ui all success); review-fix run 53160066094 on `cb938b36` (commit-policy, desktop, ui success; `checks` failed on the extension-worker expiry race); deterministic-fix run 53161395965 on `21fafd42` (checks, commit-policy, desktop, ui all success); acceptance and record runs reported in the record commit and delivery report.
+
+### Review fixes
+
+Independent review returned block; applied in `cb938b36`, `21fafd42` and this acceptance commit: **B1** this Result section, ADR 0226 status/implementation/review-fix/CI, ADR README row, changelog row 59, beta-dispatch B3 row, beta-release-ready next action, and `docs/mvp-task-list.md` wording. **I1** shell lease expiry is captured inside the admission closure after `admit_task_dispatch` (`AtomicI64` fallback to `clock.now`) and the watch is armed only after the gate, so a lease renewed between the old pre-gate read and admission no longer produces a spurious `lease_expired`, matching extension/MCP capture-after-admission. **I2** added the non-vacuous loopback tests for a lease expiring inside `tools/call` (clock advanced after the request is sent, `IoControl::check` cancels the effect, record marked `cancelled`/`mcp_cancelled`, returned `lease_expired`) and for task-scoped health discovery expiry (`cancelled`/`mcp_cancelled`, `lease_expired`). **I3** `stdio_closed_error` replaced 64 bare `yield_now()` polls with a bounded 50 × 2 ms sleep keeping the overall 100 ms bound; the over-limit stdio label test stays green. **M1** the extension-worker expiry test's 30 ms sleep is replaced by the deterministic `run_task_extension_worker_with_start_hook` fixture hook (mirrors `ProcessSpec.on_started`, sets the clock after the started handshake); the CI failure on `cb938b36` exposed the race and `21fafd42` made the test deterministic. **M2** `resource_limit_exit` documents fail-closed SIGKILL and the fixture-only exit 125 mapping. **M3** extension-worker `failed`/`worker_failed` is covered through the orchestrator (`a_worker_over_its_declared_memory_limit_fails_closed`); orchestrator-level MCP `ResourceLimitExceeded -> failed`/`mcp_failed` remains covered only at the runtime label level and is recorded as a coverage gap. **M4** runtime-contract duplicate limits/label wording tightened.
+
+### Open limits
+
+- Address space (`RLIMIT_AS`) is not resident-memory accounting; no cgroup or OS-level hard-kill guarantee beyond kill/reap at the next supervisor poll.
+- Extension worker run rows keep `worker_failed`; extension MCP records keep `mcp_failed`; the pool reports its own outcome, counter and event.
+- No host toolchain execution and no real external MCP server or network; fixture-only knobs `--burn`/`--allocate-mb` and fixture exit code 125; the SIGKILL mapping is fail-closed.
+- Orchestrator MCP `ResourceLimitExceeded` mapping through the extension wrapper is not exercised by a fixture (covered at the runtime label level); remaining coverage gaps stay recorded.
+- B3 stays partial/continued: isolated real host toolchain, real external MCP server, resident memory and browser/dry-run/unbound shell/extension/MCP task scoping remain open; live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open.

@@ -1,6 +1,6 @@
 # ADR 0226 — Remaining worker resource limits and mid-run lease expiry
 
-- Status: proposed 2027-01-01 under the standing owner approval for beta B3 (slice 4 of batch 22); implemented and accepted evidence recorded in the [WP04 records-07](../packages/evidence/WP04/records-07.md) slice.
+- Status: accepted partial 2027-01-01 under the standing owner approval for beta B3 remainder (slice 4 of batch 22; fixture/loopback evidence); implementation `4dcb4aa7` (CI run [53157041099](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53157041099)), review-fixes `cb938b36` and `21fafd42` (CI run [53161395965](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53161395965) on `21fafd42`), recorded in [WP04 records-07](../packages/evidence/WP04/records-07.md).
 - Decision scope: WP04/WP05 beta B3; orchestrator contract 59; shell/dry-run/browser/pool contracts 2. No migration, route, event type, new crate or dependency.
 
 ## Context
