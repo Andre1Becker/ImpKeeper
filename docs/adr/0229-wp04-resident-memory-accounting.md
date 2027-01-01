@@ -1,6 +1,6 @@
 # ADR 0229 — Resident-memory accounting and the honest OS kill bound for supervised workers
 
-- Status: proposed 2027-01-01 under the standing owner approval for beta B3 remainder (slice 3 of batch 23; fixture evidence), recorded in [WP04 records-10](../packages/evidence/WP04/records-10.md).
+- Status: accepted partial 2027-01-01 under the standing owner approval for beta B3 remainder (slice 3 of batch 23; fixture evidence); implementation `6461cae7` (CI run [53197862677](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53197862677)), recorded in [WP04 records-10](../packages/evidence/WP04/records-10.md).
 - Decision scope: WP04/WP05 beta B3; runtime limits shape; orchestrator contract 61; shell 4, browser 3, dry-run 3 and pool 3 contract versions. No migration, route, event type, new crate or dependency.
 
 ## Context

@@ -46,17 +46,21 @@ Cgroup delegation or privileged setup, kernel-level guarantees the fixture canno
 
 One implementation session (cap 4 agent-hours); fixtures only; one independent review; no live calls, no paid services, €0 external spend.
 
-## Result (local gates recorded — coordinator acceptance pending)
+## Result
 
-Delivered as a partial slice with fixture evidence under the standing owner approval for beta B3 (slice 3 of batch 23): proposal `161322c2` (`docs(wp04): propose resident-memory accounting and OS kill bound`, PR #73) and the implementation in the worktree. Independent review returned approve with fixes (doc/rustdoc wording only); all findings are applied below. Implementation commit SHA, CI run id and acceptance status stay with the coordinator.
+Accepted as a partial slice (fixture evidence) under the standing owner approval 2026-12-18 for beta B3 remainder on 2027-01-01: proposal `161322c2` (`docs(wp04): propose resident-memory accounting and OS kill bound`), implementation `6461cae7` (`feat(wp04): implement resident-memory accounting and OS kill bound`, implementation-head CI run [53197862677](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53197862677) on `6461cae7`), PR #73.
+
+Built: the supervisor samples a worker's resident memory from `/proc/<pid>/status` `VmRSS` once per existing 5 ms poll tick (handshake wait, run wait, exit wait in `execute_process`) on shell, browser, dry-run, report, pool, workflow, MCP stdio and extension workers, and the MCP stdio client samples its server in the exchange loop. `WorkerLimits` gains `resident_memory_mb` (host default `DEFAULT_WORKER_RESIDENT_MEMORY_MB = 4096` MiB, zero normalized to the host default on every `ProcessSpec`/`McpClientSpec` path and in the extension worker manifest mapping); a sample over the limit kills and reaps the direct child and ends with the existing fixed `resource_limit_exceeded` label (`WorkerOutcome::ResourceLimitExceeded`/`McpError::ResourceLimitExceeded`). `RLIMIT_AS`/`RLIMIT_CPU` and the mid-run lease watch stay unchanged. Fixture workers gain a `--resident-mb <n>` knob (allocates and touches every page, held until exit or kill) and the extension worker a `resident` fixture mode, combined with the existing park modes for the over-limit proof; within-limit runs of the same knob are the positive controls. Evidence is fixture-only.
+
+Review: the independent review returned approve with fixes (1 IMPORTANT stale runtime-contract literals and 3 MINOR: `McpClientSpec` rustdoc, extension manifest cap wording, full workspace rerun owed), all fixed in `6461cae7`. The fixes were doc/rustdoc-only, so no focused re-review was required and none took place.
 
 ### Independent review fixes
 
 1. Stale current-state contract literals in `docs/contracts/runtime-contracts.md` updated to match the code: `DRYRUN_CONTRACT_VERSION = 3`, `BROWSER_CONTRACT_VERSION = 3`, `POOL_CONTRACT_VERSION = 3` and `SHELL_CONTRACT_VERSION = 4` (lines 37, 49, 54, 60).
 2. `McpClientSpec.limits` rustdoc in `crates/impkeeper-runtime/src/mcp.rs` now names `resident_memory_mb` and the `4096` MiB resident default beside the `60` CPU-second and `8192` MiB address-space defaults.
 3. Extension manifest resident-mapping wording tightened in `runtime-contracts.md`, `extension-contracts.md`, `orchestrator-contracts.md`, changelog row 61, ADR 0229, this records file and the `crates/impkeeper-orchestrator/src/extensions.rs` comment: `max_memory_mb` maps to both `address_space_mb` and `resident_memory_mb`, so equal caps mean `RLIMIT_AS` always binds first and the resident bound is a consistent cap, not a separately provable refusal.
-4. Full `cargo test --locked --workspace --no-fail-fast` rerun once after the fixes (exit 0, 161 suites, 2076 passed, 0 failed); `scripts/pre-push.sh --base origin/master` runs as the phase 3 gate after the implementation commit and its result is recorded by acceptance.
-5. `docs/work-plan/beta-release-ready.md` stays at 2033 bytes (< 2048); no beta index edit was needed.
+4. Full `cargo test --locked --workspace --no-fail-fast` rerun once after the fixes (exit 0, 161 result lines, 2076 passed, 0 failed); `scripts/pre-push.sh --base origin/master` ran as the phase 3 gate after the implementation commit (exit 0, 690 s).
+5. `docs/work-plan/beta-release-ready.md` stayed at 2033 bytes (< 2048) through the implementation phase; no beta index edit was needed at proposal.
 
 ### Per-item result
 
@@ -67,7 +71,7 @@ Delivered as a partial slice with fixture evidence under the standing owner appr
 | 3. Resident memory measurement | **implemented** | `/proc/<pid>/status` `VmRSS` (KiB) of the direct child only; a missing/unreadable entry, exited, zombie or reaped process yields no sample and is never classified over the limit (unit test `resident_tests::resident_sample_ignores_missing_and_exited_processes` covers a reaped child, pid 0, the live process and zero normalization). Limits: per direct child process, not process tree (the seccomp deny-list denies neither `clone`/`fork` nor `execve`, so the shell worker's `toolchain-run` compiler child is unmeasured); one 5 ms poll tick sampling latency and transient-spike window. |
 | 4. OS-level kill guarantee | **evidenced only** (unchanged) | The bound stays kill and reap of the direct child at the next poll tick (`SIGKILL` + wait); no cgroup, pidfd, subreaper or process-group/`setsid` kill is added. Linux ignores `RLIMIT_RSS` and cgroup v2 delegation is unavailable to an unprivileged service. |
 | 5. Deterministic tests | **implemented** | Fixture knob `--resident-mb <n>` (allocates and writes every page so the pages are resident; held until exit or kill) on `shell_worker`, `browser_worker`, `dryrun_worker`, `report_worker` and `mcp_fixture_server`, combined with the existing `--block`/`mode block`/`mode hang` park; `extension_worker` gains the `resident` fixture mode (`resident_mb`, optional `fixture_hold`). The over-limit proof parks the worker after touching pages so the supervisor's poll tick sees it (no test sleeps); within-limit runs of the same knob are positive controls. |
-| 6. Scope the honest slice | **pending coordinator** | Fixture evidence only; the open limits below remain. |
+| 6. Scope the honest slice | **accepted partial** | Items 1–5 delivered as fixture evidence only; the open limits and carried-forward items below remain. |
 
 ### Delivered changes
 
@@ -93,12 +97,18 @@ Delivered as a partial slice with fixture evidence under the standing owner appr
 - `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0.
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` — exit 0.
 - `cargo test --locked --workspace --no-fail-fast` — exit 0; 161 result lines, 2076 passed, 0 failed, 0 ignored (single run after the review fixes, including the earlier `toolchain.rs:179` literal fix).
-- `scripts/check-commits.sh origin/master..HEAD` — exit 0 before the implementation push; `scripts/pre-push.sh --base origin/master`, implementation commit SHA and remote CI run id are recorded in the commit/acceptance phase.
+- `scripts/check-commits.sh origin/master..HEAD` — exit 0 before the implementation push; `scripts/pre-push.sh --base origin/master` — exit 0 in 690 s (range of 2 commits).
+- Acceptance docs gates (no Rust/UI change in the acceptance commit): `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0; `git diff --check` — exit 0; `docs/work-plan/beta-release-ready.md` 2041 bytes (< 2048); WP04 hub 2813 and WP05 hub 3186 bytes (<= 4096).
 
-### Open limits
+### Remote CI
 
-- Accounting is per direct child process, not process tree or cgroup; descendants (the shell worker's compiler child) are unmeasured.
+- Implementation-head CI run [53197862677](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53197862677) on `6461cae7`: commit-policy, checks, ui and desktop all success.
+- Acceptance docs commit CI run recorded in the follow-up record commit.
+
+### Open limits and carried forward
+
+- Resident-memory accounting is done partial (fixture evidence only): per direct child process, not process tree or cgroup; descendants (the shell worker's compiler child) are unmeasured.
 - Sampling latency and the transient-spike window are one 5 ms poll tick; no kernel-enforced resident-memory limit is claimed.
 - The OS-level kill guarantee stays kill/reap of the direct child at the next poll tick (no cgroup, pidfd, subreaper or process-group kill).
 - In the extension manifest path the declared `max_memory_mb` drives address space and resident memory together as equal caps: `RLIMIT_AS` always binds first, so the resident bound is a consistent cap, not a separately provable resident-memory refusal.
-- Fixture evidence only; process-tree/cgroup accounting, live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open; B3 remains partial/continued with the remaining task-scope evidence (slice 4 of this batch).
+- Remaining B3 task scope stays open for browser, dry-run and unbound callers (slice 4 of this batch) plus the host toolchain and MCP remainders; live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open with B3 partial/continued.
