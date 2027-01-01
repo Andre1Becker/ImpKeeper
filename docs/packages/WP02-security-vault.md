@@ -2,6 +2,7 @@
 
 - Status: Complete. Open remainder: Independent security review (Gate E); data classes and disclosure profiles (Q278, with WP03; [beta B1](evidence/WP02/records-03.md) accepted with fixture evidence; live provider terms open); emergency-stop live evidence. Status history and per-slice evidence are in the [slice evidence](evidence/WP02/evidence-04.md#status-history).
 - Cross-package slice: [effective autonomy and persistent overrides](evidence/WP01/records-05.md#slice-14--effective-projectprofile-autonomy-and-persistent-overrides-beta-s4) (beta S4) is recorded in the WP01 brief.
+- Cross-package slice: [task-bound shell dispatch applies the effective project/profile autonomy](evidence/WP01/records-11.md) (beta S4 continued) is recorded in the WP01 brief.
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 
