@@ -141,7 +141,47 @@ pub fn require_isolation() -> Result<Capabilities, SandboxError> {
     Ok(caps)
 }
 
-fn apply_landlock(project_root: &Path, read_only: bool) -> Result<(), SandboxError> {
+fn add_landlock_path_rule(
+    ruleset_fd: i32,
+    path: &Path,
+    allowed_access: u64,
+) -> Result<(), SandboxError> {
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| SandboxError::InvalidProjectRoot)?;
+    // SAFETY: opening an existing path with O_PATH is read-only.
+    let path_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if path_fd < 0 {
+        return Err(SandboxError::ApplyFailed("landlock_open_root".into()));
+    }
+    let rule = LandlockPathBeneathAttr {
+        allowed_access,
+        parent_fd: path_fd,
+    };
+    // SAFETY: ruleset_fd is a valid ruleset fd; rule points to a valid packed
+    // struct with an open O_PATH fd.
+    let add = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset_fd,
+            LANDLOCK_RULE_PATH_BENEATH,
+            &rule as *const LandlockPathBeneathAttr,
+            0u32,
+        )
+    };
+    unsafe {
+        libc::close(path_fd);
+    }
+    if add < 0 {
+        return Err(SandboxError::ApplyFailed("landlock_add_rule".into()));
+    }
+    Ok(())
+}
+
+fn apply_landlock(
+    project_root: &Path,
+    read_only: bool,
+    read_exec_roots: &[&Path],
+) -> Result<(), SandboxError> {
     let root = std::fs::canonicalize(project_root).map_err(|_| SandboxError::InvalidProjectRoot)?;
     let c_root = std::ffi::CString::new(root.as_os_str().as_bytes())
         .map_err(|_| SandboxError::InvalidProjectRoot)?;
@@ -195,6 +235,20 @@ fn apply_landlock(project_root: &Path, read_only: bool) -> Result<(), SandboxErr
             libc::close(parent_fd);
         }
         return Err(SandboxError::ApplyFailed("landlock_add_rule".into()));
+    }
+    // Read+execute-only rules for reviewed toolchain and runtime roots; any
+    // failure closes the ruleset and refuses the start (fail closed).
+    let read_exec = ACCESS_EXECUTE | ACCESS_READ_FILE | ACCESS_READ_DIR;
+    for extra in read_exec_roots {
+        if let Err(err) = add_landlock_path_rule(ruleset_fd, extra, read_exec) {
+            unsafe {
+                libc::close(ruleset_fd);
+            }
+            unsafe {
+                libc::close(parent_fd);
+            }
+            return Err(err);
+        }
     }
     // SAFETY: prctl sets no_new_privs which Landlock requires before restrict.
     let no_new_privs = unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
@@ -361,8 +415,24 @@ fn apply_seccomp() -> Result<(), SandboxError> {
 /// Apply Landlock confinement followed by a seccomp deny-list. Any missing
 /// capability or failed application returns an error *before* the worker runs.
 pub fn apply_sandbox(profile: SandboxProfile, project_root: &Path) -> Result<(), SandboxError> {
+    apply_sandbox_with_read_exec(profile, project_root, &[])
+}
+
+/// Apply the profile to the project root and additionally grant read+execute
+/// (never write) beneath the given existing roots, for reviewed host toolchain
+/// and runtime paths. The default `apply_sandbox` keeps the project-root-only
+/// ruleset; an unreadable root fails closed before the worker runs.
+pub fn apply_sandbox_with_read_exec(
+    profile: SandboxProfile,
+    project_root: &Path,
+    read_exec_roots: &[&Path],
+) -> Result<(), SandboxError> {
     require_isolation()?;
-    apply_landlock(project_root, !profile.allows_project_write())?;
+    apply_landlock(
+        project_root,
+        !profile.allows_project_write(),
+        read_exec_roots,
+    )?;
     apply_seccomp()?;
     Ok(())
 }

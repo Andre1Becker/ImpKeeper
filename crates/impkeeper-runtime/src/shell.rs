@@ -18,10 +18,27 @@ use crate::{
 
 pub const SHELL_CONTRACT_VERSION: u32 = 3;
 pub const SHELL_TOOL: &str = "run_shell_command";
-pub const SHELL_ALLOWLIST: [&str; 3] = ["fixture-tests", "fixture-inspect", "fixture-status"];
+pub const SHELL_ALLOWLIST: [&str; 4] = [
+    "fixture-tests",
+    "fixture-inspect",
+    "fixture-status",
+    "toolchain-run",
+];
 pub const MAX_SHELL_ARGS: usize = 8;
 pub const MAX_SHELL_ARG_BYTES: usize = 64;
 pub const MAX_INSPECT_BYTES: u64 = 8192;
+/// Maximum sanitized printable-ASCII program output exported as evidence.
+pub const MAX_TOOLCHAIN_OUTPUT_BYTES: usize = 256;
+/// Maximum raw bytes the worker may report having captured: the output cap
+/// plus one byte to detect truncation.
+pub const MAX_TOOLCHAIN_CAPTURE_BYTES: u64 = MAX_TOOLCHAIN_OUTPUT_BYTES as u64 + 1;
+/// Fixed worker refusal labels for the real host toolchain command.
+pub const TOOLCHAIN_REFUSAL_LABELS: [&str; 4] = [
+    "toolchain_unavailable",
+    "compile_failed",
+    "program_failed",
+    "toolchain_timeout",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +131,9 @@ pub fn validate_command(command: &str, args: &[String]) -> Result<(), &'static s
     let arity_ok = match command {
         "fixture-tests" | "fixture-status" => args.is_empty(),
         "fixture-inspect" => args.len() == 1 && safe_relative_path(&args[0]),
+        "toolchain-run" => {
+            args.len() == 1 && safe_relative_path(&args[0]) && args[0].ends_with(".rs")
+        }
         _ => false,
     };
     if arity_ok {
@@ -178,9 +198,69 @@ pub fn validated_evidence(command: &str, args: &[String], bytes: &[u8]) -> Optio
             }
             evidence.insert("status".into(), json!("ready"));
         }
+        "toolchain-run" => {
+            if object.get("toolchain").and_then(Value::as_str) != Some("rustc")
+                || object.get("compiled").and_then(Value::as_bool) != Some(true)
+                || object.get("exit_code").and_then(Value::as_u64) != Some(0)
+            {
+                return None;
+            }
+            let source = object.get("source")?.as_str()?;
+            if source != args.first()?.as_str() {
+                return None;
+            }
+            let output = object.get("output")?.as_str()?;
+            if output.len() > MAX_TOOLCHAIN_OUTPUT_BYTES
+                || !output.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+            {
+                return None;
+            }
+            let output_bytes = object.get("output_bytes")?.as_u64()?;
+            let output_truncated = object.get("output_truncated")?.as_bool()?;
+            // Bound and cross-check the raw byte claim against the exported
+            // excerpt: at most cap+1 bytes captured, the excerpt length is
+            // min(captured, cap), and truncation is claimed exactly when more
+            // than the output cap was captured.
+            let expected_len = output_bytes.min(MAX_TOOLCHAIN_OUTPUT_BYTES as u64);
+            if output_bytes > MAX_TOOLCHAIN_CAPTURE_BYTES
+                || output.len() as u64 != expected_len
+                || output_truncated != (output_bytes > MAX_TOOLCHAIN_OUTPUT_BYTES as u64)
+            {
+                return None;
+            }
+            evidence.insert("toolchain".into(), json!("rustc"));
+            evidence.insert("source".into(), json!(source));
+            evidence.insert("compiled".into(), json!(true));
+            evidence.insert("exit_code".into(), json!(0));
+            evidence.insert("output".into(), json!(output));
+            evidence.insert("output_bytes".into(), json!(output_bytes));
+            evidence.insert("output_truncated".into(), json!(output_truncated));
+        }
         _ => return None,
     }
     Some(Value::Object(evidence))
+}
+
+/// Parse a fixed worker refusal payload for the toolchain command. Only the
+/// allowlisted refusal labels are accepted; anything else stays a generic
+/// failure.
+fn toolchain_refusal_label(command: &str, bytes: &[u8]) -> Option<&'static str> {
+    if command != "toolchain-run" {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object()?;
+    if object.get("ok").and_then(Value::as_bool) != Some(false)
+        || object.get("action").and_then(Value::as_str) != Some(SHELL_TOOL)
+        || object.get("command").and_then(Value::as_str) != Some(command)
+    {
+        return None;
+    }
+    let error = object.get("error")?.as_str()?;
+    TOOLCHAIN_REFUSAL_LABELS
+        .iter()
+        .find(|label| **label == error)
+        .copied()
 }
 
 /// Bind an approval scope to the exact project, tool, operation, command,
@@ -417,15 +497,23 @@ pub fn run_shell_gated(
     }
     match outcome {
         ShellOutcome::Completed => {
-            let evidence = bytes
+            if let Some(label) = bytes
                 .as_deref()
-                .and_then(|bytes| validated_evidence(&command, &args, bytes));
-            match evidence {
-                Some(evidence) => {
-                    report.events.push("command_completed");
-                    report.evidence = Some(evidence);
+                .and_then(|bytes| toolchain_refusal_label(&command, bytes))
+            {
+                report.outcome = ShellOutcome::Failed;
+                report.denial_reason = Some(label.to_string());
+            } else {
+                let evidence = bytes
+                    .as_deref()
+                    .and_then(|bytes| validated_evidence(&command, &args, bytes));
+                match evidence {
+                    Some(evidence) => {
+                        report.events.push("command_completed");
+                        report.evidence = Some(evidence);
+                    }
+                    None => report.outcome = ShellOutcome::Failed,
                 }
-                None => report.outcome = ShellOutcome::Failed,
             }
         }
         other => report.outcome = other,
@@ -522,6 +610,128 @@ mod tests {
         );
         let exactly_max = "a".repeat(MAX_SHELL_ARG_BYTES);
         assert!(validate_command("fixture-inspect", &[exactly_max]).is_ok());
+        assert_eq!(
+            validate_command("toolchain-run", &["src/main.rs".into()]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_command("sh", &["-c".into()]),
+            Err("command_denied")
+        );
+        assert_eq!(
+            validate_command("toolchain-run", &["../main.rs".into()]),
+            Err("argument_invalid")
+        );
+        assert_eq!(
+            validate_command("toolchain-run", &["/etc/passwd.rs".into()]),
+            Err("argument_invalid")
+        );
+        assert_eq!(
+            validate_command("toolchain-run", &["src/main.rs;rm".into()]),
+            Err("argument_invalid")
+        );
+        assert_eq!(
+            validate_command("toolchain-run", &["src/main.txt".into()]),
+            Err("argument_invalid")
+        );
+        assert_eq!(
+            validate_command("toolchain-run", &["src/main.rs".into(), "extra".into()]),
+            Err("argument_invalid")
+        );
+    }
+
+    #[test]
+    fn toolchain_evidence_and_refusal_labels_are_fixed() {
+        let good = json!({
+            "ok": true, "action": SHELL_TOOL, "command": "toolchain-run", "args_count": 1,
+            "outside_denied": true, "network_denied": true, "env_isolated": true,
+            "toolchain": "rustc", "source": "src/main.rs", "compiled": true, "exit_code": 0,
+            "output": "toolchain-ok", "output_bytes": 12, "output_truncated": false,
+            "extra": "must not be exported"
+        });
+        let args = ["src/main.rs".to_string()];
+        let evidence =
+            validated_evidence("toolchain-run", &args, &serde_json::to_vec(&good).unwrap())
+                .expect("valid toolchain evidence");
+        assert_eq!(evidence["toolchain"], "rustc");
+        assert_eq!(evidence["source"], "src/main.rs");
+        assert_eq!(evidence["compiled"], true);
+        assert_eq!(evidence["exit_code"], 0);
+        assert_eq!(evidence["output"], "toolchain-ok");
+        assert_eq!(evidence["output_bytes"], 12);
+        assert_eq!(evidence["output_truncated"], false);
+        assert!(evidence.get("extra").is_none());
+
+        // A genuinely truncated capture is accepted with a bounded excerpt.
+        let capped = "a".repeat(MAX_TOOLCHAIN_OUTPUT_BYTES);
+        let mut truncated = good.clone();
+        truncated["output"] = json!(capped);
+        truncated["output_bytes"] = json!(MAX_TOOLCHAIN_CAPTURE_BYTES);
+        truncated["output_truncated"] = json!(true);
+        let evidence = validated_evidence(
+            "toolchain-run",
+            &args,
+            &serde_json::to_vec(&truncated).unwrap(),
+        )
+        .expect("valid truncated toolchain evidence");
+        assert_eq!(evidence["output_truncated"], true);
+        assert_eq!(evidence["output_bytes"], MAX_TOOLCHAIN_CAPTURE_BYTES);
+
+        for mutate in [
+            ("toolchain", json!("gcc")),
+            ("source", json!("src/other.rs")),
+            ("compiled", json!(false)),
+            ("exit_code", json!(1)),
+            ("output", json!("bad\u{7f}control")),
+            ("output", json!("a".repeat(MAX_TOOLCHAIN_OUTPUT_BYTES + 1))),
+            ("output_bytes", json!("12")),
+            ("output_bytes", json!(11)),
+            ("output_bytes", json!(13)),
+            ("output_bytes", json!(MAX_TOOLCHAIN_CAPTURE_BYTES + 1)),
+            ("output_bytes", json!(u64::MAX)),
+            ("output_truncated", json!(true)),
+            ("output_truncated", json!(null)),
+        ] {
+            let mut bad = good.clone();
+            bad[mutate.0] = mutate.1;
+            assert!(
+                validated_evidence("toolchain-run", &args, &serde_json::to_vec(&bad).unwrap())
+                    .is_none(),
+                "mutation {} must fail",
+                mutate.0
+            );
+        }
+        for (error, expected) in [
+            ("toolchain_unavailable", "toolchain_unavailable"),
+            ("compile_failed", "compile_failed"),
+            ("program_failed", "program_failed"),
+            ("toolchain_timeout", "toolchain_timeout"),
+        ] {
+            let refusal = json!({
+                "ok": false, "action": SHELL_TOOL, "command": "toolchain-run", "error": error
+            });
+            assert_eq!(
+                toolchain_refusal_label("toolchain-run", &serde_json::to_vec(&refusal).unwrap()),
+                Some(expected)
+            );
+        }
+        let unlisted = json!({
+            "ok": false, "action": SHELL_TOOL, "command": "toolchain-run", "error": "something_else"
+        });
+        assert_eq!(
+            toolchain_refusal_label("toolchain-run", &serde_json::to_vec(&unlisted).unwrap()),
+            None
+        );
+        let wrong_command = json!({
+            "ok": false, "action": SHELL_TOOL, "command": "fixture-tests", "error": "compile_failed"
+        });
+        assert_eq!(
+            toolchain_refusal_label(
+                "toolchain-run",
+                &serde_json::to_vec(&wrong_command).unwrap()
+            ),
+            None
+        );
     }
 
     #[test]

@@ -1,26 +1,44 @@
-//! Sandboxed fixture-only shell worker. Validates its own structure, applies
-//! the WP02 `build-test` profile, probes observed kernel denial for outside
-//! reads and loopback connects, measures environment isolation, then emits one
-//! bounded JSON payload after the `started` handshake. It never starts a shell
-//! interpreter or a host toolchain.
+//! Sandboxed shell worker. Validates its own structure, applies the WP02
+//! `build-test` profile, probes observed kernel denial for outside reads and
+//! loopback connects, measures environment isolation, then emits one bounded
+//! JSON payload after the `started` handshake. Fixture commands are compiled
+//! in; `toolchain-run` compiles and runs one relative Rust source file with
+//! the resolved host `rustc` inside the same sandbox. It never starts a shell
+//! interpreter.
 
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
-use std::time::Duration;
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
-use impkeeper_security::sandbox::{SandboxProfile, apply_sandbox};
+use impkeeper_security::sandbox::{SandboxProfile, apply_sandbox, apply_sandbox_with_read_exec};
 use serde_json::{Map, Value, json};
 
 const SHELL_TOOL: &str = "run_shell_command";
-const ALLOWLIST: [&str; 3] = ["fixture-tests", "fixture-inspect", "fixture-status"];
+const ALLOWLIST: [&str; 4] = [
+    "fixture-tests",
+    "fixture-inspect",
+    "fixture-status",
+    "toolchain-run",
+];
+const TOOLCHAIN_TOOL: &str = "rustc";
 const MAX_ARGS: usize = 8;
 const MAX_ARG_BYTES: usize = 64;
 const MAX_FILE_BYTES: usize = 8192;
+const MAX_OUTPUT_BYTES: usize = 256;
+const CAPTURE_BYTES: usize = MAX_OUTPUT_BYTES + 1;
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(30);
+const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGINAL_LINE: &str = "return 0;";
 const FIXED_LINE: &str = "return 42;";
+/// Test hook simulating a host without an allowlisted toolchain. Read and
+/// removed before isolation and the environment measurement.
+const TOOLCHAIN_MISSING_HOOK: &str = "IMPKEEPER_TEST_TOOLCHAIN_UNAVAILABLE";
 
 struct Args {
     project_root: PathBuf,
@@ -30,6 +48,11 @@ struct Args {
     block: bool,
     burn: bool,
     allocate_mb: Option<usize>,
+}
+
+struct Toolchain {
+    rustc: PathBuf,
+    root: PathBuf,
 }
 
 fn safe_token(value: &str, max: usize) -> bool {
@@ -127,6 +150,94 @@ fn parse_args() -> Option<Args> {
     })
 }
 
+/// Home directory from the passwd database, because the worker environment is
+/// empty.
+fn home_dir() -> Option<PathBuf> {
+    // SAFETY: getpwuid returns a pointer into static storage; the only field
+    // read is copied immediately during single-threaded startup.
+    let uid = unsafe { libc::getuid() };
+    let entry = unsafe { libc::getpwuid(uid) };
+    if entry.is_null() {
+        return None;
+    }
+    let dir = unsafe { (*entry).pw_dir };
+    if dir.is_null() {
+        return None;
+    }
+    let bytes = unsafe { CStr::from_ptr(dir) }.to_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+fn safe_toolchain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+fn default_toolchain_name(settings: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("default_toolchain") {
+            let rest = rest.trim_start().strip_prefix('=')?.trim();
+            let value = rest.strip_prefix('"')?.strip_suffix('"')?;
+            if safe_toolchain_name(value) {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the real host `rustc` from the passwd home without reading any
+/// caller-supplied path: the rustup default toolchain, a single installed
+/// toolchain, or `/usr/bin/rustc`. Returns `None` when no toolchain is found.
+fn resolve_toolchain() -> Option<Toolchain> {
+    if std::env::var_os(TOOLCHAIN_MISSING_HOOK).is_some() {
+        // SAFETY: single-threaded startup; the hook is removed before the
+        // environment isolation measurement.
+        unsafe { std::env::remove_var(TOOLCHAIN_MISSING_HOOK) };
+        return None;
+    }
+    if let Some(home) = home_dir() {
+        let rustup = home.join(".rustup");
+        if let Some(name) = default_toolchain_name(&rustup.join("settings.toml")) {
+            let root = rustup.join("toolchains").join(name);
+            let rustc = root.join("bin/rustc");
+            if rustc.is_file() {
+                return Some(Toolchain { rustc, root });
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(rustup.join("toolchains")) {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|root| root.join("bin/rustc").is_file())
+                .collect();
+            found.sort();
+            if let [root] = found.as_slice() {
+                return Some(Toolchain {
+                    rustc: root.join("bin/rustc"),
+                    root: root.clone(),
+                });
+            }
+        }
+    }
+    let system = PathBuf::from("/usr/bin/rustc");
+    if system.is_file() {
+        return Some(Toolchain {
+            rustc: system,
+            root: PathBuf::from("/usr"),
+        });
+    }
+    None
+}
+
 fn error_payload(command: &str, error: &str) -> Value {
     json!({
         "ok": false,
@@ -160,7 +271,133 @@ fn read_bounded(root: &Path, relative: &str) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
-fn handle(args: &Args, env_isolated: bool) -> Value {
+fn sanitize_output(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| {
+            if (0x20..=0x7e).contains(byte) {
+                *byte as char
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+fn run_bounded(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>), &'static str> {
+    command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    // SAFETY: pre_exec only calls the async-signal-safe prctl in the child so
+    // the child dies if the worker is killed by the supervisor.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child: Child = command.spawn().map_err(|_| "spawn_failed")?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("spawn_failed");
+    };
+    let reader = std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut buffer = Vec::new();
+        let _ = io::Read::by_ref(&mut stdout)
+            .take(CAPTURE_BYTES as u64)
+            .read_to_end(&mut buffer);
+        // Keep draining after the capture cap so the child never sees EPIPE
+        // and finishes normally; only the first CAPTURE_BYTES bytes are kept.
+        let _ = io::copy(&mut stdout, &mut io::sink());
+        buffer
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = reader.join().unwrap_or_default();
+                return Ok((status, stdout));
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("timeout");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("spawn_failed");
+            }
+        }
+    }
+}
+
+fn run_toolchain(args: &Args, env_isolated: bool, toolchain: &Toolchain) -> Value {
+    let source_rel = &args.args[0];
+    let source = args.project_root.join(source_rel);
+    let work_dir = args.project_root.join(".impkeeper-toolchain");
+    let tmp_dir = work_dir.join("tmp");
+    if std::fs::create_dir_all(&tmp_dir).is_err() {
+        return error_payload(&args.command, "compile_failed");
+    }
+    let binary = work_dir.join("program");
+    let mut compile = Command::new(&toolchain.rustc);
+    compile
+        .current_dir(&args.project_root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", &tmp_dir)
+        .arg("--edition=2021")
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary);
+    let compiled = match run_bounded(compile, COMPILE_TIMEOUT) {
+        Ok((status, _)) => status,
+        Err("timeout") => return error_payload(&args.command, "toolchain_timeout"),
+        Err(_) => return error_payload(&args.command, "toolchain_unavailable"),
+    };
+    if !compiled.success() {
+        return error_payload(&args.command, "compile_failed");
+    }
+    let mut run = Command::new(&binary);
+    run.current_dir(&args.project_root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", &tmp_dir);
+    let (status, output) = match run_bounded(run, RUN_TIMEOUT) {
+        Ok((status, output)) => (status, output),
+        Err("timeout") => return error_payload(&args.command, "toolchain_timeout"),
+        Err(_) => return error_payload(&args.command, "program_failed"),
+    };
+    if !status.success() {
+        return error_payload(&args.command, "program_failed");
+    }
+    let output_bytes = output.len() as u64;
+    let output_truncated = output.len() >= CAPTURE_BYTES;
+    let sanitized = sanitize_output(&output[..output.len().min(MAX_OUTPUT_BYTES)]);
+    let mut payload = base_payload(&args.command, 1, env_isolated);
+    payload.insert("toolchain".into(), json!(TOOLCHAIN_TOOL));
+    payload.insert("source".into(), json!(source_rel));
+    payload.insert("compiled".into(), json!(true));
+    payload.insert("exit_code".into(), json!(0));
+    payload.insert("output".into(), json!(sanitized));
+    payload.insert("output_bytes".into(), json!(output_bytes));
+    payload.insert("output_truncated".into(), json!(output_truncated));
+    Value::Object(payload)
+}
+
+fn handle(args: &Args, env_isolated: bool, toolchain: Option<&Toolchain>) -> Value {
     if !ALLOWLIST.contains(&args.command.as_str()) {
         return error_payload(&args.command, "command_denied");
     }
@@ -208,6 +445,18 @@ fn handle(args: &Args, env_isolated: bool) -> Value {
             payload.insert("bytes".into(), json!(bytes.len()));
             Value::Object(payload)
         }
+        "toolchain-run" => {
+            if args.args.len() != 1
+                || !safe_relative_path(&args.args[0])
+                || !args.args[0].ends_with(".rs")
+            {
+                return error_payload(&args.command, "argument_invalid");
+            }
+            match toolchain {
+                Some(toolchain) => run_toolchain(args, env_isolated, toolchain),
+                None => error_payload(&args.command, "toolchain_unavailable"),
+            }
+        }
         _ => error_payload(&args.command, "command_denied"),
     }
 }
@@ -236,7 +485,27 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    if let Err(err) = apply_sandbox(SandboxProfile::BuildTest, &args.project_root) {
+    let toolchain = resolve_toolchain();
+    // Only the real host toolchain command may read+execute beneath reviewed
+    // toolchain/runtime roots; fixture commands keep the project-root-only
+    // build-test ruleset so a project symlink cannot reach `/usr` and friends.
+    let sandbox = if args.command == "toolchain-run" {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(toolchain) = &toolchain {
+            roots.push(toolchain.root.clone());
+        }
+        for root in ["/usr", "/lib", "/lib64", "/bin"] {
+            roots.push(PathBuf::from(root));
+        }
+        roots.sort();
+        roots.dedup();
+        roots.retain(|root| root.exists());
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        apply_sandbox_with_read_exec(SandboxProfile::BuildTest, &args.project_root, &root_refs)
+    } else {
+        apply_sandbox(SandboxProfile::BuildTest, &args.project_root)
+    };
+    if let Err(err) = sandbox {
         eprintln!("shell worker: refusing to start: {err}");
         return ExitCode::from(2);
     }
@@ -273,7 +542,7 @@ fn main() -> ExitCode {
             std::thread::park();
         }
     }
-    let payload = handle(&args, env_isolated);
+    let payload = handle(&args, env_isolated, toolchain.as_ref());
     println!("{payload}");
     if io::stdout().flush().is_err() {
         return ExitCode::from(4);
