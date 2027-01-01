@@ -99,7 +99,7 @@ Review: the independent review returned approve with fixes (1 IMPORTANT allocati
 ### Remote CI
 
 - Implementation-head CI run [53184433622](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53184433622) on `23f78471`: commit-policy, checks, desktop and ui all success.
-- Acceptance docs commit CI and the record-CI commit CI are reported in the delivery report (this file is updated only by the small record commit).
+- Acceptance docs commit `59221642` (`docs(wp04): accept real external stdio MCP server slice`) passed CI run [53186656460](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53186656460) (commit-policy, checks, desktop and ui all success); this record commit triggers a further CI run reported in the delivery report.
 
 ### Open limits and carried forward
 
