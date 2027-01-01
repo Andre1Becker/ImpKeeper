@@ -2,18 +2,26 @@
 //! ADR 0198): emergency stop, lease proof, steering invalidation and impact
 //! budget, in this order. The shell dispatch also resolves the project's
 //! stored effective autonomy level instead of a caller-declared profile
-//! (ADR 0223).
+//! (ADR 0223), and since ADR 0230 the browser and dry-run plans run the same
+//! per-step gate through the additive gated runtime seams.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::redaction::PayloadRedactor;
+use impkeeper_runtime::browser::{
+    BrowserConfig, BrowserOutcome, BrowserReport, BrowserStep, BrowserStepReport, run_browser_gated,
+};
+use impkeeper_runtime::dryrun::{
+    DryRunConfig, DryRunOutcome, DryRunReport, DryRunStep, StepReport as DryRunStepReport,
+    run_dry_run_gated,
+};
 use impkeeper_runtime::shell::{
     SHELL_CONTRACT_VERSION, SHELL_TOOL, ShellConfig, ShellOutcome, ShellReport, ShellStep,
     run_shell_gated,
 };
-use impkeeper_security::approvals::ApprovalStatus;
+use impkeeper_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use impkeeper_security::policy::{PolicyEngine, Profile};
 use impkeeper_storage::{ImpactAdmissionOutcome, LeaseProof, StorageError};
 
@@ -63,6 +71,61 @@ fn autonomy_unavailable_report(step: &ShellStep) -> ShellReport {
         denial_reason: Some("autonomy_unavailable".to_string()),
         wait_reason: None,
         evidence: None,
+    }
+}
+
+/// A browser report for an unreadable or unknown effective autonomy level: no
+/// policy evaluation, no gate, no approval handling and no action.
+fn autonomy_unavailable_browser_report(plan: &[BrowserStep]) -> BrowserReport {
+    let mut steps = Vec::with_capacity(plan.len());
+    for step in plan {
+        steps.push(BrowserStepReport {
+            operation: step.operation.clone(),
+            host: step.host.clone(),
+            risk: step.risk,
+            dispatched: false,
+            worker_started: None,
+            worker_stopped: None,
+            outcome: BrowserOutcome::ToolDenied,
+            evidence: None,
+            denial_reason: Some("autonomy_unavailable".to_string()),
+            wait_reason: None,
+        });
+    }
+    BrowserReport {
+        outcome: BrowserOutcome::ToolDenied,
+        events: vec!["step_denied", "tool_denied"],
+        denial_reason: Some("autonomy_unavailable".to_string()),
+        wait_reason: None,
+        steps,
+    }
+}
+
+/// A dry-run report for an unreadable or unknown effective autonomy level: no
+/// policy evaluation, no gate, no approval handling and no spawn.
+fn autonomy_unavailable_dry_run_report(plan: &[DryRunStep]) -> DryRunReport {
+    let mut steps = Vec::with_capacity(plan.len());
+    for step in plan {
+        steps.push(DryRunStepReport {
+            tool: step.tool.clone(),
+            operation: step.operation.clone(),
+            risk: step.risk,
+            dispatched: false,
+            worker_started: None,
+            worker_stopped: None,
+            outcome: DryRunOutcome::ToolDenied,
+            action: None,
+            evidence: None,
+            denial_reason: Some("autonomy_unavailable".to_string()),
+            wait_reason: None,
+        });
+    }
+    DryRunReport {
+        outcome: DryRunOutcome::ToolDenied,
+        events: vec!["step_denied", "tool_denied"],
+        denial_reason: Some("autonomy_unavailable".to_string()),
+        wait_reason: None,
+        steps,
     }
 }
 
@@ -303,6 +366,262 @@ impl Orchestrator {
             )
             .map_err(|error| error.label())?;
             let expiry = self.task_lease_watch_expiry(&config.project, task, clock);
+            lease_expiry.store(expiry, Ordering::SeqCst);
+            gate_passed.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        if lease_expired.load(Ordering::SeqCst) {
+            report.denial_reason = Some("lease_expired".to_string());
+        }
+        report
+    }
+
+    /// Per-step gate for the browser and dry-run task-scoped plans: the shell
+    /// approval binding and state checks, then impact admission with one
+    /// action id per step (`<operation>:<action_id>:s<index>`). A browser
+    /// upload without a presented approval runs the stop/lease/steering check
+    /// before refusing `approval_invalid`, so those labels keep precedence.
+    #[allow(clippy::too_many_arguments)]
+    fn step_dispatch_gate(
+        &mut self,
+        project_id: &str,
+        task: &TaskDispatch<'_>,
+        step_action_id: &str,
+        approval: Option<&(String, ApprovalScope)>,
+        requires_approval: bool,
+        approvals: Option<&ApprovalStore>,
+        operation: &str,
+        declaration: &ImpactDeclaration,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(), &'static str> {
+        let approval_id = approval.map(|(id, _)| id.as_str());
+        if let Some((id, scope)) = approval {
+            if scope.task_id != task.task_id {
+                return Err("task_dispatch_scope");
+            }
+            // An approval that cannot grant must not use up the step action id
+            // or an impact approval. Stop, lease and steering come first so
+            // that they keep their own labels.
+            self.check_task_dispatch(project_id, task, approval_id, clock)
+                .map_err(|error| error.label())?;
+            let Some(record) = approvals.and_then(|store| store.get(id)) else {
+                return Err("approval_invalid");
+            };
+            if record
+                .expires_at
+                .is_some_and(|expires_at| clock.now_unix_seconds() >= expires_at)
+            {
+                return Err("approval_invalid");
+            }
+            match record.status {
+                ApprovalStatus::Approved { .. } => {}
+                ApprovalStatus::Pending => return Err("approval_required"),
+                ApprovalStatus::Consumed { .. } => return Err("approval_consumed"),
+                _ => return Err("approval_invalid"),
+            }
+        } else if requires_approval {
+            // Stop, lease and steering keep their own labels before the upload
+            // refuses a missing presented approval.
+            self.check_task_dispatch(project_id, task, None, clock)
+                .map_err(|error| error.label())?;
+            return Err("approval_invalid");
+        }
+        let step_task = TaskDispatch {
+            action_id: step_action_id,
+            ..*task
+        };
+        self.admit_task_dispatch(
+            project_id,
+            &step_task,
+            approval_id,
+            operation,
+            declaration,
+            clock,
+            redactor,
+        )
+        .map_err(|error| error.label())
+    }
+
+    /// The browser plan for a claimed task, behind the task dispatch gate
+    /// (ADR 0230). The stored effective autonomy level is resolved at each
+    /// call and `config.profile` is ignored, so a caller cannot widen it; an
+    /// unreadable or unknown level refuses `autonomy_unavailable` before any
+    /// check. Each dispatched step runs the gate in the shell order with one
+    /// target `browser:<host>` declared (an upload also declares an external
+    /// effect), and the dispatch lease expiry is watched while a worker runs.
+    /// The credential closure is taken for the call and restored before
+    /// returning, so the caller's `BrowserConfig` stays usable afterwards.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_task_browser(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        plan: Vec<BrowserStep>,
+        policy: &PolicyEngine,
+        config: &mut BrowserConfig<'_>,
+        cancelled: &impl Fn() -> bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> BrowserReport {
+        let profile = match self
+            .db
+            .effective_autonomy(&config.project)
+            .ok()
+            .and_then(|effective| profile_for_level(effective.level))
+        {
+            Some(profile) => profile,
+            None => return autonomy_unavailable_browser_report(&plan),
+        };
+        let project = config.project.clone();
+        let approvals = config.approvals;
+        let mut resolved = BrowserConfig {
+            profile,
+            project: config.project.clone(),
+            isolation_required: config.isolation_required,
+            isolation_satisfied: config.isolation_satisfied,
+            deadline: config.deadline,
+            clock: config.clock,
+            approvals: config.approvals,
+            browser: config.browser,
+            credential: config.credential.take(),
+        };
+        // Captured after admission so a lease renewed between the gate read
+        // and the gate itself is not treated as already expired. Until it is
+        // set the watch fails closed at the current clock value.
+        let lease_expiry = AtomicI64::new(i64::MIN);
+        let lease_expired = AtomicBool::new(false);
+        let gate_passed = AtomicBool::new(false);
+        let watched_cancelled = || {
+            if cancelled() {
+                return true;
+            }
+            if gate_passed.load(Ordering::SeqCst) {
+                let expiry = lease_expiry.load(Ordering::SeqCst);
+                let expiry = if expiry == i64::MIN {
+                    clock.now_unix_seconds()
+                } else {
+                    expiry
+                };
+                if clock.now_unix_seconds() >= expiry {
+                    lease_expired.store(true, Ordering::SeqCst);
+                    return true;
+                }
+            }
+            false
+        };
+        let mut step_index = 0usize;
+        let mut report =
+            run_browser_gated(plan, policy, &mut resolved, &watched_cancelled, |step| {
+                let index = step_index;
+                step_index += 1;
+                let step_action_id = format!("{}:s{}", task.action_id, index);
+                let declaration = ImpactDeclaration {
+                    external_effect: step.requires_approval,
+                    targets: vec![format!("browser:{}", step.host)],
+                    ..ImpactDeclaration::default()
+                };
+                self.step_dispatch_gate(
+                    &project,
+                    task,
+                    &step_action_id,
+                    step.approval,
+                    step.requires_approval,
+                    approvals,
+                    step.operation,
+                    &declaration,
+                    clock,
+                    redactor,
+                )?;
+                let expiry = self.task_lease_watch_expiry(&project, task, clock);
+                lease_expiry.store(expiry, Ordering::SeqCst);
+                gate_passed.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+        config.credential = resolved.credential;
+        if lease_expired.load(Ordering::SeqCst) {
+            report.denial_reason = Some("lease_expired".to_string());
+        }
+        report
+    }
+
+    /// The dry-run plan for a claimed task, behind the task dispatch gate
+    /// (ADR 0230). Same stored-autonomy resolution, per-step gate order and
+    /// lease watch as [`Self::run_task_browser`]; each step declares one
+    /// target `dry_run:<tool>` with the step's policy operation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_task_dry_run(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        plan: Vec<DryRunStep>,
+        policy: &PolicyEngine,
+        config: &DryRunConfig<'_>,
+        cancelled: &impl Fn() -> bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> DryRunReport {
+        let profile = match self
+            .db
+            .effective_autonomy(&config.project)
+            .ok()
+            .and_then(|effective| profile_for_level(effective.level))
+        {
+            Some(profile) => profile,
+            None => return autonomy_unavailable_dry_run_report(&plan),
+        };
+        let project = config.project.clone();
+        let approvals = config.approvals;
+        let resolved = DryRunConfig {
+            profile,
+            project: config.project.clone(),
+            isolation_required: config.isolation_required,
+            isolation_satisfied: config.isolation_satisfied,
+            deadline: config.deadline,
+            clock: config.clock,
+            approvals: config.approvals,
+        };
+        let lease_expiry = AtomicI64::new(i64::MIN);
+        let lease_expired = AtomicBool::new(false);
+        let gate_passed = AtomicBool::new(false);
+        let watched_cancelled = || {
+            if cancelled() {
+                return true;
+            }
+            if gate_passed.load(Ordering::SeqCst) {
+                let expiry = lease_expiry.load(Ordering::SeqCst);
+                let expiry = if expiry == i64::MIN {
+                    clock.now_unix_seconds()
+                } else {
+                    expiry
+                };
+                if clock.now_unix_seconds() >= expiry {
+                    lease_expired.store(true, Ordering::SeqCst);
+                    return true;
+                }
+            }
+            false
+        };
+        let mut step_index = 0usize;
+        let mut report = run_dry_run_gated(plan, policy, &resolved, &watched_cancelled, |step| {
+            let index = step_index;
+            step_index += 1;
+            let step_action_id = format!("{}:s{}", task.action_id, index);
+            let declaration = ImpactDeclaration {
+                targets: vec![format!("dry_run:{}", step.tool)],
+                ..ImpactDeclaration::default()
+            };
+            self.step_dispatch_gate(
+                &project,
+                task,
+                &step_action_id,
+                step.approval,
+                false,
+                approvals,
+                step.operation,
+                &declaration,
+                clock,
+                redactor,
+            )?;
+            let expiry = self.task_lease_watch_expiry(&project, task, clock);
             lease_expiry.store(expiry, Ordering::SeqCst);
             gate_passed.store(true, Ordering::SeqCst);
             Ok(())

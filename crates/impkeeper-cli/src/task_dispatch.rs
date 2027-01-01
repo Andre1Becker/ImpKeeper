@@ -1,17 +1,20 @@
 //! Headless `task-dispatch`: the production caller for the task-bound tool
-//! dispatch gate (beta B3, ADR 0198, ADR 0224).
+//! dispatch gate (beta B3, ADR 0198, ADR 0224, ADR 0230).
 //!
 //! The trusted host supplies the task scope, the lease proof it holds while
 //! the task is active, the checkpoint steps, the action id and the operation
-//! input. The three subcommands call `Orchestrator::run_task_shell`,
-//! `run_task_extension_worker` and `call_task_extension_mcp_tool`, so the
-//! emergency stop, lease proof, steering invalidation and impact budget govern
-//! every dispatch. The shell command exposes no profile option: the stored
-//! effective autonomy level is the sole authority (ADR 0223).
+//! input. The subcommands call `Orchestrator::run_task_shell`,
+//! `run_task_extension_worker`, `call_task_extension_mcp_tool`,
+//! `run_task_browser` and `run_task_dry_run`, so the emergency stop, lease
+//! proof, steering invalidation and impact budget govern every dispatch. The
+//! shell command exposes no profile option: the stored effective autonomy
+//! level is the sole authority (ADR 0223); browser and dry-run resolve it the
+//! same way.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{Args, Subcommand, ValueEnum};
 use impkeeper_core::clock::{Clock, SystemClock};
@@ -25,12 +28,17 @@ use impkeeper_orchestrator::{
     WorkerInput,
 };
 use impkeeper_runtime::ProcessSpec;
+use impkeeper_runtime::browser::{
+    BrowserAction, BrowserConfig, BrowserOutcome, BrowserReport, BrowserStep,
+};
+use impkeeper_runtime::dryrun::{DryRunConfig, DryRunOutcome, DryRunReport, DryRunStep};
 use impkeeper_runtime::mcp::{
     EndpointIdentity, HttpReply, IoControl, MAX_MCP_MESSAGE_BYTES, McpError,
 };
 use impkeeper_runtime::shell::{SHELL_TOOL, ShellConfig, ShellOutcome, ShellReport, ShellStep};
 use impkeeper_security::approvals::{ApprovalScope, ApprovalStore};
 use impkeeper_security::broker::BrokerTarget;
+use impkeeper_security::browser::BrowserFixture;
 use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy, RiskTier};
 use serde_json::{Value, json};
 
@@ -50,6 +58,10 @@ enum TaskDispatchCommand {
     ExtensionWorker(WorkerArgs),
     /// Call one extension MCP tool for a claimed task through the gate.
     ExtensionMcpCall(McpArgs),
+    /// Run one browser navigate step for a claimed task through the gate.
+    Browser(BrowserArgs),
+    /// Run one dry-run step for a claimed task through the gate.
+    DryRun(DryRunArgs),
 }
 
 #[derive(Debug, Args)]
@@ -203,6 +215,83 @@ struct McpArgs {
     /// Loopback streamable HTTP endpoint (`http://127.0.0.1:<port>/<path>`).
     #[arg(long)]
     mcp_endpoint: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct BrowserArgs {
+    #[command(flatten)]
+    scope: DispatchScopeArgs,
+    /// Sandboxed browser worker executable supplied by the host.
+    #[arg(long)]
+    worker_program: PathBuf,
+    /// Worktree root supplied by the host.
+    #[arg(long)]
+    project_root: PathBuf,
+    /// Existing file outside the worktree that the sandbox must deny reading.
+    #[arg(long)]
+    outside_probe: PathBuf,
+    /// Trusted target host identity for the navigate step.
+    #[arg(long)]
+    host: String,
+    /// Relative page file inside the worktree.
+    #[arg(long)]
+    page: String,
+    /// Project-scoped browser fixture download directory.
+    #[arg(long)]
+    downloads: PathBuf,
+    /// Step risk tier for the policy evaluation (`r0` default).
+    #[arg(long, value_enum, default_value = "r0")]
+    risk: Risk,
+    /// The host asserts the required isolation is satisfied.
+    #[arg(long)]
+    isolation_satisfied: bool,
+    /// Existing durable approval id bound to the navigate step scope.
+    #[arg(long)]
+    approval_id: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct DryRunArgs {
+    #[command(flatten)]
+    scope: DispatchScopeArgs,
+    /// Sandboxed dry-run worker executable supplied by the host.
+    #[arg(long)]
+    worker_program: PathBuf,
+    /// Worktree root supplied by the host.
+    #[arg(long)]
+    project_root: PathBuf,
+    /// Existing file outside the worktree that the sandbox must deny reading.
+    #[arg(long)]
+    outside_probe: PathBuf,
+    /// Dry-run tool name and policy operation; must equal the canonical
+    /// operation for `--mode` (`read_file`, `run_test_command`, `edit_file`).
+    #[arg(long)]
+    operation: String,
+    /// Worker fixture mode (`read`, `test`, `edit`).
+    #[arg(long, default_value = "read")]
+    mode: String,
+    /// Relative file for `read` and `edit`.
+    #[arg(long)]
+    file: Option<String>,
+    /// Allowlisted test command for `test` (default `fixture-tests`).
+    #[arg(long)]
+    command: Option<String>,
+    /// Exact text replaced by `edit`.
+    #[arg(long)]
+    find: Option<String>,
+    /// Replacement text for `edit`.
+    #[arg(long)]
+    replace: Option<String>,
+    /// Step risk tier for the policy evaluation; raised to the mode minimum
+    /// (`read` r0, `test` r1, `edit` r2) when the caller declares less.
+    #[arg(long, value_enum, default_value = "r0")]
+    risk: Risk,
+    /// The host asserts the required isolation is satisfied.
+    #[arg(long)]
+    isolation_satisfied: bool,
+    /// Existing durable approval id bound to the step scope.
+    #[arg(long)]
+    approval_id: Option<String>,
 }
 
 fn refused(error: OrchestratorError) -> Failure {
@@ -674,6 +763,298 @@ fn mcp_on(
     }))
 }
 
+fn browser_refused(report: &BrowserReport) -> Failure {
+    if let Some(reason) = &report.denial_reason {
+        return refused_label(reason);
+    }
+    match report.outcome {
+        BrowserOutcome::Waiting => {
+            let reason = report.wait_reason.as_deref().unwrap_or("waiting");
+            refused_label(if reason == "approval" {
+                "approval_required"
+            } else {
+                reason
+            })
+        }
+        BrowserOutcome::ToolTimeout => refused_label("tool_timeout"),
+        BrowserOutcome::Cancelled => refused_label("cancelled"),
+        BrowserOutcome::Failed => refused_label("browser_failed"),
+        BrowserOutcome::ToolDenied => refused_label("tool_denied"),
+        BrowserOutcome::Completed => "task-dispatch: browser did not complete".into(),
+    }
+}
+
+fn dry_run_refused(report: &DryRunReport) -> Failure {
+    if let Some(reason) = &report.denial_reason {
+        return refused_label(reason);
+    }
+    match report.outcome {
+        DryRunOutcome::Waiting => {
+            let reason = report.wait_reason.as_deref().unwrap_or("waiting");
+            refused_label(if reason == "approval" {
+                "approval_required"
+            } else {
+                reason
+            })
+        }
+        DryRunOutcome::ToolTimeout => refused_label("tool_timeout"),
+        DryRunOutcome::Cancelled => refused_label("cancelled"),
+        DryRunOutcome::Failed => refused_label("dry_run_failed"),
+        DryRunOutcome::ToolDenied => refused_label("tool_denied"),
+        DryRunOutcome::Completed => "task-dispatch: dry-run did not complete".into(),
+    }
+}
+
+/// The navigate scope the request itself describes, passed to the gate when
+/// the supplied approval id is not in the durable store so stop, lease and
+/// steering labels keep precedence before `approval_invalid`.
+fn declared_browser_scope(args: &BrowserArgs) -> ApprovalScope {
+    ApprovalScope {
+        project_id: args.scope.project.clone(),
+        task_id: args.scope.task.clone(),
+        tool: "browser".into(),
+        operation: "browser_navigate".into(),
+        target: args.host.clone(),
+        parameters: json!({"host": args.host, "page": args.page}),
+        credential_scope: Vec::new(),
+        risk: args.risk.tier(),
+    }
+}
+
+/// The dry-run step scope the request itself describes (same purpose as
+/// [`declared_browser_scope`]) with the canonical operation and bound risk.
+fn declared_dry_run_scope(args: &DryRunArgs, operation: &str, risk: RiskTier) -> ApprovalScope {
+    ApprovalScope {
+        project_id: args.scope.project.clone(),
+        task_id: args.scope.task.clone(),
+        tool: operation.into(),
+        operation: operation.into(),
+        target: operation.into(),
+        parameters: json!({"operation": operation}),
+        credential_scope: Vec::new(),
+        risk,
+    }
+}
+
+fn browser_on(
+    orch: &mut Orchestrator,
+    args: &BrowserArgs,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<Value, Failure> {
+    let steps = parse_steps(&args.scope.steps)?;
+    let task = TaskDispatch {
+        task_id: &args.scope.task,
+        proof: LeaseProof {
+            owner: &args.scope.owner,
+            lease_epoch: args.scope.lease_epoch,
+        },
+        steps: &steps,
+        action_id: &args.scope.action_id,
+    };
+    let store = Arc::new(approval_store(&args.scope.db)?);
+    let approval = match &args.approval_id {
+        Some(id) => {
+            let scope = store
+                .get(id)
+                .map(|record| record.scope.clone())
+                .unwrap_or_else(|| declared_browser_scope(args));
+            Some((id.clone(), scope))
+        }
+        None => None,
+    };
+    let plan = vec![BrowserStep {
+        operation: "browser_navigate".into(),
+        host: args.host.clone(),
+        risk: args.risk.tier(),
+        expected_action: "browser_navigate",
+        approval,
+        action: BrowserAction::Navigate {
+            job: ProcessSpec {
+                limits: None,
+                program: args.worker_program.clone(),
+                args: vec![
+                    "--mode".into(),
+                    "navigate".into(),
+                    "--host".into(),
+                    args.host.clone().into(),
+                    "--page".into(),
+                    args.page.clone().into(),
+                    "--project-root".into(),
+                    args.project_root.clone().into_os_string(),
+                    "--outside-probe".into(),
+                    args.outside_probe.clone().into_os_string(),
+                ],
+                current_dir: Some(args.project_root.clone()),
+                on_spawned: None,
+                on_started: None,
+            },
+        },
+    }];
+    let browser = BrowserFixture::new(args.downloads.clone(), store.clone(), Redactor::empty())
+        .map_err(|_| -> Failure { "task-dispatch: browser fixture unavailable".into() })?;
+    // No profile option: the stored effective autonomy level is the only
+    // authority for the task-bound browser call. The ignored caller slot
+    // carries the widest preset so a stored level can only narrow it.
+    let mut config = BrowserConfig {
+        profile: Profile::Autonomous,
+        project: args.scope.project.clone(),
+        isolation_required: true,
+        isolation_satisfied: args.isolation_satisfied,
+        deadline: None,
+        clock: Some(clock),
+        approvals: Some(store.as_ref()),
+        browser: &browser,
+        credential: None,
+    };
+    let report = orch.run_task_browser(
+        &task,
+        plan,
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        clock,
+        redactor,
+    );
+    if report.outcome != BrowserOutcome::Completed {
+        return Err(browser_refused(&report));
+    }
+    Ok(serde_json::to_value(&report)?)
+}
+
+/// Canonical dry-run operation and minimum risk tier for a worker mode. A
+/// caller cannot name another operation or lower the tier a mode implies.
+fn dry_run_expected_action(mode: &str) -> Result<(&'static str, RiskTier), Failure> {
+    match mode {
+        "read" => Ok(("read_file", RiskTier::R0Observe)),
+        "test" => Ok(("run_test_command", RiskTier::R1Low)),
+        "edit" => Ok(("edit_file", RiskTier::R2Modify)),
+        _ => Err("task-dispatch: --mode must be read, test or edit".into()),
+    }
+}
+
+fn dry_run_job(args: &DryRunArgs) -> Result<ProcessSpec, Failure> {
+    let mut job_args: Vec<OsString> = vec![
+        "--project-root".into(),
+        args.project_root.clone().into_os_string(),
+        "--mode".into(),
+        args.mode.clone().into(),
+        "--outside-probe".into(),
+        args.outside_probe.clone().into_os_string(),
+    ];
+    match args.mode.as_str() {
+        "read" => {
+            let Some(file) = args.file.as_deref() else {
+                return Err("task-dispatch: --mode read requires --file".into());
+            };
+            job_args.extend(["--file".into(), file.into()]);
+        }
+        "test" => {
+            let command = args.command.as_deref().unwrap_or("fixture-tests");
+            job_args.extend(["--command".into(), command.into()]);
+        }
+        "edit" => {
+            let Some(file) = args.file.as_deref() else {
+                return Err("task-dispatch: --mode edit requires --file".into());
+            };
+            let Some(find) = args.find.as_deref() else {
+                return Err("task-dispatch: --mode edit requires --find".into());
+            };
+            let Some(replace) = args.replace.as_deref() else {
+                return Err("task-dispatch: --mode edit requires --replace".into());
+            };
+            job_args.extend([
+                "--file".into(),
+                file.into(),
+                "--find".into(),
+                find.into(),
+                "--replace".into(),
+                replace.into(),
+            ]);
+        }
+        _ => return Err("task-dispatch: --mode must be read, test or edit".into()),
+    }
+    Ok(ProcessSpec {
+        limits: None,
+        program: args.worker_program.clone(),
+        args: job_args,
+        current_dir: Some(args.project_root.clone()),
+        on_spawned: None,
+        on_started: None,
+    })
+}
+
+fn dry_run_on(
+    orch: &mut Orchestrator,
+    args: &DryRunArgs,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<Value, Failure> {
+    let steps = parse_steps(&args.scope.steps)?;
+    let task = TaskDispatch {
+        task_id: &args.scope.task,
+        proof: LeaseProof {
+            owner: &args.scope.owner,
+            lease_epoch: args.scope.lease_epoch,
+        },
+        steps: &steps,
+        action_id: &args.scope.action_id,
+    };
+    let store = approval_store(&args.scope.db)?;
+    let (operation, min_risk) = dry_run_expected_action(&args.mode)?;
+    if args.operation != operation {
+        return Err(format!(
+            "task-dispatch: --operation must match --mode ({} requires {operation})",
+            args.mode
+        )
+        .into());
+    }
+    let risk = args.risk.tier().max(min_risk);
+    let approval = match &args.approval_id {
+        Some(id) => {
+            let scope = store
+                .get(id)
+                .map(|record| record.scope.clone())
+                .unwrap_or_else(|| declared_dry_run_scope(args, operation, risk));
+            Some((id.clone(), scope))
+        }
+        None => None,
+    };
+    let plan = vec![DryRunStep {
+        tool: operation.into(),
+        operation: operation.into(),
+        target_project: args.scope.project.clone(),
+        risk,
+        expected_action: operation,
+        approval,
+        job: dry_run_job(args)?,
+    }];
+    // No profile option: the stored effective autonomy level is the only
+    // authority for the task-bound dry-run call (same ignored slot as shell).
+    let config = DryRunConfig {
+        profile: Profile::Autonomous,
+        project: args.scope.project.clone(),
+        isolation_required: true,
+        isolation_satisfied: args.isolation_satisfied,
+        deadline: None,
+        clock: Some(clock),
+        approvals: Some(&store),
+    };
+    let report = orch.run_task_dry_run(
+        &task,
+        plan,
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        clock,
+        redactor,
+    );
+    if report.outcome != DryRunOutcome::Completed {
+        return Err(dry_run_refused(&report));
+    }
+    Ok(serde_json::to_value(&report)?)
+}
+
 pub fn run(args: &TaskDispatchArgs) -> Result<Value, Failure> {
     let clock = SystemClock;
     let redactor = Redactor::empty();
@@ -696,6 +1077,24 @@ pub fn run(args: &TaskDispatchArgs) -> Result<Value, Failure> {
             let mut orch = open(&mcp.scope.db, &clock)?;
             apply_budget(&mut orch, &mcp.scope.project, &mcp.scope.impact_budget)?;
             mcp_on(&mut orch, mcp, &clock, &redactor)
+        }
+        TaskDispatchCommand::Browser(browser) => {
+            let mut orch = open(&browser.scope.db, &clock)?;
+            apply_budget(
+                &mut orch,
+                &browser.scope.project,
+                &browser.scope.impact_budget,
+            )?;
+            browser_on(&mut orch, browser, &clock, &redactor)
+        }
+        TaskDispatchCommand::DryRun(dry_run) => {
+            let mut orch = open(&dry_run.scope.db, &clock)?;
+            apply_budget(
+                &mut orch,
+                &dry_run.scope.project,
+                &dry_run.scope.impact_budget,
+            )?;
+            dry_run_on(&mut orch, dry_run, &clock, &redactor)
         }
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     run_process_worker,
 };
 
-pub const DRYRUN_CONTRACT_VERSION: u32 = 3;
+pub const DRYRUN_CONTRACT_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,11 +123,33 @@ fn dispatched(
     }
 }
 
+/// The step facts a fail-closed host gate may inspect before a dry-run step
+/// acts.
+pub struct DryRunGateStep<'a> {
+    pub operation: &'a str,
+    pub tool: &'a str,
+    pub approval: Option<&'a (String, ApprovalScope)>,
+}
+
 pub fn run_dry_run(
     plan: Vec<DryRunStep>,
     policy: &PolicyEngine,
     config: &DryRunConfig<'_>,
     cancelled: &impl Fn() -> bool,
+) -> DryRunReport {
+    run_dry_run_gated(plan, policy, config, cancelled, |_| Ok(()))
+}
+
+/// `run_dry_run` with one fail-closed per-step host gate. It runs after the
+/// cancellation, deadline, policy and missing-approval checks, before any
+/// approval revalidation or consumption and before any spawn. `Err(label)`
+/// denies that step with the fixed label and stops the plan.
+pub fn run_dry_run_gated(
+    plan: Vec<DryRunStep>,
+    policy: &PolicyEngine,
+    config: &DryRunConfig<'_>,
+    cancelled: &impl Fn() -> bool,
+    mut gate: impl FnMut(&DryRunGateStep<'_>) -> Result<(), &'static str>,
 ) -> DryRunReport {
     let mut events: Vec<&'static str> = Vec::new();
     let mut steps: Vec<StepReport> = Vec::new();
@@ -185,6 +207,26 @@ pub fn run_dry_run(
             continue;
         }
         let needs_approval = matches!(decision, Decision::Ask { .. });
+        if approval.is_none() && needs_approval {
+            terminal = Some((DryRunOutcome::Waiting, None, Some("approval".into())));
+            let mut report = skipped(fields, DryRunOutcome::Waiting);
+            report.wait_reason = Some("approval".into());
+            steps.push(report);
+            continue;
+        }
+        if let Err(label) = gate(&DryRunGateStep {
+            operation: &fields.operation,
+            tool: &fields.tool,
+            approval: approval.as_ref(),
+        }) {
+            let label = label.to_string();
+            events.push("step_denied");
+            terminal = Some((DryRunOutcome::ToolDenied, Some(label.clone()), None));
+            let mut report = skipped(fields, DryRunOutcome::ToolDenied);
+            report.denial_reason = Some(label);
+            steps.push(report);
+            continue;
+        }
         if let Some((approval_id, scope)) = approval.as_ref() {
             let Some(store) = config.approvals else {
                 events.push("step_denied");
@@ -232,12 +274,6 @@ pub fn run_dry_run(
                     continue;
                 }
             }
-        } else if needs_approval {
-            terminal = Some((DryRunOutcome::Waiting, None, Some("approval".into())));
-            let mut report = skipped(fields, DryRunOutcome::Waiting);
-            report.wait_reason = Some("approval".into());
-            steps.push(report);
-            continue;
         }
         events.push("step_allowed");
         let run = run_process_worker(config.deadline, config.clock, cancelled, job);

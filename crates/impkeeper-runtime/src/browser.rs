@@ -17,7 +17,7 @@ use crate::{
     run_process_worker,
 };
 
-pub const BROWSER_CONTRACT_VERSION: u32 = 3;
+pub const BROWSER_CONTRACT_VERSION: u32 = 4;
 pub const MAX_PAGE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -225,11 +225,37 @@ fn fixed_evidence(parsed: &Value, host: &str) -> Option<Value> {
     }))
 }
 
+/// The step facts a fail-closed host gate may inspect before a browser step
+/// acts. `requires_approval` is true for an upload step, which cannot dispatch
+/// without a presented approval and is the one browser step that declares an
+/// external effect.
+pub struct BrowserGateStep<'a> {
+    pub operation: &'a str,
+    pub host: &'a str,
+    pub approval: Option<&'a (String, ApprovalScope)>,
+    pub requires_approval: bool,
+}
+
 pub fn run_browser(
     plan: Vec<BrowserStep>,
     policy: &PolicyEngine,
     config: &mut BrowserConfig<'_>,
     cancelled: &impl Fn() -> bool,
+) -> BrowserReport {
+    run_browser_gated(plan, policy, config, cancelled, |_| Ok(()))
+}
+
+/// `run_browser` with one fail-closed per-step host gate. It runs after the
+/// cancellation, deadline, elevation, canonical-operation, policy and
+/// missing-approval checks, before any approval revalidation or consumption
+/// and before any action or spawn. `Err(label)` denies that step with the
+/// fixed label and stops the plan.
+pub fn run_browser_gated(
+    plan: Vec<BrowserStep>,
+    policy: &PolicyEngine,
+    config: &mut BrowserConfig<'_>,
+    cancelled: &impl Fn() -> bool,
+    mut gate: impl FnMut(&BrowserGateStep<'_>) -> Result<(), &'static str>,
 ) -> BrowserReport {
     let mut events: Vec<&'static str> = Vec::new();
     let mut steps: Vec<BrowserStepReport> = Vec::new();
@@ -308,14 +334,27 @@ pub fn run_browser(
             _ => (false, false),
         };
         let mut upload_approved = false;
+        if approval.is_none() && needs_approval {
+            let wait = "approval".to_string();
+            terminal = Some((BrowserOutcome::Waiting, None, Some(wait.clone())));
+            steps.push(fields.skipped(BrowserOutcome::Waiting, None, Some(wait)));
+            continue;
+        }
+        let requires_approval = matches!(action, BrowserAction::Upload { .. });
+        if let Err(label) = gate(&BrowserGateStep {
+            operation: &fields.operation,
+            host: &fields.host,
+            approval: approval.as_ref(),
+            requires_approval,
+        }) {
+            let label = label.to_string();
+            events.push("step_denied");
+            terminal = Some((BrowserOutcome::ToolDenied, Some(label.clone()), None));
+            steps.push(fields.skipped(BrowserOutcome::ToolDenied, Some(label), None));
+            continue;
+        }
         if let BrowserAction::Upload { filename } = &action {
             match approval.as_ref() {
-                None if needs_approval => {
-                    let wait = "approval".to_string();
-                    terminal = Some((BrowserOutcome::Waiting, None, Some(wait.clone())));
-                    steps.push(fields.skipped(BrowserOutcome::Waiting, None, Some(wait)));
-                    continue;
-                }
                 None => {
                     let label = "approval_invalid".to_string();
                     events.push("step_denied");
@@ -462,11 +501,6 @@ pub fn run_browser(
                     continue;
                 }
             }
-        } else if needs_approval {
-            let wait = "approval".to_string();
-            terminal = Some((BrowserOutcome::Waiting, None, Some(wait.clone())));
-            steps.push(fields.skipped(BrowserOutcome::Waiting, None, Some(wait)));
-            continue;
         }
 
         events.push("step_allowed");

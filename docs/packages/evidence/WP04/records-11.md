@@ -46,3 +46,56 @@ Inventing task identity, lease proof or step bindings for callers that have none
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures only; one independent review; no live calls, no paid services, €0 external spend.
+
+## Result
+
+Result after the independent review fixes (implementation committed as the implementation commit; acceptance status, implementation commit SHA and implementation CI run id are filled by the coordinator and the acceptance phase).
+
+Built: additive per-step gate seams `run_browser_gated` and `run_dry_run_gated` (the browser gate closure receives `operation`, `host`, the presented approval and the upload `requires_approval` flag; the dry-run closure receives `operation`, `tool` and the presented approval; `run_browser`/`run_dry_run` delegate with an always-allow gate and unchanged behavior), the `Orchestrator::run_task_browser` and `Orchestrator::run_task_dry_run` task-scoped methods (stored effective autonomy resolved like the shell path with `config.profile` ignored and `autonomy_unavailable` before any check, per-step gate in the shell order with the presented approval binding and state checks, impact admission with one target `browser:<host>` resp. `dry_run:<tool>`, uploads declaring `external_effect: true`, action id `<operation>:<action_id>:s<index>` per step, and the mid-run lease watch reporting `cancelled` with `denial_reason = "lease_expired"`), the headless `impkeeper task-dispatch browser|dry-run` subcommands, and contract/ADR/hub/beta wording with the unbound boundary recorded. Evidence is fixture/loopback only.
+
+### Review fixes applied
+
+1. (BLOCKING) Swept the four orchestrator contract-version test pins from 61 to 62: `crates/impkeeper-orchestrator/tests/{knowledge_index.rs,extension_registry.rs,context_benchmark.rs,handover_continuity.rs}`.
+2. (IMPORTANT) The dry-run CLI now derives its `tool` and policy `operation` from `--mode` (`read` → `read_file`, `test` → `run_test_command`, `edit` → `edit_file`), refuses a `--operation` that contradicts the mode, and raises a lower caller-declared `--risk` to the mode minimum (`read` r0, `test` r1, `edit` r2); a refusal test covers both the operation mismatch and the risk floor.
+3. (IMPORTANT) The browser upload missing-approval check moved into `step_dispatch_gate` after the scope/stop/lease/steering block (`crates/impkeeper-orchestrator/src/dispatch.rs`), so an upload without a presented approval under an active emergency stop or expired lease keeps `emergency_stop_active`/`lease_expired`; a test covers both labels with zero uploads and zero ledger rows.
+4. (MINOR) Added tests for the autonomy-unavailable browser and dry-run reports (unknown stored level and missing override table, before cancellation/stop), two-step browser and dry-run plans with distinct `s0`/`s1` action ids and committed admissions, and an approved upload admission with `external_effect: true` and target `browser:bank.test`.
+5. (MINOR) `run_task_browser` now takes the caller's credential closure for the call and restores it before returning instead of consuming it; documented in the method comment, ADR 0230, the orchestrator contract and the runtime contract. ADR 0230, orchestrator contract 62 / changelog row / CLI wording and runtime contract wording were synced with the resolved findings.
+
+### Per-item result
+
+| Item | Result | Evidence and limits |
+|---|---|---|
+| 1. Task-dispatch gate | **implemented** | `orc/dispatch.rs` `step_dispatch_gate` reuses `check_task_dispatch`/`admit_task_dispatch`/`task_lease_watch_expiry` per step; fixed labels unchanged (`emergency_stop_active`, `lease_not_found`, `stale_lease`, `lease_expired`, `task_dispatch_invalid`, `approval_invalidated`, `steering_invalidated`, `task_dispatch_scope`, `approval_invalid`/`approval_required`/`approval_consumed`, `task_dispatch_impact_wait`, `task_dispatch_replayed`, `autonomy_unavailable`). |
+| 2. Browser and dry-run execution paths | **implemented** | `rt/browser.rs` `run_browser_gated`/`BrowserGateStep` (`BROWSER_CONTRACT_VERSION = 4`), `rt/dryrun.rs` `run_dry_run_gated`/`DryRunGateStep` (`DRYRUN_CONTRACT_VERSION = 4`); the runtime gate runs after policy and missing-approval checks, before approval revalidation/consumption and before any action or spawn; the two `run_task_*` methods live in `orc/dispatch.rs`, where a browser upload without a presented approval runs the stop/lease/steering check before refusing `approval_invalid` and the caller's `BrowserConfig` credential closure is restored after the call. |
+| 3. Mid-run lease expiry | **implemented** | Both task-scoped methods capture the dispatch lease expiry after each step gate and pass a lease-watch cancellation closure; the fixture tests advance the fixed clock in `ProcessSpec.on_started` while a `--block` worker runs (positive control without the advance completes). Limit: stop and reap of the direct child at the next 5 ms supervisor poll, no stronger OS-level guarantee. |
+| 4. Unbound callers | **implemented (boundary) / evidenced only** | Unbound `run_browser`/`run_dry_run` keep policy-only signatures with no task id or lease proof and stay reachable from the fixture CLI only; unbound extension/MCP entry points keep refusing a task context `task_dispatch_unbound`; the task-scoped methods refuse an empty binding `task_dispatch_invalid`, a missing lease `lease_not_found`, a foreign approval scope `task_dispatch_scope` and an active emergency stop. Not a new capability. |
+| 5. CLI caller | **implemented** | `cli/src/task_dispatch.rs` `browser`/`dry-run` subcommands with the shared host scope/lease/steps/action-id flags, optional `--impact-budget`, durable approval store, fixed-key JSON and `task-dispatch refused: <label>` refusals (a `Failed` report with no denial reason maps to the CLI fallback labels `browser_failed`/`dry_run_failed`, as shell maps `shell_failed`); the dry-run subcommand derives tool/operation from `--mode`, refuses a contradicting `--operation`, and raises a lower `--risk` to the mode minimum (`read` r0, `test` r1, `edit` r2). |
+| 6. Scope the honest slice | **planned partial** | Fixture evidence only; open items below remain. |
+
+### Delivered changes
+
+- `crates/impkeeper-runtime/src/browser.rs`: `BROWSER_CONTRACT_VERSION = 4`, `BrowserGateStep`, `run_browser_gated`, hoisted missing-approval wait, `run_browser` delegating.
+- `crates/impkeeper-runtime/src/dryrun.rs`: `DRYRUN_CONTRACT_VERSION = 4`, `DryRunGateStep`, `run_dry_run_gated`, hoisted missing-approval wait, `run_dry_run` delegating.
+- `crates/impkeeper-orchestrator/src/dispatch.rs`: `autonomy_unavailable_browser_report`, `autonomy_unavailable_dry_run_report`, `step_dispatch_gate` (upload missing-approval refusal after the stop/lease/steering check), `run_task_browser` (credential closure restored after the call), `run_task_dry_run`.
+- `crates/impkeeper-core/src/lib.rs`: `ORCHESTRATOR_CONTRACT_VERSION = 62`.
+- `crates/impkeeper-cli/src/task_dispatch.rs`: `browser`/`dry-run` subcommands, argument structs, report refusal mapping, declared scopes and handlers, dry-run canonical operation from `--mode` with mismatch refusal and per-mode minimum risk tier.
+- Tests: `crates/impkeeper-cli/tests/task_dispatch.rs` (9 new tests: gated refusals with zero effect, permitted controls, step approval binding and state refusals, over-budget park/approve/replay for both paths, deterministic mid-run lease expiry with positive control, unbound boundary and invalid bindings, upload label precedence under emergency stop and expired lease, autonomy-unavailable refusal for both paths, multi-step distinct admissions and approved-upload external effect), `crates/impkeeper-cli/tests/task_dispatch_cli.rs` (4 new tests: refusals with zero effect, permitted controls, over-budget park/approve/replay, dry-run operation/risk refusal; help assertion extended) and contract-pin sweeps in `crates/impkeeper-orchestrator/tests/{knowledge_index,extension_registry,context_benchmark,handover_continuity}.rs`.
+
+### Local gates
+
+- `cargo fmt --all --check` — exit 0; `git diff --check` — exit 0.
+- `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0.
+- `cargo test --locked -p impkeeper-runtime --lib` — 28 passed, 0 failed, exit 0.
+- `cargo test --locked -p impkeeper-cli --test task_dispatch --test task_dispatch_cli` — 26 and 11 passed, 0 failed, exit 0.
+- `cargo test --locked -p impkeeper-cli --test browser_fixture --test dry_run --test resource_limits` — 14, 8 and 10 passed, 0 failed, exit 0.
+- `cargo test --locked -p impkeeper-orchestrator --test knowledge_index --test extension_registry --test context_benchmark --test handover_continuity` — 17, 23, 2 and 6 passed, 0 failed, exit 0.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` — exit 0; 161 result lines, 2089 passed, 0 failed, 0 ignored (single run after the review fixes).
+- `scripts/check-commits.sh origin/master..HEAD` and `scripts/pre-push.sh --base origin/master` are run on the implementation commit before pushing; the implementation CI run id and SHA are recorded by the acceptance phase.
+
+### Open limits and carried forward
+
+- Fixture/loopback evidence only: navigate and read/test/edit fixture steps over the sandboxed fixture binaries; no real browser engine, account, network or host toolchain call.
+- Mid-run lease expiry stops and reaps the direct child at the next 5 ms supervisor poll; no stronger OS-level kill guarantee is claimed.
+- The unbound `run_browser`/`run_dry_run` entry points remain policy-only by design and are reachable from the fixture CLI scenarios only; the three unbound extension/MCP entry points keep their `task_dispatch_unbound` refusal. No runner tool loop, product API or UI caller invokes the task-scoped browser, dry-run or CLI paths yet.
+- Remaining B3: third-party published MCP servers and network, an OS-level kill guarantee beyond direct-child kill/reap, process-tree/cgroup memory accounting, multi-file build systems and offline `cargo` dependency builds; C1 runner tool-loop caller (slice 5 of batch 23) is next; live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open with B3 partial/continued.

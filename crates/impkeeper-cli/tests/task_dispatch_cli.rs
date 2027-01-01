@@ -65,6 +65,13 @@ impl Fixture {
         let root = dir.path().join("worktree");
         fs::create_dir_all(root.join("src")).expect("root");
         fs::write(root.join("src/lib.rs"), SOURCE).expect("source");
+        fs::create_dir_all(root.join("pages")).expect("pages");
+        fs::write(
+            root.join("pages/bank.json"),
+            json!({"host": "bank.test", "title": "Account overview", "text": "Account overview"})
+                .to_string(),
+        )
+        .expect("page");
         let probe = dir.path().join("outside.txt");
         fs::write(&probe, b"outside").expect("probe");
         let now = SystemTime::now()
@@ -445,6 +452,60 @@ impl Fixture {
             self.dir_str(),
             "--worker-program".into(),
             program.display().to_string(),
+        ]);
+        args
+    }
+
+    fn browser_args(
+        &self,
+        program: &Path,
+        steps: &str,
+        action_id: &str,
+        epoch: u32,
+    ) -> Vec<String> {
+        let mut args = vec!["task-dispatch".into(), "browser".into()];
+        args.extend(self.scope_args(steps, action_id, epoch));
+        args.extend([
+            "--worker-program".into(),
+            program.display().to_string(),
+            "--project-root".into(),
+            self.root_str(),
+            "--outside-probe".into(),
+            self.probe.display().to_string(),
+            "--host".into(),
+            "bank.test".into(),
+            "--page".into(),
+            "pages/bank.json".into(),
+            "--downloads".into(),
+            self.dir.path().join("downloads").display().to_string(),
+            "--isolation-satisfied".into(),
+        ]);
+        args
+    }
+
+    fn dry_run_args(
+        &self,
+        program: &Path,
+        steps: &str,
+        action_id: &str,
+        epoch: u32,
+    ) -> Vec<String> {
+        let mut args = vec!["task-dispatch".into(), "dry-run".into()];
+        args.extend(self.scope_args(steps, action_id, epoch));
+        args.extend([
+            "--worker-program".into(),
+            program.display().to_string(),
+            "--project-root".into(),
+            self.root_str(),
+            "--outside-probe".into(),
+            self.probe.display().to_string(),
+            "--operation".into(),
+            "read_file".into(),
+            "--mode".into(),
+            "read".into(),
+            "--file".into(),
+            "src/lib.rs".into(),
+            "--isolation-satisfied".into(),
         ]);
         args
     }
@@ -1053,4 +1114,251 @@ fn help_lists_the_task_dispatch_command() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("task-dispatch"), "{text}");
+    let out = run(&["task-dispatch".into(), "--help".into()]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("browser"), "{text}");
+    assert!(text.contains("dry-run"), "{text}");
+}
+
+#[test]
+fn browser_and_dry_run_cli_refuse_with_fixed_labels_and_zero_effect() {
+    // Stale lease refuses both paths without a start.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    assert_refused(
+        &run(&f.browser_args(&script, "1", "stale", f.epoch + 1)),
+        "stale_lease",
+    );
+    assert_refused(
+        &run(&f.dry_run_args(&script, "1", "stale", f.epoch + 1)),
+        "stale_lease",
+    );
+    assert!(!sentinel.exists());
+
+    // Steering-invalidated step refuses both paths.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    f.steer(vec![2], Vec::new());
+    assert_refused(
+        &run(&f.browser_args(&script, "1,2", "steer", f.epoch)),
+        "steering_invalidated",
+    );
+    assert_refused(
+        &run(&f.dry_run_args(&script, "1,2", "steer", f.epoch)),
+        "steering_invalidated",
+    );
+    assert!(!sentinel.exists());
+
+    // Expired lease refuses both paths.
+    let f = Fixture::with_clock_shift(-601);
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    assert_refused(
+        &run(&f.browser_args(&script, "1", "expired", f.epoch)),
+        "lease_expired",
+    );
+    assert_refused(
+        &run(&f.dry_run_args(&script, "1", "expired", f.epoch)),
+        "lease_expired",
+    );
+    assert!(!sentinel.exists());
+
+    // Emergency stop refuses both paths.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let clock = f.clock();
+    f.orch()
+        .activate_emergency_stop("owner", None, &clock)
+        .expect("stop");
+    assert_refused(
+        &run(&f.browser_args(&script, "1", "stopped", f.epoch)),
+        "emergency_stop_active",
+    );
+    assert_refused(
+        &run(&f.dry_run_args(&script, "1", "stopped", f.epoch)),
+        "emergency_stop_active",
+    );
+    assert!(!sentinel.exists());
+
+    // Stored autonomy governs: a stored observer level refuses both paths at
+    // r1 even though the CLI passes the widest ignored caller profile.
+    let f = Fixture::new();
+    f.register_project("observer");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut browser = f.browser_args(&script, "1", "observer", f.epoch);
+    browser.extend(["--risk".into(), "r1".into()]);
+    assert_refused(&run(&browser), "observer_read_only");
+    let mut dry_run = f.dry_run_args(&script, "1", "observer", f.epoch);
+    dry_run.extend(["--risk".into(), "r1".into()]);
+    assert_refused(&run(&dry_run), "observer_read_only");
+    assert!(!sentinel.exists());
+}
+
+#[test]
+fn browser_and_dry_run_cli_permitted_controls_run_once() {
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let report = json_stdout(&run(&f.browser_args(
+        &browser_worker,
+        "1",
+        "browser",
+        f.epoch,
+    )));
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["steps"][0]["dispatched"], true);
+    assert_eq!(report["steps"][0]["worker_started"], true);
+    assert_eq!(report["steps"][0]["evidence"]["host"], "bank.test");
+
+    let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+    let report = json_stdout(&run(&f.dry_run_args(
+        &dryrun_worker,
+        "1",
+        "dry-run",
+        f.epoch,
+    )));
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["steps"][0]["dispatched"], true);
+    assert_eq!(report["steps"][0]["worker_started"], true);
+    assert_eq!(report["steps"][0]["action"], "read_file");
+}
+
+#[test]
+fn browser_and_dry_run_cli_over_budget_parks_and_the_approved_dispatch_runs_once() {
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let clock = f.clock();
+    f.orch()
+        .checkpoint(
+            PROJECT,
+            TASK,
+            &CheckpointDraft::minimal(1, "goal", "dispatch the browser plan"),
+            &clock,
+            &Redactor::empty(),
+        )
+        .expect("checkpoint");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut over = f.browser_args(&script, "1", "effect", f.epoch);
+    over.extend(["--impact-budget".into(), BUDGET_JSON.into()]);
+    assert_refused(&run(&over), "task_dispatch_impact_wait");
+    assert!(!sentinel.exists());
+    let task = f.orch().database().get_task(PROJECT, TASK).unwrap();
+    assert_eq!(task.status.as_str(), "waiting");
+    assert_eq!(task.wait_reason.as_deref(), Some("budget"));
+
+    // Approve the parked impact request, resume and claim a fresh lease.
+    let store = f.store();
+    let pending = store.list_pending();
+    assert_eq!(pending.len(), 1);
+    store
+        .approve(&pending[0].id, &pending[0].scope, "owner", None)
+        .expect("approve impact");
+    let version = f.orch().database().get_task(PROJECT, TASK).unwrap().version;
+    f.orch()
+        .resume(PROJECT, TASK, version, &clock, &Redactor::empty())
+        .expect("resume");
+    let claimed = f
+        .orch()
+        .claim_next(PROJECT, "worker", 600, &clock, &Redactor::empty())
+        .expect("claim")
+        .expect("claimed");
+    let epoch = claimed.lease.lease_epoch;
+    assert_ne!(epoch, f.epoch);
+
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let mut permitted = f.browser_args(&browser_worker, "1", "effect", epoch);
+    permitted.extend(["--impact-budget".into(), BUDGET_JSON.into()]);
+    let report = json_stdout(&run(&permitted));
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["steps"][0]["dispatched"], true);
+
+    let mut replay = f.browser_args(&script, "1", "effect", epoch);
+    replay.extend(["--impact-budget".into(), BUDGET_JSON.into()]);
+    assert_refused(&run(&replay), "task_dispatch_replayed");
+    assert!(!sentinel.exists());
+
+    // The dry-run plan parks the same way.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let clock = f.clock();
+    f.orch()
+        .checkpoint(
+            PROJECT,
+            TASK,
+            &CheckpointDraft::minimal(1, "goal", "dispatch the dry-run plan"),
+            &clock,
+            &Redactor::empty(),
+        )
+        .expect("checkpoint");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut over = f.dry_run_args(&script, "1", "dry-effect", f.epoch);
+    over.extend(["--impact-budget".into(), BUDGET_JSON.into()]);
+    assert_refused(&run(&over), "task_dispatch_impact_wait");
+    assert!(!sentinel.exists());
+    assert_eq!(
+        f.orch()
+            .database()
+            .get_task(PROJECT, TASK)
+            .unwrap()
+            .status
+            .as_str(),
+        "waiting"
+    );
+}
+
+#[test]
+fn dry_run_cli_requires_the_mode_operation_and_a_minimum_risk_tier() {
+    // --operation that contradicts --mode is refused before any dispatch.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut mismatch = f.dry_run_args(&script, "1", "mismatch", f.epoch);
+    let index = mismatch
+        .iter()
+        .position(|arg| arg == "--operation")
+        .expect("--operation");
+    mismatch[index + 1] = "edit_file".into();
+    let out = run(&mismatch);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("--operation must match --mode"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!sentinel.exists());
+
+    // An edit mode declared at r0 is evaluated at least at r2, so a stored
+    // observer profile refuses it even though the caller lowered the tier.
+    let f = Fixture::new();
+    f.register_project("observer");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut edit: Vec<String> = vec!["task-dispatch".into(), "dry-run".into()];
+    edit.extend(f.scope_args("1", "edit-r0", f.epoch));
+    edit.extend([
+        "--worker-program".into(),
+        script.display().to_string(),
+        "--project-root".into(),
+        f.root_str(),
+        "--outside-probe".into(),
+        f.probe.display().to_string(),
+        "--operation".into(),
+        "edit_file".into(),
+        "--mode".into(),
+        "edit".into(),
+        "--file".into(),
+        "src/lib.rs".into(),
+        "--find".into(),
+        "return 42".into(),
+        "--replace".into(),
+        "return 43".into(),
+        "--risk".into(),
+        "r0".into(),
+        "--isolation-satisfied".into(),
+    ]);
+    assert_refused(&run(&edit), "observer_read_only");
+    assert!(!sentinel.exists());
 }

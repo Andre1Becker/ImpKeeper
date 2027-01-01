@@ -29,6 +29,10 @@ use impkeeper_orchestrator::{
     SteerUpdate, TaskDispatch, WorkerInput, canonical_json, compute_integrity_digest,
     content_sha256, extension_approval_scope, parse_package_snapshot, worker_input_digest,
 };
+use impkeeper_runtime::browser::{
+    BrowserAction, BrowserConfig, BrowserOutcome, BrowserStep, run_browser,
+};
+use impkeeper_runtime::dryrun::{DryRunConfig, DryRunOutcome, DryRunStep, run_dry_run};
 use impkeeper_runtime::mcp::{EndpointIdentity, HttpReply};
 use impkeeper_runtime::pool::{PoolLimits, WorkerPool};
 use impkeeper_runtime::shell::{SHELL_TOOL, ShellConfig, ShellOutcome, ShellReport, ShellStep};
@@ -36,6 +40,7 @@ use impkeeper_runtime::{ProcessSpec, WorkerLimits, WorkerOutcome, run_limited_pr
 use impkeeper_security::approvals::{
     ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
 };
+use impkeeper_security::browser::BrowserFixture;
 use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy, RiskTier};
 use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
@@ -1743,4 +1748,1381 @@ fn a_lease_that_expires_during_mcp_tool_call_cancels_it_and_marks_cancelled() {
             .iter()
             .any(|record| { record.outcome == "cancelled" && record.reason == "mcp_cancelled" })
     );
+}
+
+const BROWSER_HOST: &str = "bank.test";
+
+fn count_rows(fixture: &Fixture, table: &str) -> i64 {
+    rusqlite::Connection::open(&fixture.db)
+        .unwrap()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+fn sentinel_worker(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let sentinel = dir.join("spawned");
+    let script = dir.join("touch-sentinel.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\n", sentinel.display()),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&script).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&script, permissions).unwrap();
+    (script, sentinel)
+}
+
+fn browser_fixture(dir: &Path) -> (BrowserFixture, Arc<ApprovalStore>) {
+    fs::create_dir_all(dir.join("pages")).unwrap();
+    fs::write(
+        dir.join("pages/bank.json"),
+        json!({
+            "host": BROWSER_HOST,
+            "title": "Account overview",
+            "text": "Account overview"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let approvals = Arc::new(ApprovalStore::new(Box::new(FixedClock::new(NOW))));
+    let browser =
+        BrowserFixture::new(dir.join("downloads"), approvals.clone(), Redactor::empty()).unwrap();
+    browser.create_profile(PROJECT);
+    (browser, approvals)
+}
+
+fn navigate_step(
+    program: &Path,
+    root: &Path,
+    probe: &Path,
+    block: bool,
+    approval: Option<(String, ApprovalScope)>,
+    on_started: Option<Box<dyn FnMut() + Send>>,
+) -> BrowserStep {
+    let mut args: Vec<OsString> = vec![
+        "--mode".into(),
+        "navigate".into(),
+        "--host".into(),
+        BROWSER_HOST.into(),
+        "--page".into(),
+        "pages/bank.json".into(),
+        "--project-root".into(),
+        root.as_os_str().to_os_string(),
+        "--outside-probe".into(),
+        probe.as_os_str().to_os_string(),
+    ];
+    if block {
+        args.push("--block".into());
+    }
+    BrowserStep {
+        operation: "browser_navigate".into(),
+        host: BROWSER_HOST.into(),
+        risk: RiskTier::R0Observe,
+        expected_action: "browser_navigate",
+        approval,
+        action: BrowserAction::Navigate {
+            job: ProcessSpec {
+                limits: None,
+                program: program.to_path_buf(),
+                args,
+                current_dir: Some(root.to_path_buf()),
+                on_spawned: None,
+                on_started,
+            },
+        },
+    }
+}
+
+fn upload_step(approval: Option<(String, ApprovalScope)>) -> BrowserStep {
+    BrowserStep {
+        operation: "browser_upload".into(),
+        host: BROWSER_HOST.into(),
+        risk: RiskTier::R0Observe,
+        expected_action: "browser_upload",
+        approval,
+        action: BrowserAction::Upload {
+            filename: "notes.txt".into(),
+        },
+    }
+}
+
+fn read_step(
+    program: &Path,
+    root: &Path,
+    probe: &Path,
+    block: bool,
+    approval: Option<(String, ApprovalScope)>,
+    on_started: Option<Box<dyn FnMut() + Send>>,
+) -> DryRunStep {
+    let mut args: Vec<OsString> = vec![
+        "--project-root".into(),
+        root.as_os_str().to_os_string(),
+        "--mode".into(),
+        "read".into(),
+        "--file".into(),
+        "src/lib.rs".into(),
+        "--outside-probe".into(),
+        probe.as_os_str().to_os_string(),
+    ];
+    if block {
+        args.push("--block".into());
+    }
+    DryRunStep {
+        tool: "read_file".into(),
+        operation: "read_file".into(),
+        target_project: PROJECT.into(),
+        risk: RiskTier::R0Observe,
+        expected_action: "read_file",
+        approval,
+        job: ProcessSpec {
+            limits: None,
+            program: program.to_path_buf(),
+            args,
+            current_dir: Some(root.to_path_buf()),
+            on_spawned: None,
+            on_started,
+        },
+    }
+}
+
+fn browser_config<'a>(
+    browser: &'a BrowserFixture,
+    approvals: &'a ApprovalStore,
+    clock: &'a dyn Clock,
+) -> BrowserConfig<'a> {
+    BrowserConfig {
+        profile: Profile::Autonomous,
+        project: PROJECT.into(),
+        isolation_required: true,
+        isolation_satisfied: true,
+        deadline: None,
+        clock: Some(clock),
+        approvals: Some(approvals),
+        browser,
+        credential: None,
+    }
+}
+
+fn dry_run_config<'a>(approvals: &'a ApprovalStore, clock: &'a dyn Clock) -> DryRunConfig<'a> {
+    DryRunConfig {
+        profile: Profile::Autonomous,
+        project: PROJECT.into(),
+        isolation_required: true,
+        isolation_satisfied: true,
+        deadline: None,
+        clock: Some(clock),
+        approvals: Some(approvals),
+    }
+}
+
+fn navigate_scope() -> ApprovalScope {
+    ApprovalScope {
+        project_id: PROJECT.into(),
+        task_id: TASK.into(),
+        tool: "browser".into(),
+        operation: "browser_navigate".into(),
+        target: BROWSER_HOST.into(),
+        parameters: json!({}),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R0Observe,
+    }
+}
+
+#[test]
+fn browser_and_dry_run_dispatch_are_gated_with_zero_effect_on_refusal() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(fixture.dir.path());
+    let root = fixture.dir.path().to_path_buf();
+    budget(&mut fixture, 8, 8);
+
+    // Stale lease on both paths: no worker starts and no ledger row is written.
+    let stale = binding(epoch + 1, "stale");
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &stale,
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, BrowserOutcome::ToolDenied);
+    assert_eq!(report.denial_reason.as_deref(), Some("stale_lease"));
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &stale,
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, DryRunOutcome::ToolDenied);
+    assert_eq!(report.denial_reason.as_deref(), Some("stale_lease"));
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+    assert_eq!(count_rows(&fixture, "task_impact_ledger"), 0);
+
+    // Steering-invalidated step refuses both paths before any admission.
+    let clock = fixture.clock.clone();
+    steer(&mut fixture.orch, clock.as_ref());
+    let steered = binding(epoch, "steered");
+    let mut config = browser_config(&browser, approvals.as_ref(), clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &steered,
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("steering_invalidated")
+    );
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &steered,
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("steering_invalidated")
+    );
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+    assert_eq!(count_rows(&fixture, "task_impact_ledger"), 0);
+
+    // Expired lease refuses both paths.
+    let mut expired = setup();
+    let expired_epoch = expired.epoch;
+    fs::create_dir(expired.dir.path().join("src")).unwrap();
+    fs::write(expired.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(expired.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(expired.dir.path());
+    let root = expired.dir.path().to_path_buf();
+    let clock = expired.clock.clone();
+    clock.set(NOW + 600);
+    let expired_task = binding(expired_epoch, "expired");
+    let mut config = browser_config(&browser, approvals.as_ref(), clock.as_ref());
+    let report = expired.orch.run_task_browser(
+        &expired_task,
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), clock.as_ref());
+    let report = expired.orch.run_task_dry_run(
+        &expired_task,
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+
+    // Active emergency stop refuses both paths.
+    let mut stopped = setup();
+    let stopped_epoch = stopped.epoch;
+    fs::create_dir(stopped.dir.path().join("src")).unwrap();
+    fs::write(stopped.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(stopped.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(stopped.dir.path());
+    let root = stopped.dir.path().to_path_buf();
+    stopped
+        .orch
+        .activate_emergency_stop("owner", None, stopped.clock.as_ref())
+        .unwrap();
+    let stopped_task = binding(stopped_epoch, "stopped");
+    let mut config = browser_config(&browser, approvals.as_ref(), stopped.clock.as_ref());
+    let report = stopped.orch.run_task_browser(
+        &stopped_task,
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        stopped.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), stopped.clock.as_ref());
+    let report = stopped.orch.run_task_dry_run(
+        &stopped_task,
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        stopped.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+}
+
+#[test]
+fn browser_and_dry_run_permitted_controls_complete_once() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let root = fixture.dir.path().to_path_buf();
+
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "browser"),
+        vec![navigate_step(
+            &browser_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert!(report.steps[0].dispatched);
+    assert_eq!(report.steps[0].worker_started, Some(true));
+    assert!(report.steps[0].evidence.is_some());
+
+    let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &binding(epoch, "dryrun"),
+        vec![read_step(
+            &dryrun_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.outcome,
+        DryRunOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert!(report.steps[0].dispatched);
+    assert_eq!(report.steps[0].worker_started, Some(true));
+    assert_eq!(report.steps[0].action.as_deref(), Some("read_file"));
+    assert!(report.steps[0].evidence.is_some());
+}
+
+#[test]
+fn browser_step_approval_binding_and_state_refusals() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(fixture.dir.path());
+    let root = fixture.dir.path().to_path_buf();
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let scope = navigate_scope();
+    let proof = OwnerProof::from_authenticated_session(
+        &reject_model_authority("owner").unwrap(),
+        "test-session",
+        NOW,
+    );
+    let run = |fixture: &mut Fixture, task: &TaskDispatch<'_>, step: BrowserStep| {
+        let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+        fixture.orch.run_task_browser(
+            task,
+            vec![step],
+            &PolicyEngine::new(),
+            &mut config,
+            &|| false,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+    };
+
+    // A step approval scope bound to another task refuses task_dispatch_scope.
+    let mut foreign = scope.clone();
+    foreign.task_id = "task-other".into();
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "foreign"),
+        navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            Some(("approval-000001".into(), foreign)),
+            None,
+        ),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("task_dispatch_scope"));
+    assert!(!sentinel.exists());
+
+    // A pending approval refuses approval_required without a start or admission.
+    let pending_id = approvals.submit(scope.clone(), None, false).unwrap();
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "pending"),
+        navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            Some((pending_id.clone(), scope.clone())),
+            None,
+        ),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("approval_required"));
+    assert!(!sentinel.exists());
+
+    // A missing approval id refuses approval_invalid before the runtime path.
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "missing"),
+        navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            Some(("approval-000099".into(), scope.clone())),
+            None,
+        ),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("approval_invalid"));
+    assert!(!sentinel.exists());
+
+    // A steering-invalidated approval refuses approval_invalidated.
+    let clock = fixture.clock.clone();
+    let version = fixture
+        .orch
+        .database()
+        .get_task(PROJECT, TASK)
+        .unwrap()
+        .version;
+    fixture
+        .orch
+        .steer(
+            PROJECT,
+            TASK,
+            version,
+            &SteerUpdate {
+                from_step: 3,
+                invalidated_steps: Vec::new(),
+                invalidated_approvals: vec![pending_id.clone()],
+                note: None,
+            },
+            None,
+            clock.as_ref(),
+            &Redactor::empty(),
+        )
+        .unwrap();
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "invalidated"),
+        navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            Some((pending_id, scope.clone())),
+            None,
+        ),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("approval_invalidated")
+    );
+    assert!(!sentinel.exists());
+
+    // An approved one-time approval dispatches once and then refuses consumed.
+    let id = approvals.submit(scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&id, &scope, "owner", Some(&proof))
+        .unwrap();
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "permitted"),
+        navigate_step(
+            &browser_worker,
+            &root,
+            outside.path(),
+            false,
+            Some((id.clone(), scope.clone())),
+            None,
+        ),
+    );
+    assert_eq!(
+        report.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert!(report.steps[0].dispatched);
+    let report = run(
+        &mut fixture,
+        &binding(epoch, "replay"),
+        navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            Some((id, scope)),
+            None,
+        ),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("approval_consumed"));
+    assert!(!sentinel.exists());
+
+    // An upload step requires a presented approval and never reaches the sink.
+    let report = run(&mut fixture, &binding(epoch, "upload"), upload_step(None));
+    assert_eq!(report.denial_reason.as_deref(), Some("approval_invalid"));
+    assert!(!report.steps[0].dispatched);
+    assert_eq!(browser.upload_count(), 0);
+}
+
+#[test]
+fn over_budget_browser_and_dry_run_plans_park_and_the_approved_dispatch_runs_once() {
+    for plan in ["browser", "dry_run"] {
+        let mut fixture = setup();
+        let epoch = fixture.epoch;
+        fs::create_dir(fixture.dir.path().join("src")).unwrap();
+        fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+        let (browser, approvals) = browser_fixture(fixture.dir.path());
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let (script, sentinel) = sentinel_worker(fixture.dir.path());
+        let root = fixture.dir.path().to_path_buf();
+        fixture
+            .orch
+            .checkpoint(
+                PROJECT,
+                TASK,
+                &impkeeper_orchestrator::CheckpointDraft::minimal(1, "goal", "dispatch the plan"),
+                fixture.clock.as_ref(),
+                &Redactor::empty(),
+            )
+            .unwrap();
+        budget(&mut fixture, 0, 0);
+        let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+        let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+
+        let dispatch = |fixture: &mut Fixture,
+                        task: &TaskDispatch<'_>,
+                        program: &Path|
+         -> (Option<String>, bool) {
+            if plan == "browser" {
+                let mut config =
+                    browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+                let report = fixture.orch.run_task_browser(
+                    task,
+                    vec![navigate_step(
+                        program,
+                        &root,
+                        outside.path(),
+                        false,
+                        None,
+                        None,
+                    )],
+                    &PolicyEngine::new(),
+                    &mut config,
+                    &|| false,
+                    fixture.clock.as_ref(),
+                    &Redactor::empty(),
+                );
+                (report.denial_reason, report.steps[0].dispatched)
+            } else {
+                let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+                let report = fixture.orch.run_task_dry_run(
+                    task,
+                    vec![read_step(program, &root, outside.path(), false, None, None)],
+                    &PolicyEngine::new(),
+                    &config,
+                    &|| false,
+                    fixture.clock.as_ref(),
+                    &Redactor::empty(),
+                );
+                (report.denial_reason, report.steps[0].dispatched)
+            }
+        };
+        // Over budget the plan parks the task and no worker starts.
+        let task = binding(epoch, "effect");
+        let (denial, dispatched) = dispatch(&mut fixture, &task, &script);
+        assert_eq!(
+            denial.as_deref(),
+            Some("task_dispatch_impact_wait"),
+            "{plan}"
+        );
+        assert!(!dispatched, "{plan}");
+        assert!(!sentinel.exists(), "{plan}");
+        assert_eq!(status(&fixture), TaskStatus::Waiting, "{plan}");
+
+        // Approve the parked impact request, resume and claim a fresh lease.
+        let store = ApprovalStore::open_durable(
+            &fixture.db,
+            Box::new(FixedClock::new(NOW)),
+            Redactor::empty(),
+        )
+        .unwrap();
+        let pending = store.list_pending();
+        assert_eq!(pending.len(), 1, "{plan}");
+        store
+            .approve(&pending[0].id, &pending[0].scope, "owner", None)
+            .unwrap();
+        let version = fixture
+            .orch
+            .database()
+            .get_task(PROJECT, TASK)
+            .unwrap()
+            .version;
+        fixture
+            .orch
+            .resume(
+                PROJECT,
+                TASK,
+                version,
+                fixture.clock.as_ref(),
+                &Redactor::empty(),
+            )
+            .unwrap();
+        claim(&mut fixture);
+
+        // The approved dispatch runs once; the same action id replays.
+        let real_worker = if plan == "browser" {
+            &browser_worker
+        } else {
+            &dryrun_worker
+        };
+        let task = binding(fixture.epoch, "effect");
+        let (denial, dispatched) = dispatch(&mut fixture, &task, real_worker);
+        assert_eq!(denial, None, "{plan}");
+        assert!(dispatched, "{plan}");
+        let (denial, dispatched) = dispatch(&mut fixture, &task, &script);
+        assert_eq!(denial.as_deref(), Some("task_dispatch_replayed"), "{plan}");
+        assert!(!dispatched, "{plan}");
+        assert!(!sentinel.exists(), "{plan}");
+    }
+}
+
+#[test]
+fn a_lease_that_expires_during_a_browser_or_dry_run_run_stops_the_worker() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let root = fixture.dir.path().to_path_buf();
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+
+    // Positive controls: the same workers complete while the lease stays valid.
+    let control = {
+        let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+        fixture.orch.run_task_browser(
+            &binding(epoch, "control"),
+            vec![navigate_step(
+                &browser_worker,
+                &root,
+                outside.path(),
+                false,
+                None,
+                None,
+            )],
+            &PolicyEngine::new(),
+            &mut config,
+            &|| false,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+    };
+    assert_eq!(
+        control.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+    let control = {
+        let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+        fixture.orch.run_task_dry_run(
+            &binding(epoch, "control-dry"),
+            vec![read_step(
+                &dryrun_worker,
+                &root,
+                outside.path(),
+                false,
+                None,
+                None,
+            )],
+            &PolicyEngine::new(),
+            &config,
+            &|| false,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+    };
+    assert_eq!(
+        control.outcome,
+        DryRunOutcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+
+    // A lease that expires while the browser worker runs stops and reaps it.
+    let hook_clock = fixture.clock.clone();
+    let report = {
+        let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+        fixture.orch.run_task_browser(
+            &binding(epoch, "expires"),
+            vec![navigate_step(
+                &browser_worker,
+                &root,
+                outside.path(),
+                true,
+                None,
+                Some(Box::new(move || hook_clock.set(NOW + 601))),
+            )],
+            &PolicyEngine::new(),
+            &mut config,
+            &|| false,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+    };
+    assert_eq!(report.outcome, BrowserOutcome::Cancelled);
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert_eq!(report.steps[0].worker_started, Some(true));
+    assert_eq!(report.steps[0].worker_stopped, Some(true));
+    assert!(report.steps[0].evidence.is_none());
+    assert!(report.events.contains(&"cancelled"));
+
+    // A lease that expires while the dry-run worker runs stops and reaps it.
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (_browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let root = fixture.dir.path().to_path_buf();
+    let hook_clock = fixture.clock.clone();
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &binding(epoch, "expires-dry"),
+        vec![read_step(
+            &dryrun_worker,
+            &root,
+            outside.path(),
+            true,
+            None,
+            Some(Box::new(move || hook_clock.set(NOW + 601))),
+        )],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, DryRunOutcome::Cancelled);
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert_eq!(report.steps[0].worker_started, Some(true));
+    assert_eq!(report.steps[0].worker_stopped, Some(true));
+    assert!(report.steps[0].evidence.is_none());
+    assert!(report.events.contains(&"cancelled"));
+}
+
+#[test]
+fn unbound_calls_carry_no_task_scope_and_invalid_bindings_refuse() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let root = fixture.dir.path().to_path_buf();
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+
+    // An empty step binding refuses task_dispatch_invalid on both paths.
+    let empty = TaskDispatch {
+        steps: &[],
+        ..binding(epoch, "empty")
+    };
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &empty,
+        vec![navigate_step(
+            &browser_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("task_dispatch_invalid")
+    );
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &empty,
+        vec![read_step(
+            &dryrun_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("task_dispatch_invalid")
+    );
+    assert!(!report.steps[0].dispatched);
+
+    // A task without a lease refuses lease_not_found on both paths.
+    fixture
+        .orch
+        .database_mut()
+        .create_task(
+            PROJECT,
+            "task-b",
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+        .unwrap();
+    let unleased = TaskDispatch {
+        task_id: "task-b",
+        ..binding(epoch, "unleased")
+    };
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &unleased,
+        vec![navigate_step(
+            &browser_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_not_found"));
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &unleased,
+        vec![read_step(
+            &dryrun_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_not_found"));
+
+    // Under an active emergency stop the task-scoped calls refuse, while the
+    // unbound policy-only runtime entry points carry no task id or lease proof
+    // and still dispatch their fixture plan.
+    fixture
+        .orch
+        .activate_emergency_stop("owner", None, fixture.clock.as_ref())
+        .unwrap();
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "stopped"),
+        vec![navigate_step(
+            &browser_worker,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
+    assert!(!report.steps[0].dispatched);
+    let unbound = {
+        let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+        run_browser(
+            vec![navigate_step(
+                &browser_worker,
+                &root,
+                outside.path(),
+                false,
+                None,
+                None,
+            )],
+            &PolicyEngine::new(),
+            &mut config,
+            &|| false,
+        )
+    };
+    assert_eq!(
+        unbound.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        unbound.denial_reason
+    );
+    let unbound = {
+        let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+        run_dry_run(
+            vec![read_step(
+                &dryrun_worker,
+                &root,
+                outside.path(),
+                false,
+                None,
+                None,
+            )],
+            &PolicyEngine::new(),
+            &config,
+            &|| false,
+        )
+    };
+    assert_eq!(
+        unbound.outcome,
+        DryRunOutcome::Completed,
+        "{:?}",
+        unbound.denial_reason
+    );
+}
+
+#[test]
+fn upload_without_approval_keeps_stop_and_lease_label_precedence() {
+    // Under an active emergency stop the upload refuses the stop label, not
+    // approval_invalid, and the sink stays empty.
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    fixture
+        .orch
+        .activate_emergency_stop("owner", None, fixture.clock.as_ref())
+        .unwrap();
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "upload-stop"),
+        vec![upload_step(None)],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, BrowserOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
+    assert!(!report.steps[0].dispatched);
+    assert_eq!(browser.upload_count(), 0);
+    assert_eq!(count_rows(&fixture, "task_impact_ledger"), 0);
+
+    // With an expired lease the same upload refuses lease_expired.
+    let mut expired = setup();
+    let expired_epoch = expired.epoch;
+    let (browser, approvals) = browser_fixture(expired.dir.path());
+    let clock = expired.clock.clone();
+    clock.set(NOW + 600);
+    let mut config = browser_config(&browser, approvals.as_ref(), clock.as_ref());
+    let report = expired.orch.run_task_browser(
+        &binding(expired_epoch, "upload-expired"),
+        vec![upload_step(None)],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, BrowserOutcome::ToolDenied);
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert!(!report.steps[0].dispatched);
+    assert_eq!(browser.upload_count(), 0);
+    assert_eq!(count_rows(&expired, "task_impact_ledger"), 0);
+}
+
+#[test]
+fn unreadable_or_unknown_autonomy_refuses_browser_and_dry_run_dispatch() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(fixture.dir.path());
+    let root = fixture.dir.path().to_path_buf();
+    register_project(&mut fixture, "developer");
+
+    // An unknown stored effective autonomy level refuses both paths before
+    // any gate, approval, budget or spawn.
+    let connection = rusqlite::Connection::open(&fixture.db).unwrap();
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO autonomy_overrides (scope, slug, level, updated_at)
+             VALUES ('project', ?1, 'root', ?2)",
+            rusqlite::params![PROJECT, NOW],
+        )
+        .unwrap();
+    drop(connection);
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "unknown-browser"),
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, BrowserOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert_eq!(report.events, vec!["step_denied", "tool_denied"]);
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &binding(epoch, "unknown-dry"),
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, DryRunOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert_eq!(report.events, vec!["step_denied", "tool_denied"]);
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+    assert_eq!(count_rows(&fixture, "task_impact_ledger"), 0);
+
+    // A missing override table makes the state unreadable and refuses too,
+    // before cancellation and an active emergency stop.
+    let mut missing = setup();
+    let missing_epoch = missing.epoch;
+    fs::create_dir(missing.dir.path().join("src")).unwrap();
+    fs::write(missing.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(missing.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let (script, sentinel) = sentinel_worker(missing.dir.path());
+    let root = missing.dir.path().to_path_buf();
+    register_project(&mut missing, "developer");
+    missing
+        .orch
+        .activate_emergency_stop("owner", None, missing.clock.as_ref())
+        .unwrap();
+    rusqlite::Connection::open(&missing.db)
+        .unwrap()
+        .execute_batch("DROP TABLE autonomy_overrides")
+        .unwrap();
+    let mut config = browser_config(&browser, approvals.as_ref(), missing.clock.as_ref());
+    let report = missing.orch.run_task_browser(
+        &binding(missing_epoch, "missing-browser"),
+        vec![navigate_step(
+            &script,
+            &root,
+            outside.path(),
+            false,
+            None,
+            None,
+        )],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| true,
+        missing.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, BrowserOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert!(!report.steps[0].dispatched);
+    let config = dry_run_config(approvals.as_ref(), missing.clock.as_ref());
+    let report = missing.orch.run_task_dry_run(
+        &binding(missing_epoch, "missing-dry"),
+        vec![read_step(&script, &root, outside.path(), false, None, None)],
+        &PolicyEngine::new(),
+        &config,
+        &|| true,
+        missing.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, DryRunOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert!(!report.steps[0].dispatched);
+    assert!(!sentinel.exists());
+}
+
+#[test]
+fn multi_step_plans_admit_distinct_steps_and_upload_declares_external_effect() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let (browser, approvals) = browser_fixture(fixture.dir.path());
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let root = fixture.dir.path().to_path_buf();
+    budget(&mut fixture, 8, 8);
+    let browser_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker"));
+    let dryrun_worker = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-dryrun-worker"));
+
+    // A two-step browser plan admits one committed action per step.
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "multi-browser"),
+        vec![
+            navigate_step(&browser_worker, &root, outside.path(), false, None, None),
+            navigate_step(&browser_worker, &root, outside.path(), false, None, None),
+        ],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(report.steps.len(), 2);
+    assert!(report.steps.iter().all(|step| step.dispatched));
+    let ledger = fixture.orch.list_impact_ledger(PROJECT, TASK).unwrap();
+    let rows: Vec<_> = ledger
+        .iter()
+        .filter(|row| row.action_id.starts_with("browser_navigate:multi-browser:"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.action_id,
+            format!("browser_navigate:multi-browser:s{index}")
+        );
+        assert_eq!(row.impact_kind, "target");
+        assert_eq!(row.impact_value, "browser:bank.test");
+        assert_eq!(row.state, "committed");
+    }
+
+    // A two-step dry-run plan admits one committed action per step too.
+    let config = dry_run_config(approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_dry_run(
+        &binding(epoch, "multi-dry"),
+        vec![
+            read_step(&dryrun_worker, &root, outside.path(), false, None, None),
+            read_step(&dryrun_worker, &root, outside.path(), false, None, None),
+        ],
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.outcome,
+        DryRunOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(report.steps.len(), 2);
+    assert!(report.steps.iter().all(|step| step.dispatched));
+    let ledger = fixture.orch.list_impact_ledger(PROJECT, TASK).unwrap();
+    let rows: Vec<_> = ledger
+        .iter()
+        .filter(|row| row.action_id.starts_with("read_file:multi-dry:"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.action_id, format!("read_file:multi-dry:s{index}"));
+        assert_eq!(row.impact_kind, "target");
+        assert_eq!(row.impact_value, "dry_run:read_file");
+        assert_eq!(row.state, "committed");
+    }
+
+    // An approved upload admits once with external_effect: true and the
+    // browser:<host> target, then consumes the one-time approval.
+    let upload_scope = ApprovalScope {
+        project_id: PROJECT.into(),
+        task_id: TASK.into(),
+        tool: "browser".into(),
+        operation: "browser_upload".into(),
+        target: BROWSER_HOST.into(),
+        parameters: json!({"file": "notes.txt"}),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R0Observe,
+    };
+    let id = approvals.submit(upload_scope.clone(), None, true).unwrap();
+    let proof = OwnerProof::from_authenticated_session(
+        &reject_model_authority("owner").unwrap(),
+        "test-session",
+        NOW,
+    );
+    approvals
+        .approve(&id, &upload_scope, "owner", Some(&proof))
+        .unwrap();
+    let mut config = browser_config(&browser, approvals.as_ref(), fixture.clock.as_ref());
+    let report = fixture.orch.run_task_browser(
+        &binding(epoch, "upload-ok"),
+        vec![upload_step(Some((id, upload_scope)))],
+        &PolicyEngine::new(),
+        &mut config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        report.outcome,
+        BrowserOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert!(report.steps[0].dispatched);
+    assert_eq!(browser.upload_count(), 1);
+    let ledger = fixture.orch.list_impact_ledger(PROJECT, TASK).unwrap();
+    let rows: Vec<_> = ledger
+        .iter()
+        .filter(|row| row.action_id == "browser_upload:upload-ok:s0")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| {
+        row.impact_kind == "target"
+            && row.impact_value == "browser:bank.test"
+            && row.state == "committed"
+    }));
+    assert!(rows.iter().any(|row| {
+        row.impact_kind == "external_effect"
+            && row.impact_value == "browser_upload:upload-ok:s0"
+            && row.state == "committed"
+    }));
 }
