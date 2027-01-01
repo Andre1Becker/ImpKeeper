@@ -18,4 +18,5 @@
 - [Worker resource limits on the remaining paths and mid-run lease expiry (beta B3 remainder; contract 59)](evidence/WP04/records-07.md)
 - [Isolated real host toolchain path (beta B3 remainder, accepted partial with fixture evidence; shell contract 3)](evidence/WP04/records-08.md)
 - [Real external stdio MCP server path (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 60)](evidence/WP04/records-09.md)
+- [Resident-memory accounting and the OS kill bound (beta B3 remainder, proposed; orchestrator contract 61)](evidence/WP04/records-10.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

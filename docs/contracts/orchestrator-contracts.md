@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 60`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 61`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 51 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 60, 2027-01-01: host-supplied stdio MCP `project_root` and client-applied WP02 `mcp` sandbox before `exec` for the real external stdio MCP server path (beta B3 remainder; [ADR 0228](../adr/0228-wp04-real-external-stdio-mcp-server.md)) |
+| Latest change | Version 61, 2027-01-01: resident-memory (RSS) accounting for supervised workers, with the extension worker's declared `max_memory_mb` also bounding resident memory (beta B3 remainder; [ADR 0229](../adr/0229-wp04-resident-memory-accounting.md)) |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -44,6 +44,8 @@ Version 58 extends the task dispatch gate under [ADR 0225](../adr/0225-wp04-unga
 Version 59 applies the shared host-default `RLIMIT_AS`/`RLIMIT_CPU` limits (`60` CPU seconds, `8192` MiB address space; optional per-job `ProcessSpec.limits`/`McpClientSpec.limits` override with zero normalized to the host default) to the remaining supervised workers (shell, MCP stdio server, browser, dry-run, report process, pool and workflow) under [ADR 0226](../adr/0226-wp04-worker-resource-limits-and-midrun-lease.md); a limited worker terminated by `SIGXCPU`/`SIGKILL` or the documented allocation-failure exit code 125 fails closed with the fixed `resource_limit_exceeded` label (extension run rows keep `worker_failed` and extension MCP records keep `mcp_failed`), and the pool gains `PoolOutcome::ResourceLimitExceeded`, the `resource_limit_exceeded` snapshot counter and the `worker_resource_limit_exceeded` event. Task-bound shell, extension worker and task-scoped MCP calls capture the dispatch lease expiry after the gate and pass a lease-watch cancellation closure into the supervisor/client, so a lease that expires while a tool runs stops and reaps the worker at the next supervision poll or cancels the MCP exchange; the MCP discovery recheck still refuses the fixed gate label before `tools/call`. Schema 51, product API 35, interface 71 and the event set stay unchanged.
 
 Version 60 adds the host-supplied `project_root: PathBuf` sandbox root to `ExtensionMcpTransport::Stdio` and a required `--project-root` for the stdio `impkeeper task-dispatch extension-mcp-call` transport under [ADR 0228](../adr/0228-wp04-real-external-stdio-mcp-server.md): `build_mcp_client` passes it to the runtime `McpClient`, which applies the WP02 `mcp` Landlock+seccomp profile in the child `pre_exec` (project root per the profile, read+execute-only host-supplied program file and existing `/usr`, `/lib`, `/lib64` and `/bin`) after the limits closure, and fails closed with `transport_unavailable` when the capability, project root or program is unusable (no unsandboxed fallback). Gate order, fixed labels, outcome/reason mapping, schema 51, product API 35, interface 71 and the event set stay unchanged; the extension contract stays 7.
+
+Version 61 adds resident-memory (RSS) accounting to the supervised workers under [ADR 0229](../adr/0229-wp04-resident-memory-accounting.md): `WorkerLimits` gains `resident_memory_mb` with the host default `4096` MiB and zero normalized to it, the extension worker's declared `max_memory_mb` also bounds resident memory (zero → host default), and the supervisor and MCP stdio client sample the direct child's `VmRSS` at each 5 ms poll tick. A worker over its resident limit is killed and reaped and fails closed with the existing fixed `resource_limit_exceeded` label (extension run rows keep `failed`/`worker_failed`, extension MCP records keep `failed`/`mcp_failed`, the pool reports `PoolOutcome::ResourceLimitExceeded` and its counter/event). Gate order, fixed labels, outcome/reason mapping, schema 51, product API 35, interface 71 and the event set stay unchanged; the extension contract stays 7.
 
 ## Schema and lifecycle
 
