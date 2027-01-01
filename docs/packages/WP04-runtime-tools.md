@@ -15,4 +15,5 @@
 - [Slice — U2 continued: file-change task event and bounded live-view diff replay (beta U2; partial accepted with fixture/loopback evidence, metadata-only event plus on-demand diff preview; event truncation flag, automatic preview, reverted-change preview, e2e coverage and live evidence open)](evidence/WP04/records-04.md)
 - [Task-bound tool dispatch production caller (beta B3 continued; contract 57)](evidence/WP04/records-05.md)
 - [Steering invalidation and impact budget on remaining task-scoped dispatch paths (beta B3 continued; contract 58)](evidence/WP04/records-06.md)
+- [Worker resource limits on the remaining paths and mid-run lease expiry (beta B3 remainder; contract 59)](evidence/WP04/records-07.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

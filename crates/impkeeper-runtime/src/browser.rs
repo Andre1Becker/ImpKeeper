@@ -16,7 +16,7 @@ use crate::{
     ProcessSpec, WorkerOutcome, deadline_expired, policy_denial_reason, run_process_worker,
 };
 
-pub const BROWSER_CONTRACT_VERSION: u32 = 1;
+pub const BROWSER_CONTRACT_VERSION: u32 = 2;
 pub const MAX_PAGE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -12,7 +12,7 @@ use crate::{
     ProcessSpec, WorkerOutcome, deadline_expired, policy_denial_reason, run_process_worker,
 };
 
-pub const DRYRUN_CONTRACT_VERSION: u32 = 1;
+pub const DRYRUN_CONTRACT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

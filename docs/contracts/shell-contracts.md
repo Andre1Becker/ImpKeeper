@@ -1,6 +1,6 @@
 # Shell tool contract — WP04 allowlisted fixture commands
 
-**Status:** version 1 contract (`SHELL_CONTRACT_VERSION = 1`) for the WP04 fixture-only shell tool slice, created 2026-12-17. It extends the [runtime contract](runtime-contracts.md) and consumes the [WP02 policy, approval and sandbox boundaries](security-contracts.md). It does not authorize arbitrary host shell execution, host toolchains, real accounts, network calls or spending.
+**Status:** version 2 contract (`SHELL_CONTRACT_VERSION = 2`) for the WP04 fixture-only shell tool slice, created 2026-12-17. It extends the [runtime contract](runtime-contracts.md) and consumes the [WP02 policy, approval and sandbox boundaries](security-contracts.md). It does not authorize arbitrary host shell execution, host toolchains, real accounts, network calls or spending.
 
 ## Typed command and dispatch gate
 
@@ -13,6 +13,7 @@
 ## Evidence validation
 
 - Worker stdout must parse as one bounded JSON object with `ok: true`, `action: "run_shell_command"`, matching `command` and `args_count`, and measured `outside_denied`, `network_denied` and `env_isolated` all `true`. Per-command evidence must be internally consistent: `fixture-tests` returns `passed`, `checks = 2` and `failures <= checks` with `passed == (failures == 0)`; `fixture-inspect` returns the exact inspected `file`, `lines` and `bytes <= 8192`; `fixture-status` returns `status: "ready"`.
+- Since version 2 ([ADR 0226](../adr/0226-wp04-worker-resource-limits-and-midrun-lease.md)) the supervised worker runs under the shared `RLIMIT_AS`/`RLIMIT_CPU` host defaults or the job `ProcessSpec.limits` override (zero fields normalize to the defaults); a worker that exceeds its CPU or memory limit or exits with the allocation-failure code fails closed as `failed` with `denial_reason = "resource_limit_exceeded"` and retains `worker_started`/`worker_stopped`.
 - The runtime exports a fresh allowlisted evidence object built from verified fields, never the raw payload. Missing, malformed or contradictory evidence (including a success claim without matching checks) ends as `failed` with no completion event. Events are fixed labels: `command_allowed`, `approval_revalidated`, `command_completed`, `command_denied`, `completed`, `tool_denied`, `waiting`, `tool_timeout`, `cancelled`, `failed`.
 
 ## Sandboxed worker boundary
