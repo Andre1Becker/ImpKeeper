@@ -34,6 +34,7 @@ pub enum EventType {
     OwnerInteractionRecorded,
     RestartRecoveryRecorded,
     AchievementUnlocked,
+    FileChangeApplied,
 }
 
 impl EventType {
@@ -63,6 +64,7 @@ impl EventType {
             Self::OwnerInteractionRecorded => "owner_interaction_recorded",
             Self::RestartRecoveryRecorded => "restart_recovery_recorded",
             Self::AchievementUnlocked => "achievement_unlocked",
+            Self::FileChangeApplied => "file_change_applied",
         }
     }
 }
@@ -106,6 +108,7 @@ impl FromStr for EventType {
             "owner_interaction_recorded" => Ok(Self::OwnerInteractionRecorded),
             "restart_recovery_recorded" => Ok(Self::RestartRecoveryRecorded),
             "achievement_unlocked" => Ok(Self::AchievementUnlocked),
+            "file_change_applied" => Ok(Self::FileChangeApplied),
             other => Err(UnknownEventType(other.to_string())),
         }
     }

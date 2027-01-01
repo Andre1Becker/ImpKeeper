@@ -214,6 +214,17 @@ import {
   type LiveSseFrame,
   fetchLiveToolResult,
   LIVE_TOOL_RESULT_TIMEOUT_MS,
+  LIVE_FILE_CHANGE_EVENT_KEYS,
+  LIVE_FILE_CHANGE_KINDS,
+  LIVE_FILE_DIFF_LINE_KINDS,
+  LIVE_FILE_DIFF_LINE_KEYS,
+  LIVE_FILE_DIFF_MAX_BYTES,
+  LIVE_FILE_DIFF_MAX_LINE_BYTES,
+  LIVE_FILE_DIFF_MAX_LINES,
+  LIVE_FILE_DIFF_RESPONSE_KEYS,
+  fetchLiveFileDiff,
+  parseLiveFileChangeEvent,
+  parseLiveFileDiff,
 } from '../src/index';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -5891,5 +5902,195 @@ describe('live interactive grants mirror', () => {
       scope: 'terminal',
       revoked: false,
     });
+  });
+});
+
+describe('live file-change diff mirror', () => {
+  const storageFileChangesSource = readFileSync(
+    path.join(repoRoot, 'crates/impkeeper-storage/src/file_changes.rs'),
+    'utf8',
+  );
+  const expected = { projectId: golden.project_id, taskId: golden.task_id, changeId: 'c1' };
+  const diffBody = (overrides: Record<string, unknown> = {}) => ({
+    contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION,
+    project_id: golden.project_id,
+    task_id: golden.task_id,
+    change_id: 'c1',
+    rel_path: 'src/a.txt',
+    kind: 'replace',
+    state: 'applied',
+    lines: [
+      { kind: 'hunk', text: '@@ -1,1 +1,1 @@' },
+      { kind: 'remove', text: 'one' },
+      { kind: 'add', text: 'two' },
+    ],
+    truncated: false,
+    ...overrides,
+  });
+
+  it('mirrors the Rust file-change diff key sets, kinds and bounds', () => {
+    expect(rustStringArray(productApiSource, 'PRODUCT_FILE_DIFF_RESPONSE_KEYS')).toEqual([
+      ...LIVE_FILE_DIFF_RESPONSE_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_FILE_DIFF_LINE_KEYS')).toEqual([
+      ...LIVE_FILE_DIFF_LINE_KEYS,
+    ]);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_FILE_DIFF_MAX_LINES')).toBe(
+      String(LIVE_FILE_DIFF_MAX_LINES),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_FILE_DIFF_MAX_BYTES')).toBe(
+      String(LIVE_FILE_DIFF_MAX_BYTES),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_FILE_DIFF_MAX_LINE_BYTES')).toBe(
+      String(LIVE_FILE_DIFF_MAX_LINE_BYTES),
+    );
+    expect(remoteSource).toContain('matches!(kind, "context" | "add" | "remove" | "hunk")');
+    expect([...LIVE_FILE_DIFF_LINE_KINDS]).toEqual(['context', 'add', 'remove', 'hunk']);
+    for (const kind of LIVE_FILE_CHANGE_KINDS) {
+      expect(productApiSource).toContain(`=> "${kind}"`);
+    }
+    for (const key of LIVE_FILE_CHANGE_EVENT_KEYS) {
+      expect(storageFileChangesSource).toContain(`"${key}":`);
+    }
+  });
+
+  it('turns only an exact applied file-change payload into a change event', () => {
+    const valid = { change_id: 'c1', rel_path: 'src/a.txt', kind: 'replace', state: 'applied' };
+    expect(parseLiveFileChangeEvent(valid)).toEqual({
+      change_id: 'c1',
+      rel_path: 'src/a.txt',
+      kind: 'replace',
+    });
+    for (const kind of LIVE_FILE_CHANGE_KINDS) {
+      expect(parseLiveFileChangeEvent({ ...valid, kind })?.kind).toBe(kind);
+    }
+    const bad: Record<string, unknown>[] = [
+      { ...valid, extra: true },
+      { change_id: 'c1', rel_path: 'src/a.txt', kind: 'replace' },
+      { ...valid, state: 'reverted' },
+      { ...valid, state: 'intent' },
+      { ...valid, kind: 'rename' },
+      { ...valid, change_id: 'c 1' },
+      { ...valid, change_id: '' },
+      { ...valid, change_id: 'c'.repeat(65) },
+      { ...valid, rel_path: '/etc/passwd' },
+      { ...valid, rel_path: '../outside' },
+      { ...valid, rel_path: 'a/../b' },
+      { ...valid, rel_path: 'a\nb' },
+      { ...valid, rel_path: '' },
+      { ...valid, rel_path: 7 },
+    ];
+    for (const payload of bad) {
+      expect(parseLiveFileChangeEvent(payload)).toBeNull();
+    }
+  });
+
+  it('parses a bounded diff response and fails closed on any contract drift', () => {
+    expect(parseLiveFileDiff(diffBody(), expected)).toEqual({
+      change_id: 'c1',
+      rel_path: 'src/a.txt',
+      kind: 'replace',
+      lines: [
+        { kind: 'hunk', text: '@@ -1,1 +1,1 @@' },
+        { kind: 'remove', text: 'one' },
+        { kind: 'add', text: 'two' },
+      ],
+      truncated: false,
+    });
+    const bad: Record<string, unknown>[] = [
+      diffBody({ extra: true }),
+      diffBody({ contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION + 1 }),
+      diffBody({ project_id: 'other' }),
+      diffBody({ task_id: 'other' }),
+      diffBody({ change_id: 'other' }),
+      diffBody({ state: 'reverted' }),
+      diffBody({ kind: 'rename' }),
+      diffBody({ rel_path: '../outside' }),
+      diffBody({ rel_path: '/abs' }),
+      diffBody({ truncated: 'no' }),
+      diffBody({ lines: 'none' }),
+      diffBody({ lines: [{ kind: 'hunk', text: 'x', extra: true }] }),
+      diffBody({ lines: [{ kind: 'meta', text: 'x' }] }),
+      diffBody({ lines: [{ kind: 'add', text: 7 }] }),
+      diffBody({ lines: [{ kind: 'add', text: 'x'.repeat(LIVE_FILE_DIFF_MAX_LINE_BYTES + 1) }] }),
+      diffBody({
+        lines: Array.from({ length: LIVE_FILE_DIFF_MAX_LINES + 1 }, () => ({
+          kind: 'context',
+          text: 'x',
+        })),
+      }),
+    ];
+    for (const body of bad) {
+      expect(parseLiveFileDiff(body, expected)).toBeNull();
+    }
+    const bigLines = Array.from({ length: 40 }, () => ({ kind: 'add', text: 'x'.repeat(500) }));
+    expect(parseLiveFileDiff(diffBody({ lines: bigLines }), expected)).toBeNull();
+  });
+
+  it('fetches the contract-29 diff route once and maps refusals', async () => {
+    const request = (status: number, body: unknown) => {
+      const calls: Array<{ url: string; init: RequestInit }> = [];
+      const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, init });
+        return {
+          ok: status >= 200 && status < 300,
+          status,
+          text: async () => JSON.stringify(body),
+        };
+      }) as unknown as typeof fetch;
+      return { calls, fetchImpl };
+    };
+
+    const ok = request(200, diffBody());
+    const parsed = await fetchLiveFileDiff({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      changeId: 'c1',
+      fetchImpl: ok.fetchImpl,
+    });
+    expect(parsed.ok).toBe(true);
+    expect(ok.calls).toHaveLength(1);
+    expect(ok.calls[0]!.url).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/file-changes/c1/diff`,
+    );
+    expect(ok.calls[0]!.init.method).toBe('GET');
+    expect(ok.calls[0]!.init.credentials).toBe('same-origin');
+    expect(ok.calls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+
+    for (const [status, body, label] of [
+      [404, { error: 'not_found' }, 'not_found'],
+      [409, { error: 'result_unsupported' }, 'result_unsupported'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [200, { wrong: true }, LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      const refused = request(status, body);
+      expect(
+        await fetchLiveFileDiff({
+          apiBase: '',
+          projectId: golden.project_id,
+          taskId: golden.task_id,
+          changeId: 'c1',
+          fetchImpl: refused.fetchImpl,
+        }),
+      ).toEqual({ ok: false, label });
+      expect(refused.calls).toHaveLength(1);
+    }
+
+    const invalidCalls: string[] = [];
+    const invalid = (async (url: string) => {
+      invalidCalls.push(url);
+      return { ok: true, status: 200, text: async () => '{}' };
+    }) as unknown as typeof fetch;
+    expect(
+      await fetchLiveFileDiff({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: golden.task_id,
+        changeId: '../escape',
+        fetchImpl: invalid,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(invalidCalls).toHaveLength(0);
   });
 });

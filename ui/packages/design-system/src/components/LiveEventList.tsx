@@ -1,7 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ActivityItem, LiveEntry } from '../activity';
 import type { ParseResult } from '../events';
-import { LIVE_PAYLOAD_INVALID, liveErrorLabel, type LiveToolReport } from '../live';
+import {
+  LIVE_PAYLOAD_INVALID,
+  liveErrorLabel,
+  type LiveFileDiff,
+  type LiveToolReport,
+} from '../live';
 
 // Sub-pixel rounding under zoom must still count as the end of the list.
 const END_SLACK_PX = 2;
@@ -28,6 +33,10 @@ function EventRow({ item }: { item: ActivityItem }) {
 type ResultState = 'loading' | ParseResult<LiveToolReport>;
 
 export type LoadLiveResult = (seq: number) => Promise<ParseResult<LiveToolReport>>;
+
+type DiffState = 'loading' | ParseResult<LiveFileDiff>;
+
+export type LoadLiveFileDiff = (changeId: string) => Promise<ParseResult<LiveFileDiff>>;
 
 function confirmedSeq(items: readonly ActivityItem[]): number | undefined {
   return items.find((item) => item.type === 'effect_confirmed')?.seq;
@@ -68,6 +77,81 @@ function EffectResult({ result }: { result: ResultState | null }) {
     <p className="sb-live-effect-result" role="status" data-testid="live-effect-result">
       {message}
     </p>
+  );
+}
+
+/** Bounded diff lines of one applied file change, rendered as plain text. */
+function FileDiff({ diff }: { diff: DiffState | null }) {
+  if (diff !== null && diff !== 'loading' && diff.ok) {
+    const value = diff.value;
+    return (
+      <div className="sb-live-file-diff-body" data-testid="live-file-diff">
+        <p className="sb-live-event-detail">
+          {value.rel_path} · {value.kind}
+          {value.truncated ? ' · truncated' : ''}
+        </p>
+        <ol className="sb-live-file-diff-lines">
+          {value.lines.map((line, index) => (
+            <li
+              key={index}
+              className={`sb-live-diff-line sb-live-diff-${line.kind}`}
+              data-kind={line.kind}
+            >
+              {line.text}
+            </li>
+          ))}
+        </ol>
+      </div>
+    );
+  }
+  let message = 'Loading diff…';
+  if (diff === null) {
+    message = 'No preview available.';
+  } else if (diff !== 'loading' && !diff.ok) {
+    message =
+      diff.label === 'not_found'
+        ? 'No preview available.'
+        : diff.label === 'result_unsupported'
+          ? 'This diff cannot be shown here.'
+          : `Diff not loaded: ${resultFailure(diff.label)}. Close and open the entry to try again.`;
+  }
+  return (
+    <p className="sb-live-file-diff-body" role="status" data-testid="live-file-diff">
+      {message}
+    </p>
+  );
+}
+
+function FileChangeRow({
+  seq,
+  item,
+  open,
+  diff,
+  onToggle,
+}: {
+  seq: number;
+  item: ActivityItem;
+  open: boolean;
+  diff: DiffState | null;
+  onToggle: () => void;
+}) {
+  const diffId = useId();
+  return (
+    <li className="sb-live-effect sb-live-file-change" data-testid={`live-file-change-${seq}`}>
+      <button
+        type="button"
+        className="sb-live-effect-toggle"
+        aria-expanded={open}
+        aria-controls={diffId}
+        onClick={onToggle}
+      >
+        <span className={`ph ${open ? 'ph-caret-down' : 'ph-caret-right'}`} aria-hidden="true" />
+        <EventCells item={item} />
+      </button>
+      <div id={diffId} className="sb-live-file-diff" hidden={!open}>
+        {open ? <FileDiff diff={diff} /> : null}
+      </div>
+    </li>
   );
 }
 
@@ -118,22 +202,28 @@ function EffectRow({
 export function LiveEventList({
   entries,
   loadResult,
+  loadFileDiff,
 }: {
   entries: readonly LiveEntry[];
   loadResult: LoadLiveResult;
+  loadFileDiff: LoadLiveFileDiff;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   const followRef = useRef(true);
   const lastTopRef = useRef(0);
   const [following, setFollowing] = useState(true);
-  // Expanded effect entries, by the sequence of their first event.
+  // Expanded effect and file-change entries, by the sequence of their entry.
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   // Tool results by the sequence of their confirmation, loaded when first opened.
   const [results, setResults] = useState<ReadonlyMap<number, ResultState>>(new Map());
+  // File-change diffs by the sequence of their event, loaded when first opened.
+  const [diffs, setDiffs] = useState<ReadonlyMap<number, DiffState>>(new Map());
   // True from the reader opening or closing an entry until the list changes otherwise.
   const heldRef = useRef(false);
   const setResult = (seq: number, result: ResultState) =>
     setResults((current) => new Map(current).set(seq, result));
+  const setDiff = (seq: number, diff: DiffState) =>
+    setDiffs((current) => new Map(current).set(seq, diff));
   const toggle = (seq: number, resultSeq: number | undefined) => {
     heldRef.current = true;
     const next = new Set(open);
@@ -145,6 +235,21 @@ export function LiveEventList({
         const kept = new Map(results);
         kept.delete(resultSeq);
         setResults(kept);
+      }
+    }
+    setOpen(next);
+  };
+  const toggleFileChange = (seq: number) => {
+    heldRef.current = true;
+    const next = new Set(open);
+    if (!next.delete(seq)) {
+      next.add(seq);
+      // A failed diff load is retried on opening again.
+      const known = diffs.get(seq);
+      if (typeof known === 'object' && !known.ok) {
+        const kept = new Map(diffs);
+        kept.delete(seq);
+        setDiffs(kept);
       }
     }
     setOpen(next);
@@ -193,7 +298,7 @@ export function LiveEventList({
     }
   }, [open]);
 
-  // A result belongs to the reader's opening, unless the list changed since.
+  // A result or diff belongs to the reader's opening, unless the list changed since.
   useLayoutEffect(() => {
     const list = listRef.current;
     if (list === null) {
@@ -205,10 +310,19 @@ export function LiveEventList({
     } else {
       keepPinned();
     }
-  }, [results]);
+  }, [results, diffs]);
 
   useEffect(() => {
     for (const entry of entries) {
+      if (entry.kind === 'file_change') {
+        if (!open.has(entry.seq) || diffs.has(entry.seq)) {
+          continue;
+        }
+        const seq = entry.seq;
+        setDiff(seq, 'loading');
+        void loadFileDiff(entry.changeId).then((diff) => setDiff(seq, diff));
+        continue;
+      }
       if (entry.kind !== 'effect' || !open.has(entry.seq)) {
         continue;
       }
@@ -218,7 +332,7 @@ export function LiveEventList({
         void loadResult(seq).then((result) => setResult(seq, result));
       }
     }
-  }, [entries, open, results]);
+  }, [entries, open, results, diffs]);
 
   // A resize rewraps rows without new events. The callback reads only refs.
   useLayoutEffect(() => {
@@ -253,6 +367,15 @@ export function LiveEventList({
         {entries.map((entry) =>
           entry.kind === 'event' ? (
             <EventRow key={entry.item.seq} item={entry.item} />
+          ) : entry.kind === 'file_change' ? (
+            <FileChangeRow
+              key={entry.seq}
+              seq={entry.seq}
+              item={entry.item}
+              open={open.has(entry.seq)}
+              diff={diffs.get(entry.seq) ?? null}
+              onToggle={() => toggleFileChange(entry.seq)}
+            />
           ) : (
             <EffectRow
               key={entry.seq}

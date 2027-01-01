@@ -8,6 +8,7 @@
 
 import type { EventEnvelope, EventType } from './events';
 import { taskStatusPresentation, waitReasonLabel } from './events';
+import { parseLiveFileChangeEvent } from './live';
 
 export interface ActivityItem {
   seq: number;
@@ -51,6 +52,7 @@ const EVENT_PRESENTATION: Record<EventType, { label: string; icon: string }> = {
     icon: 'ph-arrow-counter-clockwise',
   },
   achievement_unlocked: { label: 'Achievement unlocked', icon: 'ph-trophy' },
+  file_change_applied: { label: 'File change applied', icon: 'ph-file-plus' },
 };
 
 /** Fixed label for an event type; never reads payload text. */
@@ -98,9 +100,11 @@ export function activityItem(event: EventEnvelope): ActivityItem {
   };
 }
 
-/** One row of the live list: a single event, or the events of one effect. */
+/** One row of the live list: a single event, the events of one effect, or one applied file change. */
 export type LiveEntry =
-  { kind: 'event'; item: ActivityItem } | { kind: 'effect'; seq: number; items: ActivityItem[] };
+  | { kind: 'event'; item: ActivityItem }
+  | { kind: 'effect'; seq: number; items: ActivityItem[] }
+  | { kind: 'file_change'; seq: number; changeId: string; item: ActivityItem };
 
 // Longer than any identifier the runner or conflict promotion derives.
 const EFFECT_ID_MAX_CHARS = 1024;
@@ -125,6 +129,15 @@ export function liveEntries(events: readonly EventEnvelope[]): LiveEntry[] {
   const effects = new Map<string, ActivityItem[]>();
   for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
     const item = activityItem(event);
+    if (event.type === 'file_change_applied') {
+      const change = parseLiveFileChangeEvent(event.payload);
+      if (change !== null) {
+        entries.push({ kind: 'file_change', seq: event.seq, changeId: change.change_id, item });
+        continue;
+      }
+      entries.push({ kind: 'event', item });
+      continue;
+    }
     const { idem_key: idemKey, effect_id: effectId } = event.payload;
     if (!event.type.startsWith('effect_') || !isEffectId(idemKey) || !isEffectId(effectId)) {
       entries.push({ kind: 'event', item });

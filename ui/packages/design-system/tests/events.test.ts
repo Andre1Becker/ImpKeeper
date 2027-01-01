@@ -54,13 +54,13 @@ describe('WP01 contract binding', () => {
     expect(rustConst(coreLib, 'EVENT_SCHEMA_VERSION')).toBe(String(EVENT_SCHEMA_VERSION));
     expect(rustConst(coreLib, 'API_SCHEMA_VERSION')).toBe(String(API_SCHEMA_VERSION));
     expect(rustConst(coreLib, 'CURSOR_VERSION')).toBe(String(CURSOR_VERSION));
-    expect(UI_CONTRACT_VERSION).toBe(70);
+    expect(UI_CONTRACT_VERSION).toBe(71);
   });
 
   it('matches Rust EventType, TaskStatus and WaitReason lists exactly', () => {
     const eventArms = matchArms(coreEvent, 'impl EventType');
     expect([...EVENT_TYPES]).toEqual(eventArms);
-    expect(eventArms.length).toBe(24);
+    expect(eventArms.length).toBe(25);
     const statusArms = matchArms(coreTask, 'impl TaskStatus');
     expect([...TASK_STATUSES]).toEqual(statusArms);
     expect(statusArms.length).toBe(16);

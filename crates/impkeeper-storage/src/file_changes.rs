@@ -3,11 +3,12 @@
 //! [`Database::update_file_change`].
 
 use impkeeper_core::clock::Clock;
+use impkeeper_core::event::EventType;
 use impkeeper_core::redaction::PayloadRedactor;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::db::{Database, load_task};
+use crate::db::{Database, insert_event_row_tx, load_task};
 use crate::error::StorageError;
 use crate::orchestrator::{LeaseProof, load_lease_tx, validate_token};
 
@@ -355,6 +356,34 @@ impl Database {
         clock: &dyn Clock,
         step: impl FnOnce(&FileChange, bool) -> Result<FileChangeState, StorageError>,
     ) -> Result<FileChange, StorageError> {
+        self.update_file_change_inner(scope, change_id, clock, None, step)
+    }
+
+    /// Like [`Database::update_file_change`], and when the transition moves a
+    /// change to `Applied`, records one `file_change_applied` event with the
+    /// exact metadata-only payload `change_id`, `rel_path`, `kind` and `state`
+    /// in the same transaction. A redactor that would change the payload fails
+    /// closed with `file_change_secret` before `step` runs, so no file is
+    /// written and the transaction rolls back.
+    pub fn update_file_change_recording_applied(
+        &mut self,
+        scope: &FileChangeScope<'_>,
+        change_id: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+        step: impl FnOnce(&FileChange, bool) -> Result<FileChangeState, StorageError>,
+    ) -> Result<FileChange, StorageError> {
+        self.update_file_change_inner(scope, change_id, clock, Some(redactor), step)
+    }
+
+    fn update_file_change_inner(
+        &mut self,
+        scope: &FileChangeScope<'_>,
+        change_id: &str,
+        clock: &dyn Clock,
+        event_redactor: Option<&dyn PayloadRedactor>,
+        step: impl FnOnce(&FileChange, bool) -> Result<FileChangeState, StorageError>,
+    ) -> Result<FileChange, StorageError> {
         let now = clock.now_unix_seconds();
         let tx = self
             .conn
@@ -371,6 +400,27 @@ impl Database {
             params![scope.project_id, change.root, change.rel_path, seq],
             |row| row.get(0),
         )?;
+        // The event payload is fixed for an `Intent` transition, so build and
+        // fail-closed check it before `step` touches the filesystem: a redactor
+        // that changes the payload refuses without writing the file.
+        let prepared_event = if change.state == FileChangeState::Intent
+            && let Some(redactor) = event_redactor
+        {
+            let payload = json!({
+                "change_id": change.change_id,
+                "rel_path": change.rel_path,
+                "kind": change.kind.as_str(),
+                "state": "applied",
+            });
+            let redacted = redactor.redact(&payload)?;
+            if redacted != payload {
+                return Err(StorageError::FileChange("file_change_secret"));
+            }
+            let payload_json = serde_json::to_string(&redacted)?;
+            Some((redacted, payload_json))
+        } else {
+            None
+        };
         let next = step(&change, superseded)?;
         if next != change.state {
             if next == FileChangeState::Reverted {
@@ -381,6 +431,22 @@ impl Database {
                  WHERE change_seq = ?4",
                 params![next.as_str(), change.preimage, now, seq],
             )?;
+            if change.state == FileChangeState::Intent
+                && next == FileChangeState::Applied
+                && let Some((redacted, payload_json)) = prepared_event
+            {
+                let state_version = load_task(&tx, scope.project_id, scope.task_id)?.version;
+                insert_event_row_tx(
+                    &tx,
+                    scope.project_id,
+                    scope.task_id,
+                    EventType::FileChangeApplied,
+                    redacted,
+                    &payload_json,
+                    state_version,
+                    now,
+                )?;
+            }
             change.state = next;
             tx.commit()?;
         }

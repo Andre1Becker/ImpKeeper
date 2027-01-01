@@ -3557,6 +3557,39 @@ pre {
 .sb-live-effect-events[hidden] {
   display: none;
 }
+.sb-live-file-diff[hidden] {
+  display: none;
+}
+.sb-live-file-diff-body {
+  margin: 0;
+  padding: 0 8px 8px 24px;
+  overflow-wrap: anywhere;
+}
+.sb-live-file-diff-lines {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+.sb-live-diff-line {
+  white-space: pre-wrap;
+  padding: 0 4px;
+}
+.sb-live-diff-add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-fg);
+}
+.sb-live-diff-remove {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-fg);
+}
+.sb-live-diff-hunk {
+  color: var(--muted);
+}
 .sb-live-effect-result {
   margin: 0;
   padding: 0 8px 8px 24px;

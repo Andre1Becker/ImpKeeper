@@ -409,9 +409,12 @@ impl Orchestrator {
         self.db
             .record_file_change_intent(scope, &intent, clock, redactor)?;
         let mut unwritten = None;
-        let change = self
-            .db
-            .update_file_change(scope, change_id, clock, |change, _| {
+        let change = self.db.update_file_change_recording_applied(
+            scope,
+            change_id,
+            clock,
+            redactor,
+            |change, _| {
                 if change.state != FileChangeState::Intent {
                     return Err(refused("file_change_unresolved"));
                 }
@@ -435,7 +438,8 @@ impl Orchestrator {
                         Ok(FileChangeState::Reverted)
                     }
                 }
-            })?;
+            },
+        )?;
         match unwritten {
             Some(error) => Err(error.into()),
             None => Ok(change),

@@ -7,7 +7,7 @@
  * fails the contract test.
  */
 
-export const UI_CONTRACT_VERSION = 70;
+export const UI_CONTRACT_VERSION = 71;
 export const EVENT_SCHEMA_VERSION = 1;
 export const API_SCHEMA_VERSION = 1;
 export const CURSOR_VERSION = 1;
@@ -37,6 +37,7 @@ export const EVENT_TYPES = [
   'owner_interaction_recorded',
   'restart_recovery_recorded',
   'achievement_unlocked',
+  'file_change_applied',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

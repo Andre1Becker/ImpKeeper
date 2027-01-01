@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use impkeeper_core::clock::{Clock, FixedClock};
+use impkeeper_core::event::{EventEnvelope, EventType};
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::impact::ImpactBudget;
-use impkeeper_core::redaction::Redactor;
+use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_orchestrator::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, FileEdit, LeaseProof,
     MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
@@ -21,7 +22,8 @@ use impkeeper_security::product_api::{
 };
 use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
-use impkeeper_storage::{Database, MIGRATIONS, StorageError};
+use impkeeper_storage::{Database, MIGRATIONS, ReplayOutcome, StorageError};
+use serde_json::{Value, json};
 
 const PROJECT: &str = "project-a";
 const TASK: &str = "task-a";
@@ -1125,4 +1127,228 @@ fn product_file_diff_refuses_unconfirmed_changes_and_never_stores_the_post_canar
             "state {state} must not preview"
         );
     }
+}
+
+fn file_change_events(f: &Fixture) -> Vec<EventEnvelope> {
+    match f
+        .orch
+        .database()
+        .replay(PROJECT, TASK, None)
+        .expect("replay")
+    {
+        ReplayOutcome::Events(page) => page
+            .events
+            .into_iter()
+            .filter(|event| event.event_type == EventType::FileChangeApplied)
+            .collect(),
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    }
+}
+
+#[test]
+fn file_change_apply_emits_one_bounded_metadata_event_and_replays_once() {
+    use std::str::FromStr;
+
+    assert_eq!(
+        EventType::from_str("file_change_applied"),
+        Ok(EventType::FileChangeApplied)
+    );
+    assert_eq!(EventType::FileChangeApplied.as_str(), "file_change_applied");
+
+    let mut f = Fixture::new();
+    f.put("src/a", b"one\n");
+    register(&mut f, "observer");
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    assert!(file_change_events(&f).is_empty());
+
+    f.apply("c1", "src/a", FileEdit::Replace(b"two\nhunter2-secret\n"))
+        .expect("apply");
+    let events = file_change_events(&f);
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    let payload = event.payload.as_object().expect("object payload");
+    let mut keys: Vec<&str> = payload.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["change_id", "kind", "rel_path", "state"]);
+    assert_eq!(event.payload["change_id"], "c1");
+    assert_eq!(event.payload["rel_path"], "src/a");
+    assert_eq!(event.payload["kind"], "replace");
+    assert_eq!(event.payload["state"], "applied");
+    let json = serde_json::to_string(&event.payload).expect("json");
+    // No file content, post content or secret canary reaches the event.
+    assert!(!json.contains("hunter2-secret"));
+    assert!(!json.contains("two"));
+    assert_eq!(
+        event.state_version,
+        f.orch
+            .database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+            .version
+    );
+
+    // A fresh Database opened from the same file still reads the stored event.
+    let fresh = Database::open_migrated(
+        f.dir.path().join("db"),
+        &f.clock,
+        &mut DeterministicRandom::new(11),
+    )
+    .expect("reopen");
+    let stored_events = match fresh.replay(PROJECT, TASK, None).expect("fresh replay") {
+        ReplayOutcome::Events(page) => page
+            .events
+            .into_iter()
+            .filter(|item| item.event_type == EventType::FileChangeApplied)
+            .collect::<Vec<_>>(),
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(stored_events.len(), 1);
+    assert_eq!(stored_events[0].payload, event.payload);
+
+    // Replay with the signed cursor: the first page carries the event once, the
+    // next cursor yields no duplicate.
+    let page = match f
+        .orch
+        .database()
+        .replay(PROJECT, TASK, None)
+        .expect("replay")
+    {
+        ReplayOutcome::Events(page) => page,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let cursor = page.next_cursor.clone().expect("cursor");
+    assert_eq!(
+        page.events
+            .iter()
+            .filter(|item| item.event_type == EventType::FileChangeApplied)
+            .count(),
+        1
+    );
+    let after = match f
+        .orch
+        .database()
+        .replay(PROJECT, TASK, Some(&cursor))
+        .expect("replay")
+    {
+        ReplayOutcome::Events(page) => page,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert!(after.events.is_empty());
+
+    // A repeated apply and a revert emit no event.
+    f.apply("c1", "src/a", FileEdit::Replace(b"two\nhunter2-secret\n"))
+        .expect("repeat");
+    f.revert("c1").expect("revert");
+    assert_eq!(file_change_events(&f).len(), 1);
+}
+
+struct PayloadMutatingRedactor {
+    inner: Redactor,
+}
+
+impl PayloadRedactor for PayloadMutatingRedactor {
+    fn redact(&self, value: &Value) -> Result<Value, RedactionError> {
+        let mut redacted = self.inner.redact(value)?;
+        if let Some(object) = redacted.as_object_mut() {
+            object.insert("extra".to_string(), json!("mutated"));
+        }
+        Ok(redacted)
+    }
+}
+
+#[test]
+fn redactor_that_changes_the_event_payload_fails_closed_before_writing() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"one\n");
+    register(&mut f, "observer");
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    let scope = f.scope();
+    let redactor = PayloadMutatingRedactor {
+        inner: Redactor::new(["hunter2-secret"]).expect("redactor"),
+    };
+    let result = f.orch.apply_file_change(
+        &f.root,
+        &scope,
+        "mutated",
+        "src/a",
+        FileEdit::Replace(b"two\n"),
+        &f.clock,
+        &redactor,
+    );
+    assert_eq!(label(result), "file_change_secret");
+    // The check runs before the file step: the state stays Intent, no event is
+    // stored and the file was never written.
+    assert_eq!(f.state("mutated"), Some(FileChangeState::Intent));
+    assert_eq!(f.get("src/a"), Some(b"one\n".to_vec()));
+    assert!(file_change_events(&f).is_empty());
+}
+
+#[test]
+fn denied_or_unwritten_file_change_emits_no_event_and_reverted_has_no_preview() {
+    let mut f = Fixture::new();
+    f.put("src/a", b"one\ntwo\n");
+    register(&mut f, "observer");
+
+    // A policy-denied apply with preview-able content leaves zero rows, zero
+    // events, the file unchanged and no diff.
+    assert_eq!(
+        label(f.apply("denied", "src/a", FileEdit::Replace(b"one\nTWO\n"))),
+        "file_change_policy_denied"
+    );
+    assert_eq!(f.state("denied"), None);
+    assert_eq!(f.get("src/a"), Some(b"one\ntwo\n".to_vec()));
+    assert!(file_change_events(&f).is_empty());
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "denied"),
+        Err(ProductDataError::NotFound)
+    );
+
+    set_override(&mut f, AutonomyScope::Project, Some("autonomous"));
+    // A path-confined refusal emits nothing.
+    assert_eq!(
+        label(f.apply("escape", "../outside", FileEdit::Create(b"x"))),
+        "file_change_path_denied"
+    );
+    assert_eq!(f.state("escape"), None);
+    assert!(file_change_events(&f).is_empty());
+
+    // A precondition refusal (create over an existing file with policy allow)
+    // records no row and emits nothing.
+    assert_eq!(
+        label(f.apply("precondition", "src/a", FileEdit::Create(b"x"))),
+        "file_change_precondition"
+    );
+    assert_eq!(f.state("precondition"), None);
+    assert_eq!(f.get("src/a"), Some(b"one\ntwo\n".to_vec()));
+    assert!(file_change_events(&f).is_empty());
+
+    // An unwritten apply (read-only parent directory) records `reverted` and
+    // emits no event.
+    f.put("src/ro", b"one\n");
+    let src = f.root.join("src");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o500)).expect("mode");
+    assert_eq!(
+        label(f.apply("unwritten", "src/ro", FileEdit::Replace(b"TWO\n"))),
+        "file_change_io"
+    );
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o700)).expect("mode");
+    assert_eq!(f.state("unwritten"), Some(FileChangeState::Reverted));
+    assert!(file_change_events(&f).is_empty());
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "unwritten"),
+        Err(ProductDataError::NotFound)
+    );
+
+    // An applied change emits once; reverting it emits no revert event and the
+    // diff route answers 404 (no preview).
+    f.apply("applied", "src/a", FileEdit::Replace(b"one\nTWO\n"))
+        .expect("apply");
+    assert_eq!(file_change_events(&f).len(), 1);
+    assert!(file_change_diff(f.orch.database(), PROJECT, TASK, "applied").is_ok());
+    f.revert("applied").expect("revert");
+    assert_eq!(file_change_events(&f).len(), 1);
+    assert_eq!(
+        file_change_diff(f.orch.database(), PROJECT, TASK, "applied"),
+        Err(ProductDataError::NotFound)
+    );
 }

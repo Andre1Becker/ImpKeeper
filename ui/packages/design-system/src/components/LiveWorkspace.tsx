@@ -58,6 +58,7 @@ import {
   fetchLivePairedSession,
   revokeLiveSession,
   fetchLiveEmergencyStopReport,
+  fetchLiveFileDiff,
   fetchLiveToolResult,
   formatLiveTimestamp,
   initialLiveStreamState,
@@ -2670,6 +2671,15 @@ export function LiveWorkspace({
                             projectId: connectedProject ?? '',
                             taskId: selectedTask.task_id,
                             seq,
+                            fetchImpl: sessionFetch,
+                          })
+                        }
+                        loadFileDiff={(changeId) =>
+                          fetchLiveFileDiff({
+                            apiBase: base,
+                            projectId: connectedProject ?? '',
+                            taskId: selectedTask.task_id,
+                            changeId,
                             fetchImpl: sessionFetch,
                           })
                         }

@@ -357,6 +357,7 @@ const TASK_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const PROJECT_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const CURSOR_TOKEN = /^[A-Za-z0-9._-]{1,512}$/;
 const APPROVAL_ID_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const CHANGE_ID_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
 const EMERGENCY_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APPROVAL_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APPROVAL_TASK_TOKEN = /^[A-Za-z0-9_.:-]{0,128}$/;
@@ -435,6 +436,10 @@ export function isLiveTaskToken(value: unknown): value is string {
 
 export function isLiveCursorToken(value: unknown): value is string {
   return typeof value === 'string' && CURSOR_TOKEN.test(value);
+}
+
+export function isLiveChangeIdToken(value: unknown): value is string {
+  return typeof value === 'string' && CHANGE_ID_TOKEN.test(value);
 }
 
 export interface LiveTaskSummary {
@@ -1385,6 +1390,207 @@ export async function fetchLiveToolResult(input: {
       ? parseLiveToolReport(value.report)
       : null;
   return report ? { ok: true, value: report } : { ok: false, label: LIVE_PAYLOAD_INVALID };
+}
+
+export const LIVE_FILE_CHANGE_EVENT_KEYS = ['change_id', 'rel_path', 'kind', 'state'] as const;
+export const LIVE_FILE_CHANGE_KINDS = ['create', 'replace', 'delete'] as const;
+export type LiveFileChangeKind = (typeof LIVE_FILE_CHANGE_KINDS)[number];
+export const LIVE_FILE_DIFF_LINE_KINDS = ['context', 'add', 'remove', 'hunk'] as const;
+export type LiveFileDiffLineKind = (typeof LIVE_FILE_DIFF_LINE_KINDS)[number];
+export const LIVE_FILE_DIFF_RESPONSE_KEYS = [
+  'contract_version',
+  'project_id',
+  'task_id',
+  'change_id',
+  'rel_path',
+  'kind',
+  'state',
+  'lines',
+  'truncated',
+] as const;
+export const LIVE_FILE_DIFF_LINE_KEYS = ['kind', 'text'] as const;
+export const LIVE_FILE_DIFF_MAX_LINES = 200;
+export const LIVE_FILE_DIFF_MAX_BYTES = 16384;
+export const LIVE_FILE_DIFF_MAX_LINE_BYTES = 512;
+
+export interface LiveFileChangeEvent {
+  change_id: string;
+  rel_path: string;
+  kind: LiveFileChangeKind;
+}
+
+export interface LiveFileDiffLine {
+  kind: LiveFileDiffLineKind;
+  text: string;
+}
+
+export interface LiveFileDiff {
+  change_id: string;
+  rel_path: string;
+  kind: LiveFileChangeKind;
+  lines: LiveFileDiffLine[];
+  truncated: boolean;
+}
+
+function isLiveRelativePath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 512) {
+    return false;
+  }
+  if (value.startsWith('/')) {
+    return false;
+  }
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (code < 32 || code === 127 || code === 0x2028 || code === 0x2029) {
+      return false;
+    }
+  }
+  return !value.split('/').some((part) => part === '' || part === '.' || part === '..');
+}
+
+/**
+ * A file-change event becomes a live diff entry only when its payload has
+ * exactly the four metadata keys, a valid change id, a known kind and the
+ * `applied` state; anything else stays a plain event row and fetches nothing.
+ */
+export function parseLiveFileChangeEvent(
+  payload: Record<string, unknown>,
+): LiveFileChangeEvent | null {
+  if (!hasExactKeys(payload, LIVE_FILE_CHANGE_EVENT_KEYS)) {
+    return null;
+  }
+  const { change_id, rel_path, kind, state } = payload;
+  if (!isLiveChangeIdToken(change_id) || state !== 'applied') {
+    return null;
+  }
+  if (
+    typeof kind !== 'string' ||
+    !(LIVE_FILE_CHANGE_KINDS as readonly string[]).includes(kind) ||
+    !isLiveRelativePath(rel_path)
+  ) {
+    return null;
+  }
+  return { change_id, rel_path, kind: kind as LiveFileChangeKind };
+}
+
+/** Strict parse of the contract-29 file-change diff response. */
+export function parseLiveFileDiff(
+  value: unknown,
+  expected: { projectId: string; taskId: string; changeId: string },
+): LiveFileDiff | null {
+  if (!isRecord(value) || !hasExactKeys(value, LIVE_FILE_DIFF_RESPONSE_KEYS)) {
+    return null;
+  }
+  if (
+    value.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION ||
+    value.project_id !== expected.projectId ||
+    value.task_id !== expected.taskId ||
+    value.change_id !== expected.changeId ||
+    value.state !== 'applied' ||
+    typeof value.kind !== 'string' ||
+    !(LIVE_FILE_CHANGE_KINDS as readonly string[]).includes(value.kind) ||
+    !isLiveRelativePath(value.rel_path) ||
+    typeof value.truncated !== 'boolean' ||
+    !Array.isArray(value.lines) ||
+    value.lines.length > LIVE_FILE_DIFF_MAX_LINES
+  ) {
+    return null;
+  }
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  const lines: LiveFileDiffLine[] = [];
+  for (const line of value.lines) {
+    if (!isRecord(line) || !hasExactKeys(line, LIVE_FILE_DIFF_LINE_KEYS)) {
+      return null;
+    }
+    const { kind, text } = line;
+    if (
+      typeof kind !== 'string' ||
+      !(LIVE_FILE_DIFF_LINE_KINDS as readonly string[]).includes(kind) ||
+      typeof text !== 'string'
+    ) {
+      return null;
+    }
+    const length = encoder.encode(text).length;
+    bytes += length;
+    if (length > LIVE_FILE_DIFF_MAX_LINE_BYTES || bytes > LIVE_FILE_DIFF_MAX_BYTES) {
+      return null;
+    }
+    lines.push({ kind: kind as LiveFileDiffLineKind, text });
+  }
+  return {
+    change_id: value.change_id,
+    rel_path: value.rel_path,
+    kind: value.kind as LiveFileChangeKind,
+    lines,
+    truncated: value.truncated,
+  };
+}
+
+/**
+ * Reads the bounded redacted diff of one applied file change from the
+ * contract-29 route. One request, never retried; `404 not_found` stays a
+ * refusal so a denied, unconfirmed or reverted change renders no preview.
+ */
+export async function fetchLiveFileDiff(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  changeId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveFileDiff>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveTaskToken(input.taskId) ||
+    !isLiveChangeIdToken(input.changeId)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), LIVE_TOOL_RESULT_TIMEOUT_MS);
+  let response: Response;
+  let body: JsonBodyResult;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(
+        base.value,
+        `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/file-changes/${input.changeId}/diff`,
+      ),
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: abort.signal,
+      },
+    );
+    body = await readJsonBody(response);
+  } catch {
+    return { ok: false, label: 'network_error' };
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (abort.signal.aborted) {
+    return { ok: false, label: 'network_error' };
+  }
+  if (!body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!response.ok) {
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    return mapped.ok && mapped.value.kind !== 'resync'
+      ? { ok: false, label: mapped.value.error }
+      : { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const diff = parseLiveFileDiff(body.value, {
+    projectId: input.projectId,
+    taskId: input.taskId,
+    changeId: input.changeId,
+  });
+  return diff ? { ok: true, value: diff } : { ok: false, label: LIVE_PAYLOAD_INVALID };
 }
 
 async function readJsonBody(response: Response): Promise<JsonBodyResult> {

@@ -146,6 +146,7 @@ function memoryStorage() {
 function apiHarness(
   streamFactory: (call: Call, streamCalls: number) => unknown,
   resultFactory?: (seq: number) => unknown,
+  fileDiffFactory?: (changeId: string) => unknown,
 ) {
   const calls: Call[] = [];
   let streamCalls = 0;
@@ -169,6 +170,10 @@ function apiHarness(
         ...(golden.task_list as Record<string, unknown>),
         project_id: tasks[1]!,
       });
+    }
+    const diff = url.match(/\/file-changes\/([^/]+)\/diff$/);
+    if (diff && fileDiffFactory) {
+      return fileDiffFactory(diff[1]!);
     }
     const result = url.match(/\/results\/(\d+)$/);
     if (result && resultFactory) {
@@ -5825,13 +5830,20 @@ describe('live stream anchoring', () => {
     return { response, push, drop };
   }
 
-  async function renderStream(resultFactory?: (seq: number) => unknown) {
+  async function renderStream(
+    resultFactory?: (seq: number) => unknown,
+    fileDiffFactory?: (changeId: string) => unknown,
+  ) {
     const streams: Array<ReturnType<typeof openStream>> = [];
-    const { calls, fetchImpl } = apiHarness(() => {
-      const stream = openStream();
-      streams.push(stream);
-      return stream.response;
-    }, resultFactory);
+    const { calls, fetchImpl } = apiHarness(
+      () => {
+        const stream = openStream();
+        streams.push(stream);
+        return stream.response;
+      },
+      resultFactory,
+      fileDiffFactory,
+    );
     render(
       <LiveWorkspace
         storage={memoryStorage()}
@@ -6125,6 +6137,175 @@ describe('live stream anchoring', () => {
     await settle();
     await streams[1]!.push(frame(1) + frame(2) + frame(3) + effects);
     expect(rows().slice(3)).toEqual(['live-effect-4', 'live-effect-5', 'live-effect-6']);
+  });
+
+  const fileChange = (
+    seq: number,
+    payload: Record<string, unknown> = {
+      change_id: 'c1',
+      rel_path: 'src/a.txt',
+      kind: 'replace',
+      state: 'applied',
+    },
+  ) => frame(seq, golden.task_id, 'file_change_applied', payload);
+  const fileDiffBody = (changeId = 'c1', lines?: unknown[]) => ({
+    contract_version: 35,
+    project_id: golden.project_id,
+    task_id: golden.task_id,
+    change_id: changeId,
+    rel_path: 'src/a.txt',
+    kind: 'replace',
+    state: 'applied',
+    lines: lines ?? [
+      { kind: 'hunk', text: '@@ -1,2 +1,2 @@' },
+      { kind: 'context', text: 'one' },
+      { kind: 'remove', text: 'two' },
+      { kind: 'add', text: 'TWO' },
+    ],
+    truncated: false,
+  });
+  const fileEntry = (seq: number) => screen.getByTestId(`live-file-change-${seq}`);
+  const fileToggle = (seq: number) => within(fileEntry(seq)).getByRole('button');
+  const diffOf = (seq: number) => within(fileEntry(seq)).getByTestId('live-file-diff');
+  const diffRequests = (streams: { calls: Call[] }) =>
+    streams.calls.filter((call) => call.url.includes('/file-changes/'));
+
+  it('loads the bounded diff on open and renders it once as text', async () => {
+    let finish: (response: unknown) => void = () => {};
+    const streams = await renderStream(
+      undefined,
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    await streams[0]!.push(fileChange(4));
+    expect(fileEntry(4).textContent).toBe('#4File change applied');
+    expect(fileToggle(4).getAttribute('aria-expanded')).toBe('false');
+    expect(diffRequests(streams)).toHaveLength(0);
+
+    fireEvent.click(fileToggle(4));
+    await settle();
+    expect(fileToggle(4).getAttribute('aria-expanded')).toBe('true');
+    expect(diffOf(4).textContent).toBe('Loading diff…');
+    finish(
+      jsonResponse(200, {
+        ...fileDiffBody('c1', [
+          { kind: 'hunk', text: '@@ -1,2 +1,2 @@' },
+          { kind: 'context', text: 'one' },
+          { kind: 'remove', text: 'two' },
+          { kind: 'add', text: '<img src=x>' },
+        ]),
+        truncated: true,
+      }),
+    );
+    await settle();
+    expect(diffOf(4).textContent).toContain('src/a.txt · replace · truncated');
+    const lines = [...diffOf(4).querySelectorAll('li')].map((line) => [
+      line.getAttribute('data-kind'),
+      line.textContent,
+    ]);
+    expect(lines).toEqual([
+      ['hunk', '@@ -1,2 +1,2 @@'],
+      ['context', 'one'],
+      ['remove', 'two'],
+      ['add', '<img src=x>'],
+    ]);
+    expect(diffOf(4).querySelector('img')).toBeNull();
+    expect(streams.calls.slice(-1).map((call) => [call.init.method, call.url])).toEqual([
+      ['GET', `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/file-changes/c1/diff`],
+    ]);
+    expect(streams.calls.at(-1)!.init.credentials).toBe('same-origin');
+
+    fireEvent.click(fileToggle(4));
+    fireEvent.click(fileToggle(4));
+    await settle();
+    expect(diffRequests(streams)).toHaveLength(1);
+  });
+
+  it('renders no preview for a reverted or refused change and no entry button for a malformed payload', async () => {
+    const streams = await renderStream(undefined, (changeId) =>
+      changeId === 'reverted'
+        ? jsonResponse(404, { error: 'not_found' })
+        : jsonResponse(409, { error: 'result_unsupported' }),
+    );
+    await streams[0]!.push(
+      fileChange(4, {
+        change_id: 'reverted',
+        rel_path: 'src/a.txt',
+        kind: 'replace',
+        state: 'applied',
+      }) +
+        fileChange(5, {
+          change_id: 'diverged',
+          rel_path: 'src/b.txt',
+          kind: 'delete',
+          state: 'applied',
+        }),
+    );
+    fireEvent.click(fileToggle(4));
+    fireEvent.click(fileToggle(5));
+    await settle();
+    expect(diffOf(4).textContent).toBe('No preview available.');
+    expect(diffOf(4).querySelector('ol')).toBeNull();
+    expect(diffOf(5).textContent).toBe('This diff cannot be shown here.');
+    expect(diffOf(5).querySelector('ol')).toBeNull();
+    expect(diffRequests(streams)).toHaveLength(2);
+
+    const before = diffRequests(streams).length;
+    await streams[0]!.push(
+      fileChange(6, {
+        change_id: 'c6',
+        rel_path: 'src/a.txt',
+        kind: 'replace',
+        state: 'reverted',
+      }) +
+        fileChange(7, {
+          change_id: 'c7',
+          rel_path: 'src/a.txt',
+          kind: 'replace',
+          state: 'applied',
+          extra: true,
+        }) +
+        fileChange(8, {
+          change_id: 'c8',
+          rel_path: '../escape',
+          kind: 'replace',
+          state: 'applied',
+        }),
+    );
+    expect(rows().slice(-3)).toEqual(['live-event-6', 'live-event-7', 'live-event-8']);
+    expect(within(list()).queryAllByRole('button')).toHaveLength(2);
+    await settle();
+    expect(diffRequests(streams)).toHaveLength(before);
+  });
+
+  it('fails closed on a refused diff load and retries only after closing and reopening', async () => {
+    let attempts = 0;
+    const streams = await renderStream(undefined, (changeId) => {
+      attempts += 1;
+      return attempts === 1
+        ? jsonResponse(503, { error: 'source_unavailable' })
+        : jsonResponse(200, fileDiffBody(changeId));
+    });
+    await streams[0]!.push(fileChange(4));
+    fireEvent.click(fileToggle(4));
+    await settle();
+    expect(diffOf(4).textContent).toMatch(/^Diff not loaded: .*open the entry to try again\.$/);
+    expect(attempts).toBe(1);
+
+    fireEvent.click(fileToggle(4));
+    fireEvent.click(fileToggle(4));
+    await settle();
+    expect(attempts).toBe(2);
+    expect(diffOf(4).textContent).toContain('@@ -1,2 +1,2 @@');
+
+    cleanup();
+    const invalid = await renderStream(undefined, () => jsonResponse(200, { wrong: true }));
+    await invalid[0]!.push(fileChange(4));
+    fireEvent.click(fileToggle(4));
+    await settle();
+    expect(diffOf(4).textContent).toBe(
+      'Diff not loaded: Unexpected product API response. Close and open the entry to try again.',
+    );
+    expect(diffOf(4).querySelector('ol')).toBeNull();
   });
 });
 
