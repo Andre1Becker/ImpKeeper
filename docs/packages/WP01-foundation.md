@@ -18,5 +18,5 @@
 - [Slice 17 — doctor report route (beta S6), accepted](evidence/WP01/records-08.md)
 - [Q6 — opt-in local maintainability report](evidence/WP01/records-09.md)
 - [Result — U10 read-only doctor checks for extension integrity, FTS5, workers/MCP and asset compatibility with per-item gap analysis (beta U10 partial accepted; fixture evidence; doctor checks 14–17 delivered per doctor contract v1 and ADR 0217; asset version binding, package digest and record-only boundaries open)](evidence/WP01/records-10.md)
-- [Slice 18 — task-bound shell dispatch applies the effective project/profile autonomy (beta S4 continued, partial accepted; no production caller yet)](evidence/WP01/records-11.md)
+- [Slice 18 — task-bound shell dispatch applies the effective project/profile autonomy (beta S4 continued, partial accepted; later reached by the beta B3 headless `impkeeper task-dispatch shell` production caller, [WP04 records-05](evidence/WP04/records-05.md); no runner/serve/chat caller yet)](evidence/WP01/records-11.md)
 - [Evidence by topic](evidence/WP01-foundation-slices.md)

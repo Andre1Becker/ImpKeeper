@@ -1,6 +1,6 @@
 # WP04 — Runtime and tools
 
-- Status: Complete (fixture scope). Open remainder: Real toolchain execution beyond fixtures; WP05 integration for dispatch paths other than the runner and service loop, including steering invalidation checks (runner path ADR 0140/0141, task-bound extension, MCP and shell calls ADR 0198, both fixture-backed; the three task-bound gate methods have no production caller yet); live smoke evidence. The full status history and per-slice evidence are in the [slice evidence](evidence/WP04/evidence-01.md#status-history).
+- Status: Complete (fixture scope). Open remainder: Real toolchain execution beyond fixtures; WP05 integration for dispatch paths other than the runner and service loop, including steering invalidation checks (runner path ADR 0140/0141, task-bound extension, MCP and shell calls ADR 0198, both fixture-backed; the three task-bound gate methods have a headless CLI production caller, [records-05](evidence/WP04/records-05.md), while no runner tool loop, product API or UI caller uses them yet); live smoke evidence. The full status history and per-slice evidence are in the [slice evidence](evidence/WP04/evidence-01.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the tool dispatch and data-flow boundary before close-out
 

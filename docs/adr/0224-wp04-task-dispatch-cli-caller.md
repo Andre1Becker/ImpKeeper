@@ -1,6 +1,6 @@
 # ADR 0224 — Headless CLI production caller for task-bound tool dispatch
 
-- Status: proposed (standing owner approval for beta B3 continued, slice 2 of batch 22)
+- Status: accepted partial (standing owner approval, 2027-01-01; implementation `0875085c`, review-fix `ebf5ef93`, CI run [53134101465](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53134101465) on `ebf5ef93`; beta B3 stays partial/continued)
 - Decision scope: WP04 lead with WP05; beta B3 continuation; orchestrator contract 57; SQLite schema 51, product API 35 and interface contract 71 unchanged; no migration, route, event type or new crate
 
 ## Context
@@ -15,7 +15,9 @@ The product has no runner tool loop that dispatches shell, extension worker or e
 - The caller opens the state database like the other CLI commands and opens the durable approval store over the same database for approval references (`--approval-id` for shell, `--approval-ref` for extension worker/MCP). The shell command exposes no profile flag: it passes `Profile::Autonomous` in the ignored `ShellConfig.profile` slot of `run_task_shell`, so the stored effective autonomy level remains the sole authority and cannot be widened.
 - An optional `--impact-budget <json>` validates and configures the project host policy exactly like `serve --impact-budget`, so over-budget parking and the approved one-time replay refusal are reachable without a library host.
 - The host supplies the sandboxed executables and roots (`--worker-program`/`--project-root`, `--mcp-program`/`--mcp-arg` for stdio, or loopback `--mcp-endpoint http://127.0.0.1:<port>/<path>` with a small loopback HTTP POST client). The CLI never picks a command, program or remote host itself; non-loopback endpoints are refused. The shell allowlist, policy evaluation, approval revalidation, impact admission and every gate label stay in the existing boundaries.
-- Refusals exit non-zero with `error: task-dispatch refused: <fixed label>` and print no partial result; success prints fixed-key JSON (`ShellReport` or a bounded record with outcome, reason, digests, sizes and worker/MCP metadata).
+- Refusals exit non-zero with `error: task-dispatch refused: <fixed label>` and print no partial result; success prints fixed-key JSON (`ShellReport` or a bounded record with outcome, reason, digests, sizes and worker/MCP metadata). A shell `Waiting` outcome whose wait reason is `approval` maps to `approval_required`.
+- Caller-authority trust assumptions and limits: `--isolation-satisfied` is an unattested trusted-host assertion (defaults false), `--risk` is caller-declared (only fixture-allowlisted commands pass the shell allowlist) and `--outside-probe` is the fixture shell-worker protocol argument. A missing approval id is passed to the gate as the request's declared scope, so emergency stop, lease and steering labels keep precedence over `approval_invalid` and no action id is consumed. The state database opens and migrates before `--impact-budget` is validated, like the other CLI commands; extension worker and MCP dispatch pass `broker: None` so a credentialed extension resolves `credential_unavailable`; the CLI passes an empty redactor.
+- The loopback HTTP MCP client emits exactly one `Host` header and bounds responses to `MAX_MCP_MESSAGE_BYTES`.
 
 ## Consequences
 

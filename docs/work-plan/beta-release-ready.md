@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next action: [B3 remainder](beta-dispatch.md) headless CLI production caller for the three task-bound dispatch calls (extension worker, extension MCP, task-bound shell) — [proposal](../packages/evidence/WP04/records-05.md); [S4](beta-chat-setup.md) is partial/continued with fixture evidence ([record](../packages/evidence/WP01/records-11.md)), and U2 file-change diff replay is accepted partial ([record](../packages/evidence/WP04/records-04.md)) with its limits open.
+**Linux beta: not ready.** Next action: [B3 remainder](beta-dispatch.md) remaining ungated tool paths (slice 3: file changes, MCP health check, browser, dry-run, workflow and unbound shell); the [headless task-dispatch caller](../packages/evidence/WP04/records-05.md) is accepted partial for the three task-bound calls, [S4](beta-chat-setup.md) is partial/continued with fixture evidence ([record](../packages/evidence/WP01/records-11.md)), and U2 file-change diff replay is accepted partial ([record](../packages/evidence/WP04/records-04.md)) with its limits open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
