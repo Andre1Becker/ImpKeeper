@@ -121,8 +121,10 @@ pub use error::StorageError;
 pub use eta::{
     ETA_ROUNDING_SECONDS, ETA_SCHEMA_REASON, EtaAgentHint, EtaBoundDraft, EtaScope, EtaSource,
     EtaStage, EtaValue, MAX_AGENT_ESTIMATE_SECONDS, MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY,
-    MAX_ETA_MODEL_CHARS, MAX_ETA_SLOT_CHARS, round_eta_to_5_min, validate_eta_model,
+    MAX_ETA_MODEL_CHARS, MAX_ETA_SLOT_CHARS, eta_value_valid, round_eta_to_5_min,
+    validate_eta_model,
 };
+pub use eta_history::MIN_ETA_HISTORY_SAMPLES;
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,

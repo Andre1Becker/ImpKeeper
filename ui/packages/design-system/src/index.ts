@@ -15,6 +15,8 @@ export * from './live-quota';
 export * from './components/LiveQuotaUsage';
 export * from './live-analytics';
 export * from './components/LiveAnalytics';
+export * from './live-eta';
+export * from './components/LiveEta';
 export * from './live-recommendation';
 export * from './components/LiveRecommendation';
 export * from './live-registry';

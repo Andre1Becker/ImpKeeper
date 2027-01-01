@@ -53,11 +53,14 @@ use impkeeper_storage::FileChange;
 use impkeeper_storage::FileChangeKind;
 use impkeeper_storage::FileChangeState;
 use impkeeper_storage::MAX_FILE_CHANGE_BYTES;
+use impkeeper_storage::MIN_ETA_HISTORY_SAMPLES;
 use impkeeper_storage::RouteScopeSettingDraft;
 use impkeeper_storage::db::{ReplayOutcome, Task};
 use impkeeper_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use impkeeper_storage::error::StorageError;
-use impkeeper_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
+use impkeeper_storage::eta::{
+    EtaValue, MAX_AGENT_ESTIMATE_SECONDS, MAX_ETA_HISTORY, validate_eta_model,
+};
 use impkeeper_storage::orchestrator::SteerUpdate;
 use impkeeper_storage::quota::QuotaSnapshot;
 use impkeeper_storage::registry::{AgentProfileDraft, RegistryError};
@@ -75,7 +78,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 32;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 33;
 /// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
 /// the live lock state only, never a credential, passphrase or vault path.
 pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
@@ -984,6 +987,54 @@ pub const PRODUCT_RECOMMENDATION_RECORD_KEYS: [&str; 17] = [
 pub const PRODUCT_RECOMMENDATION_EFFORT_LABELS: [&str; 6] =
     ["minimal", "low", "medium", "high", "extra_high", "adaptive"];
 
+/// Contract-version-33 project task ETA read route bounds and exact key sets
+/// ([ADR 0219](../adr/0219-wp13-eta-read-route.md)): the accepted
+/// ETA-contract-2 `EtaValue` is served verbatim as the task-scope value and the
+/// bounded history rows.
+pub const PRODUCT_TASK_ETA_RESPONSE_KEYS: [&str; 5] = [
+    "contract_version",
+    "project_id",
+    "task_id",
+    "eta",
+    "history",
+];
+/// Exact keys of the ETA-contract-2 `EtaValue` read-model row.
+pub const PRODUCT_TASK_ETA_VALUE_KEYS: [&str; 14] = [
+    "project_id",
+    "task_id",
+    "scope",
+    "scope_ref",
+    "source",
+    "computed_at",
+    "estimated_at",
+    "rounded_estimated_at",
+    "remaining_seconds",
+    "earliest_at",
+    "latest_at",
+    "coarse_stage",
+    "agent_hint",
+    "sample_size",
+];
+/// Exact keys of the advisory `agent_hint` object.
+pub const PRODUCT_TASK_ETA_HINT_KEYS: [&str; 3] = ["remaining_seconds", "model", "attempt"];
+/// Maximum history rows served by the ETA read route, bound to
+/// `MAX_ETA_HISTORY` in the storage read model.
+pub const PRODUCT_TASK_ETA_HISTORY_LIMIT: usize = MAX_ETA_HISTORY;
+/// Minimum historical sample size the ETA read model accepts, bound to
+/// `MIN_ETA_HISTORY_SAMPLES` in the storage read model.
+pub const PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES: usize = MIN_ETA_HISTORY_SAMPLES;
+/// Maximum timestamp or remaining value served by the ETA read route, mirroring
+/// the UI displayable unix-second bound (`ETA_MAX_DISPLAY_SECONDS`).
+pub const PRODUCT_TASK_ETA_UNIX_SECONDS_MAX: i64 = 8_640_000_000_000;
+
+/// Contract-version-33 project task ETA read model: the task-scope `EtaValue`
+/// and at most `PRODUCT_TASK_ETA_HISTORY_LIMIT` recorded rows oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductTaskEta {
+    pub eta: EtaValue,
+    pub history: Vec<EtaValue>,
+}
+
 /// Contract-version-10 project quota-usage listing bounds and exact key sets.
 /// The listing is capped at `PRODUCT_QUOTA_USAGE_LIMIT = 256` latest snapshot
 /// rows (one per `(scope, scope_ref, window)`) in ascending
@@ -1661,6 +1712,16 @@ pub trait ProductDataSource: Send + Sync {
     ) -> Result<AnalyticsReadModel, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+    /// Contract-version-33 project task ETA read model (ETA contract version 2)
+    /// over one project and task. A source without ETA data answers
+    /// `Unavailable`; the model is never reshaped.
+    fn task_eta(
+        &self,
+        _project_id: &str,
+        _task_id: &str,
+    ) -> Result<ProductTaskEta, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
 }
 
 /// Quota state of one preview request candidate: the Q29 label/value rule
@@ -2131,6 +2192,21 @@ impl ProductDataSource for StorageProductData {
         let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
         db.project_analytics_read_model(request)
             .map_err(map_storage_error)
+    }
+
+    fn task_eta(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<ProductTaskEta, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let eta = db
+            .task_eta(project_id, task_id)
+            .map_err(map_storage_error)?;
+        let history = db
+            .list_eta_history(project_id, task_id)
+            .map_err(map_storage_error)?;
+        Ok(ProductTaskEta { eta, history })
     }
 }
 

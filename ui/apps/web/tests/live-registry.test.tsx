@@ -47,16 +47,16 @@ function open(answer: (call: Call) => unknown = () => undefined) {
     }
     if (init.method === 'POST') {
       return url.endsWith('/projects')
-        ? reply(201, { contract_version: 32, project: project('delta') })
-        : reply(201, { contract_version: 32, agent_profile: profile });
+        ? reply(201, { contract_version: 33, project: project('delta') })
+        : reply(201, { contract_version: 33, agent_profile: profile });
     }
     return url.endsWith('/projects')
       ? reply(200, {
-          contract_version: 32,
+          contract_version: 33,
           projects: [project('alpha'), project('beta'), project('gamma')],
           truncated: false,
         })
-      : reply(200, { contract_version: 32, agent_profiles: [profile], truncated: false });
+      : reply(200, { contract_version: 33, agent_profiles: [profile], truncated: false });
   }) as unknown as typeof fetch;
   render(
     <LiveRegistry
@@ -139,7 +139,7 @@ describe('live projects and agent profiles', () => {
     for (const bad of [missing, { ...missing, indexing: { include: [1], exclude: [] } }]) {
       open((call) =>
         call.url.endsWith('/projects')
-          ? reply(200, { contract_version: 32, projects: [bad], truncated: false })
+          ? reply(200, { contract_version: 33, projects: [bad], truncated: false })
           : undefined,
       );
       await click('live-registry-load');

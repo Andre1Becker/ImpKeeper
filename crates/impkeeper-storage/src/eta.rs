@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::db::{Database, insert_event_row_tx, load_task};
 use crate::error::StorageError;
-use crate::eta_history::{active_work, history_stats};
+use crate::eta_history::{MIN_ETA_HISTORY_SAMPLES, active_work, history_stats};
 use crate::orchestrator::table_exists;
 
 pub const ETA_SCHEMA_REASON: &str = "eta_schema";
@@ -297,6 +297,101 @@ pub fn round_eta_to_5_min(value: i64) -> i64 {
 
 pub fn validate_eta_model(model: &str) -> bool {
     is_eta_token(model, MAX_ETA_MODEL_CHARS)
+}
+
+/// Fail-closed shape, bound and derived-value validation of one `EtaValue`
+/// read-model row, shared by the read routes that serve the stored value
+/// verbatim. The scope/reference shape, the bounded displayable times, the
+/// source-specific null and derived-value rules and the bounded advisory
+/// agent hint are checked here; the caller still checks the `project_id` and
+/// `task_id` echoes against the request, because the storage readers already
+/// scope every query to them.
+pub fn eta_value_valid(value: &EtaValue, max_unix_seconds: i64) -> bool {
+    let scope_ok = match value.scope {
+        EtaScope::Task => value.scope_ref.is_empty(),
+        EtaScope::Attempt => {
+            !value.scope_ref.is_empty()
+                && value.scope_ref.bytes().all(|b| b.is_ascii_digit())
+                && (!value.scope_ref.starts_with('0') || value.scope_ref == "0")
+                && value.scope_ref.parse::<u32>().is_ok()
+        }
+        EtaScope::Slot => is_eta_token(&value.scope_ref, MAX_ETA_SLOT_CHARS),
+    };
+    if !scope_ok {
+        return false;
+    }
+    let in_bound = |v: i64| (0..=max_unix_seconds).contains(&v);
+    if !in_bound(value.computed_at)
+        || value.estimated_at.is_some_and(|v| !in_bound(v))
+        || value.rounded_estimated_at.is_some_and(|v| !in_bound(v))
+        || value.remaining_seconds.is_some_and(|v| !in_bound(v))
+        || value.earliest_at.is_some_and(|v| !in_bound(v))
+        || value.latest_at.is_some_and(|v| !in_bound(v))
+    {
+        return false;
+    }
+    if value.sample_size == Some(0) {
+        return false;
+    }
+    if let Some(hint) = value.agent_hint.as_ref()
+        && (!(1..=MAX_AGENT_ESTIMATE_SECONDS).contains(&hint.remaining_seconds)
+            || !validate_eta_model(&hint.model))
+    {
+        return false;
+    }
+    match value.source {
+        EtaSource::Unknown | EtaSource::AgentEstimate => {
+            if value.estimated_at.is_some()
+                || value.rounded_estimated_at.is_some()
+                || value.remaining_seconds.is_some()
+                || value.earliest_at.is_some()
+                || value.latest_at.is_some()
+                || value.coarse_stage != EtaStage::Unknown
+                || value.sample_size.is_some()
+            {
+                return false;
+            }
+            if value.source == EtaSource::AgentEstimate && value.agent_hint.is_none() {
+                return false;
+            }
+        }
+        EtaSource::Deadline | EtaSource::Historical => {
+            let (Some(estimated_at), Some(rounded), Some(remaining)) = (
+                value.estimated_at,
+                value.rounded_estimated_at,
+                value.remaining_seconds,
+            ) else {
+                return false;
+            };
+            if rounded != round_eta_to_5_min(estimated_at)
+                || remaining != (estimated_at - value.computed_at).max(0)
+                || value.coarse_stage != EtaStage::from_remaining(Some(remaining))
+            {
+                return false;
+            }
+            if value.source == EtaSource::Deadline {
+                if value.earliest_at.is_some()
+                    || value.latest_at != Some(estimated_at)
+                    || value.sample_size.is_some()
+                {
+                    return false;
+                }
+            } else {
+                let (Some(earliest), Some(latest), Some(samples)) =
+                    (value.earliest_at, value.latest_at, value.sample_size)
+                else {
+                    return false;
+                };
+                if earliest > estimated_at
+                    || latest < estimated_at
+                    || samples < MIN_ETA_HISTORY_SAMPLES as u32
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn is_eta_token(value: &str, max_chars: usize) -> bool {

@@ -58,7 +58,9 @@ use crate::product_api::{
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
     PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
     PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_SETUP_KEYS,
-    PRODUCT_SETUP_REVIEW_KEYS, PRODUCT_SETUP_WRITE_KEYS, PRODUCT_TASK_ID_MAX_BYTES,
+    PRODUCT_SETUP_REVIEW_KEYS, PRODUCT_SETUP_WRITE_KEYS, PRODUCT_TASK_ETA_HINT_KEYS,
+    PRODUCT_TASK_ETA_HISTORY_LIMIT, PRODUCT_TASK_ETA_RESPONSE_KEYS,
+    PRODUCT_TASK_ETA_UNIX_SECONDS_MAX, PRODUCT_TASK_ETA_VALUE_KEYS, PRODUCT_TASK_ID_MAX_BYTES,
     PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_VAULT_MAX_PASSPHRASE_BYTES,
     PRODUCT_VAULT_RESPONSE_KEYS, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval,
     ProductApprovalDecision, ProductApprovalDecisionRequest, ProductApprovalError,
@@ -68,8 +70,8 @@ use crate::product_api::{
     ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList,
     ProductRecommendationPreviewRequest, ProductRecommendationSource, ProductReplay,
     ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSetupSource,
-    ProductSteerUpdate, ProductTask, ProductVaultSource, RegistryCollection, has_exact_keys,
-    passes_redaction, pin_change_approval_scope, product_doctor_body,
+    ProductSteerUpdate, ProductTask, ProductTaskEta, ProductVaultSource, RegistryCollection,
+    has_exact_keys, passes_redaction, pin_change_approval_scope, product_doctor_body,
     product_recommendation_preview_valid, valid_product_goal,
 };
 
@@ -1340,6 +1342,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
             | ["api", "v1", "projects", _, "tasks", _, "results", _]
+            | ["api", "v1", "projects", _, "tasks", _, "eta"]
             | [
                 "api",
                 "v1",
@@ -2227,6 +2230,14 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
             return handle_product_list_tasks(shared, auth, project_id, path);
         }
         return handle_product_get_task(shared, auth, project_id, segments[5], path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.len() == 7
+        && segments[4] == "tasks"
+        && segments[6] == "eta"
+    {
+        return handle_product_task_eta(shared, request, auth, project_id, segments[5], path);
     }
     if shared.product.is_some()
         && request.method == "GET"
@@ -4501,6 +4512,125 @@ fn product_analytics_response(
         );
     }
     HttpResponse::json(200, body)
+}
+
+/// Contract-version-33 project task ETA read: owner session, empty query,
+/// project- and task-scoped ETA read model served verbatim. Allowed reads are
+/// not audited; refusals and failures are metadata-only blocked audit rows.
+fn handle_product_task_eta(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match product.task_eta(project_id, task_id) {
+        Ok(report) => product_task_eta_response(shared, auth, project_id, task_id, path, report),
+        Err(error) => product_error_response(shared, auth, project_id, path, &error),
+    }
+}
+
+fn product_task_eta_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    path: &str,
+    report: ProductTaskEta,
+) -> HttpResponse {
+    let eta_value = serde_json::to_value(&report.eta).unwrap_or(Value::Null);
+    let history_values: Vec<Value> = report
+        .history
+        .iter()
+        .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+        .collect();
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "task_id": task_id,
+        "eta": eta_value,
+        "history": history_values,
+    });
+    let rows_ok = product_task_eta_value_ok(&report.eta, project_id, task_id)
+        && report.eta.scope == impkeeper_storage::EtaScope::Task
+        && report.eta.scope_ref.is_empty()
+        && report.history.len() <= PRODUCT_TASK_ETA_HISTORY_LIMIT
+        && report
+            .history
+            .iter()
+            .all(|row| product_task_eta_value_ok(row, project_id, task_id));
+    let shapes_ok = rows_ok
+        && has_exact_keys(&body, &PRODUCT_TASK_ETA_RESPONSE_KEYS)
+        && body.get("eta").is_some_and(product_task_eta_json_ok)
+        && body
+            .get("history")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().all(product_task_eta_json_ok));
+    if !shapes_ok || !passes_redaction(&shared.redactor, &body) {
+        return product_error_response(
+            shared,
+            auth,
+            project_id,
+            path,
+            &ProductDataError::Unavailable,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// Exact key set of one serialized ETA row and its advisory hint object.
+fn product_task_eta_json_ok(value: &Value) -> bool {
+    has_exact_keys(value, &PRODUCT_TASK_ETA_VALUE_KEYS)
+        && value
+            .get("agent_hint")
+            .is_some_and(|hint| hint.is_null() || has_exact_keys(hint, &PRODUCT_TASK_ETA_HINT_KEYS))
+}
+
+/// Fail-closed shape and value validation of one ETA read-model row: the
+/// project and task echoes plus the shared storage read-model validator
+/// ([`impkeeper_storage::eta_value_valid`]) with the route's displayable
+/// unix-second bound.
+fn product_task_eta_value_ok(
+    value: &impkeeper_storage::EtaValue,
+    project_id: &str,
+    task_id: &str,
+) -> bool {
+    value.project_id == project_id
+        && value.task_id == task_id
+        && impkeeper_storage::eta_value_valid(value, PRODUCT_TASK_ETA_UNIX_SECONDS_MAX)
 }
 
 /// Contract-version-32 project recommendation preview: owner session, empty
@@ -7988,14 +8118,15 @@ mod tests {
             PRODUCT_RESULT_MAX_BYTES, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
             PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
             PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
-            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-            PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecisionRequest,
-            ProductApprovalError, ProductApprovalPage, ProductApprovalSource,
-            ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
-            ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
-            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRecommendationError,
-            ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
-            StorageProductData, pin_change_approval_scope,
+            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES,
+            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
+            ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
+            ProductApprovalPage, ProductApprovalSource, ProductEmergencyHaltedTask,
+            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
+            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
+            ProductQuotaUsageList, ProductRecommendationError, ProductRouteScopeList,
+            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
+            pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -13128,6 +13259,573 @@ mod tests {
             counting_server.shutdown();
         }
 
+        #[test]
+        fn product_api_task_eta_is_owner_task_scoped_and_redacted() {
+            use crate::product_api::ProductTaskEta;
+            use impkeeper_storage::{EtaBoundDraft, EtaScope, EtaSource, EtaStage};
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("task-eta.sqlite");
+            let empty = Redactor::empty();
+            let mut writer = open_writer(&clock, &db_path, 151);
+            for (project, task) in [
+                ("project-a", "task-eta"),
+                ("project-a", "task-unknown"),
+                ("project-b", "foreign-canary-task"),
+            ] {
+                writer
+                    .create_task(project, task, clock.as_ref(), &empty)
+                    .expect("create task");
+            }
+            fn eta_bound<'a>(project: &'a str, task: &'a str, deadline: i64) -> EtaBoundDraft<'a> {
+                EtaBoundDraft {
+                    project_id: project,
+                    task_id: task,
+                    scope: "task",
+                    slot: "",
+                    deadline_at: Some(deadline),
+                    time_budget_seconds: None,
+                }
+            }
+            writer
+                .set_eta_bound(
+                    eta_bound("project-a", "task-eta", NOW + 3600),
+                    clock.as_ref(),
+                    &empty,
+                )
+                .expect("first eta bound");
+            writer
+                .set_eta_bound(
+                    eta_bound("project-a", "task-eta", NOW + 7200),
+                    clock.as_ref(),
+                    &empty,
+                )
+                .expect("second eta bound");
+            writer
+                .set_eta_bound(
+                    eta_bound("project-b", "foreign-canary-task", NOW + 5400),
+                    clock.as_ref(),
+                    &empty,
+                )
+                .expect("foreign eta bound");
+            drop(writer);
+            // Remove the creation-time row so the unbounded task exercises the
+            // synthesized unknown row of the read model.
+            {
+                let conn = rusqlite::Connection::open(&db_path).expect("fixture db");
+                conn.execute(
+                    "DELETE FROM eta_values WHERE project_id = 'project-a' AND task_id = 'task-unknown'",
+                    [],
+                )
+                .expect("delete unknown rows");
+            }
+
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+            let route = |task: &str| format!("/api/v1/projects/project-a/tasks/{task}/eta");
+            let auth_failure_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'auth_failure'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count auth failure rows")
+            };
+
+            // An allowed read serves the task-scope value and recorded history.
+            let allowed_before_read = allowed_audit_rows(&audit_path);
+            let (status, headers, response) = owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "task eta route: {}",
+                String::from_utf8_lossy(&response)
+            );
+            for (name, value) in &headers {
+                assert!(
+                    !name.contains("foreign-canary-task") && !value.contains("foreign-canary-task"),
+                    "foreign-project canary leaked into header {name}"
+                );
+                assert!(
+                    !name.contains("project-b") && !value.contains("project-b"),
+                    "foreign project echoed in header {name}"
+                );
+            }
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before_read,
+                "an allowed eta read adds no audit row"
+            );
+            let text = String::from_utf8_lossy(&response);
+            assert!(!text.contains("foreign-canary-task"));
+            assert!(!text.contains("project-b"));
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_TASK_ETA_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["project_id"], "project-a");
+            assert_eq!(value["task_id"], "task-eta");
+            let eta = &value["eta"];
+            assert_keys(eta, &PRODUCT_TASK_ETA_VALUE_KEYS);
+            assert_eq!(eta["project_id"], "project-a");
+            assert_eq!(eta["task_id"], "task-eta");
+            assert_eq!(eta["scope"], "task");
+            assert_eq!(eta["scope_ref"], "");
+            assert_eq!(eta["source"], "deadline");
+            assert_eq!(eta["computed_at"], NOW);
+            assert_eq!(eta["estimated_at"], NOW + 7200);
+            assert_eq!(eta["rounded_estimated_at"], NOW + 7200);
+            assert_eq!(eta["remaining_seconds"], 7200);
+            assert!(eta["earliest_at"].is_null());
+            assert_eq!(eta["latest_at"], NOW + 7200);
+            assert_eq!(eta["coarse_stage"], "under4_hours");
+            assert!(eta["agent_hint"].is_null());
+            assert!(eta["sample_size"].is_null());
+            let history = value["history"].as_array().unwrap();
+            let task_rows: Vec<&Value> = history
+                .iter()
+                .filter(|row| row["scope"] == "task")
+                .collect();
+            assert_eq!(task_rows.len(), 3, "recorded task-scope history rows");
+            for row in history {
+                assert_keys(row, &PRODUCT_TASK_ETA_VALUE_KEYS);
+                assert_eq!(row["project_id"], "project-a");
+                assert_eq!(row["task_id"], "task-eta");
+                assert!(
+                    matches!(row["scope"].as_str(), Some("task" | "attempt" | "slot")),
+                    "known scope"
+                );
+            }
+            // The creation-time unknown row, then the two recorded bounds.
+            assert_eq!(task_rows[0]["source"], "unknown");
+            assert!(task_rows[0]["estimated_at"].is_null());
+            assert_eq!(task_rows[1]["source"], "deadline");
+            assert_eq!(task_rows[1]["estimated_at"], NOW + 3600);
+            assert_eq!(task_rows[2]["source"], "deadline");
+            assert_eq!(task_rows[2]["estimated_at"], NOW + 7200);
+
+            // A task without a recorded value is the synthesized unknown row.
+            let (status, _, response) = owner.send_raw("GET", &route("task-unknown"), &[], b"");
+            assert_eq!(status, 200, "unknown eta route");
+            let unknown: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&unknown, &PRODUCT_TASK_ETA_RESPONSE_KEYS);
+            let unknown_eta = &unknown["eta"];
+            assert_keys(unknown_eta, &PRODUCT_TASK_ETA_VALUE_KEYS);
+            assert_eq!(unknown_eta["source"], "unknown");
+            assert_eq!(unknown_eta["computed_at"], 0);
+            assert_eq!(unknown_eta["coarse_stage"], "unknown");
+            for key in [
+                "estimated_at",
+                "rounded_estimated_at",
+                "remaining_seconds",
+                "earliest_at",
+                "latest_at",
+                "agent_hint",
+                "sample_size",
+            ] {
+                assert!(unknown_eta[key].is_null(), "unknown {key} is null");
+            }
+            assert_eq!(unknown["history"], json!([]));
+
+            // The foreign-project canary is absent from the audit storage before
+            // any request names it; the foreign-task 404 below is audited with
+            // that path, so the scan must run first.
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    assert!(
+                        !bytes
+                            .windows("foreign-canary-task".len())
+                            .any(|w| w == b"foreign-canary-task"),
+                        "foreign-project canary reached audit storage {:?}",
+                        entry.path()
+                    );
+                }
+            }
+
+            // A missing or foreign-project task is not found.
+            let (status, _, response) =
+                owner.send_raw("GET", &route("foreign-canary-task"), &[], b"");
+            assert_eq!(status, 404, "foreign task is not found");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not_found"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("foreign-canary-task"));
+            let (status, _, _) = owner.send_raw("GET", &route("missing-task"), &[], b"");
+            assert_eq!(status, 404, "missing task is not found");
+
+            // A query string is refused and audited.
+            let (status, _, response) =
+                owner.send_raw("GET", &format!("{}?window=1", route("task-eta")), &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert_eq!(blocked_count("invalid_query"), 1);
+
+            // Non-owner role is refused and audited.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            assert_eq!(blocked_count("owner_required"), 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'owner' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+
+            // A session scoped to project-b cannot read project-a.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '{}' WHERE session_id = '{}'",
+                    json!(vec!["project-b"]),
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert_eq!(blocked_count("project_not_allowed"), 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET allowed_projects = '{}' WHERE session_id = '{}'",
+                    json!(vec!["project-a", "project-b"]),
+                    owner.session_id
+                ));
+            }
+
+            // Revoked session and anonymous requests are the inherited 401.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) = owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 401);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 0 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let anonymous_before = auth_failure_count("missing_or_invalid_session");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 401);
+            assert_eq!(
+                auth_failure_count("missing_or_invalid_session"),
+                anonymous_before + 1,
+                "an anonymous request writes one auth_failure audit row"
+            );
+            server.shutdown();
+
+            // The route is served on a product_read_only instance.
+            let read_only_db = open_writer(&clock, &db_path, 152);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into(), "project-b".into()],
+                    true,
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only eta: {}",
+                String::from_utf8_lossy(&response)
+            );
+            read_only_server.shutdown();
+
+            // A redactor matching the task id fails closed.
+            let (canary_server, canary_certs, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["task-eta"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, _, response) = canary_owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("task-eta"));
+            let conn = rusqlite::Connection::open_with_flags(
+                canary_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+            canary_server.shutdown();
+
+            // Valid rows read from storage feed the drift and echo sources.
+            let model_reader = open_writer(&clock, &db_path, 153);
+            let valid_eta = model_reader
+                .task_eta("project-a", "task-eta")
+                .expect("valid task eta");
+            let valid_history = model_reader
+                .list_eta_history("project-a", "task-eta")
+                .expect("valid eta history");
+            let task_history_count = valid_history
+                .iter()
+                .filter(|row| row.scope == EtaScope::Task)
+                .count();
+            assert_eq!(task_history_count, 3);
+
+            struct FixedEtaSource(ProductTaskEta);
+            impl ProductDataSource for FixedEtaSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn task_eta(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTaskEta, ProductDataError> {
+                    Ok(self.0.clone())
+                }
+            }
+            let serve_fixed = |report: ProductTaskEta| {
+                let (fixed_server, fixed_certs, _fixed_audit) =
+                    start_product_server(Arc::clone(&clock), Arc::new(FixedEtaSource(report)), &[]);
+                let mut fixed_owner = connect_tls(&fixed_server, fixed_certs.path(), "localhost");
+                fixed_owner.enroll();
+                let (status, _, response) =
+                    fixed_owner.send_raw("GET", &route("task-eta"), &[], b"");
+                let body = String::from_utf8_lossy(&response).to_string();
+                let parsed: Value = serde_json::from_slice(&response).unwrap_or(Value::Null);
+                fixed_server.shutdown();
+                (status, body, parsed)
+            };
+
+            // A drifted derived value fails closed.
+            let mut drifted = valid_eta.clone();
+            drifted.remaining_seconds = Some(1);
+            let (status, body, parsed) = serve_fixed(ProductTaskEta {
+                eta: drifted,
+                history: valid_history.clone(),
+            });
+            assert_eq!(status, 503, "drifted eta fails closed");
+            assert_eq!(parsed, json!({"error": "source_unavailable"}));
+            assert!(!body.contains("task-eta"));
+
+            // A row carrying a foreign project echo fails closed.
+            let mut foreign = valid_eta.clone();
+            foreign.project_id = "project-b".to_string();
+            foreign.task_id = "foreign-canary-task".to_string();
+            let (status, body, parsed) = serve_fixed(ProductTaskEta {
+                eta: foreign,
+                history: valid_history.clone(),
+            });
+            assert_eq!(status, 503, "foreign echo fails closed");
+            assert_eq!(parsed, json!({"error": "source_unavailable"}));
+            assert!(!body.contains("foreign-canary-task"));
+
+            // An over-bound history fails closed.
+            let mut over_bound = valid_history.clone();
+            while over_bound.len() <= PRODUCT_TASK_ETA_HISTORY_LIMIT {
+                over_bound.push(valid_eta.clone());
+            }
+            let (status, _, parsed) = serve_fixed(ProductTaskEta {
+                eta: valid_eta.clone(),
+                history: over_bound,
+            });
+            assert_eq!(status, 503, "over-bound history fails closed");
+            assert_eq!(parsed, json!({"error": "source_unavailable"}));
+
+            // A source without ETA data answers source_unavailable.
+            struct NoEtaSource;
+            impl ProductDataSource for NoEtaSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+            }
+            let (unavailable_server, unavailable_certs, _unavailable_audit) =
+                start_product_server(Arc::clone(&clock), Arc::new(NoEtaSource), &[]);
+            let mut unavailable_owner =
+                connect_tls(&unavailable_server, unavailable_certs.path(), "localhost");
+            unavailable_owner.enroll();
+            let (status, _, response) =
+                unavailable_owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            unavailable_server.shutdown();
+
+            // A refused query makes no ETA source call; a valid read makes one.
+            struct CountingEtaSource {
+                report: ProductTaskEta,
+                calls: Arc<std::sync::atomic::AtomicUsize>,
+            }
+            impl ProductDataSource for CountingEtaSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn task_eta(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTaskEta, ProductDataError> {
+                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(self.report.clone())
+                }
+            }
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (counting_server, counting_certs, _counting_audit) = start_product_server(
+                Arc::clone(&clock),
+                Arc::new(CountingEtaSource {
+                    report: ProductTaskEta {
+                        eta: valid_eta.clone(),
+                        history: valid_history.clone(),
+                    },
+                    calls: Arc::clone(&calls),
+                }),
+                &[],
+            );
+            let mut counting_owner =
+                connect_tls(&counting_server, counting_certs.path(), "localhost");
+            counting_owner.enroll();
+            let (status, _, _) = counting_owner.send_raw(
+                "GET",
+                &format!("{}?window=1", route("task-eta")),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400, "a query is refused");
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a refused query makes no eta source call"
+            );
+            let (status, _, _) = counting_owner.send_raw("GET", &route("task-eta"), &[], b"");
+            assert_eq!(status, 200, "a valid read is served");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            counting_server.shutdown();
+
+            // Read-model constants and vocabularies stay bound.
+            assert_eq!(
+                PRODUCT_TASK_ETA_HISTORY_LIMIT,
+                impkeeper_storage::MAX_ETA_HISTORY
+            );
+            assert_eq!(PRODUCT_TASK_ETA_HISTORY_LIMIT, 64);
+            assert_eq!(PRODUCT_TASK_ETA_UNIX_SECONDS_MAX, 8_640_000_000_000);
+            assert_eq!(PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES, 5);
+            assert_eq!(
+                PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES,
+                impkeeper_storage::MIN_ETA_HISTORY_SAMPLES
+            );
+            assert_eq!(valid_eta.scope, EtaScope::Task);
+            assert_eq!(valid_eta.source, EtaSource::Deadline);
+            assert_eq!(valid_eta.coarse_stage, EtaStage::Under4Hours);
+        }
+
         use crate::product_api::{ProductExtension, ProductExtensionPermission};
 
         const EXTENSION_MANIFEST: &str =
@@ -13895,7 +14593,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 32);
+            assert_eq!(value["contract_version"], 33);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -13979,7 +14677,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 32);
+            assert_eq!(member["contract_version"], 33);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -14201,7 +14899,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 32,
+                        "contract_version": 33,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

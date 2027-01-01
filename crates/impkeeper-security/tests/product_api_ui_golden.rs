@@ -33,7 +33,9 @@ use impkeeper_security::remote::{
     BindMode, RemoteConfig, RunningServer, start_server_with_product_api,
     start_server_with_product_data,
 };
-use impkeeper_storage::{CostEvidenceDraft, Database, QuotaSnapshotDraft, Transition};
+use impkeeper_storage::{
+    CostEvidenceDraft, Database, EtaBoundDraft, QuotaSnapshotDraft, Transition,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -494,6 +496,18 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     )?;
     clock.set(NOW);
     writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
+    writer.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            scope: "task",
+            slot: "",
+            deadline_at: Some(NOW + 3600),
+            time_budget_seconds: None,
+        },
+        clock.as_ref(),
+        &redactor,
+    )?;
     seed_golden_extensions(&db_path)?;
     seed_golden_quota(&mut writer, clock.as_ref())?;
     let read_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
@@ -670,6 +684,37 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         r#"{"task_id":"task-delta","goal":"unauthenticated goal"}"#,
     );
     assert_eq!(submit_unauthenticated.status, 401, "unauthenticated submit");
+
+    // The task ETA read is captured before any control write changes the task
+    // status (a paused, stopped or cancelled task records `unknown`).
+    let eta_report = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks/{TASK}/eta"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(
+        eta_report.status,
+        200,
+        "eta report: {}",
+        String::from_utf8_lossy(&eta_report.body)
+    );
+    let eta_value = json_body(&eta_report);
+    assert_eq!(
+        eta_value["contract_version"],
+        json!(impkeeper_security::product_api::PRODUCT_API_CONTRACT_VERSION)
+    );
+    assert_eq!(eta_value["project_id"], json!(PROJECT));
+    assert_eq!(eta_value["task_id"], json!(TASK));
+    assert_eq!(eta_value["eta"]["source"], json!("deadline"));
+    assert_eq!(eta_value["eta"]["estimated_at"], json!(NOW + 3600));
+    let eta_history = eta_value["history"].as_array().expect("golden eta history");
+    assert!(
+        eta_history
+            .iter()
+            .any(|row| row["scope"] == "task" && row["estimated_at"] == json!(NOW + 3600)),
+        "golden eta task-scope history row"
+    );
 
     let control_path = |task: &str| format!("/api/v1/projects/{PROJECT}/tasks/{task}/control");
     let control_invalid_body = post_json(
@@ -1675,7 +1720,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 32);
+    assert_eq!(extensions_list_value["contract_version"], 33);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1838,6 +1883,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "extensions_list": response_record(&extensions_list),
         "quota_usage_list": response_record(&quota_usage_list),
         "analytics_report": response_record(&analytics_report),
+        "eta_report": response_record(&eta_report),
         "route_scope_set_approved": response_record(&route_scope_set_approved),
     }))
 }
