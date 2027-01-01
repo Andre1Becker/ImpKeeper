@@ -27,15 +27,15 @@ The primary optimization target is **outcome quality and resource use per succes
 
 What exists in the repository and runs in CI — fixture-backed unless stated otherwise:
 
-- **Durable storage and replay.** A Rust workspace with SQLite/WAL storage (32 schema migrations), atomic task state plus redacted append-only events, signed replay cursors and a read-only `impkeeper doctor` installation check.
+- **Durable storage and replay.** A Rust workspace with SQLite/WAL storage, atomic task state plus redacted append-only events, signed replay cursors and a read-only `impkeeper doctor` installation check.
 - **Security boundary.** Policy engine, encrypted vault, secret broker, approvals, hash-chained audit log, sandbox and a TLS remote-access boundary (WP02).
 - **Provider adapters.** Adapters for six providers with a capability registry, model consent, a currency-neutral live-call policy and an HTTPS transport. Owner-executed live smoke runs exist for a DeepSeek API key and for the experimental OpenAI Codex and Anthropic Claude Code subscription routes (WP03).
 - **Runtime and tools.** Policy-mediated tool dispatch, MCP client (stdio and HTTP), browser, shell, dry-run and bounded worker-pool fixtures (WP04).
-- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `impkeeper run` runner and an `impkeeper serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
+- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `impkeeper run` runner and an `impkeeper serve` service loop with a product API with scoped reads and controls and SSE replay on a loopback route (WP05, WP06).
 - **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
-- **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
+- **Interface.** The React/TypeScript Workbench has a Tauri 2 wrapper and uses Signature by default. Service-backed panels cover vault locking and unlocking, grant inspection and revocation, quota, autonomy overrides, analytics, task ETA and recommendation previews. Fixture and loopback tests cover these bindings, not a full deployment. Other views, including the activity office, still use fixtures (WP12, WP13, WP17).
 
-Not built yet: the remaining WP10 analytics (instrumentation across WP03–09, Model Performance Registry, analytics UI, scheduled retention and deletion of non-event telemetry tables), WP11 adaptive router, WP14 self-optimization and WP15 release packages, the remaining live UI binding and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
+The [MVP demonstration](docs/mvp-task-list.md) was accepted with limits. The [Linux beta](docs/work-plan/beta-release-ready.md) is not ready. WP10 has a performance registry and WP11 supports ranking and advisory recommendations in fixtures. Remaining work includes trace coverage, routing integration and benchmarking, Workbench controls, live verification and release packaging.
 
 ## Build from source
 
@@ -125,11 +125,12 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools | Complete (fixture scope); live smoke runs recorded |
 | Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine | In progress |
 | MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Accepted with stated limits (2026-12-27) |
-| Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP10, WP12, WP13, WP17 in progress; WP11 planned (brief drafted); WP16 proposed |
+| Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08–WP13 and WP17 in progress; WP16 proposed |
+| Conversations | WP18 project chat | Complete within [documented limits](docs/packages/WP18-conversations.md) |
 | Optimization | WP14 self-optimization (Suggest default) | Planned — brief drafted |
 | Release | WP15 integration, packaging, upgrade/restore, independent reviews | In progress |
 
-**MVP gate:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
+**MVP acceptance scenario:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
 
 ## Repository layout
 

@@ -11,7 +11,7 @@
 | Security and runtime | WP02, WP03, WP04 | Policy engine, vault, remote auth, isolated tools; provider adapters; agent loop and MCP. |
 | Orchestration | WP05, WP06, WP07 | Persistent tasks, recovery, failover, context engine and rotation. Shared handover contract agreed before parallel WP07 work. |
 | MVP demonstration | WP02–WP10, WP12, WP13 slices | Two authorized generative routes; remote second-device recovery scenario in the work plan passes with real evidence. |
-| Chat surface | WP18 | Persistent project conversations in the live UI with tools and approvals (Round 33); next priority after the MVP demonstration. |
+| Chat surface | WP18 | Persistent project conversations in the live UI with tools and approvals (Round 33); see [scope and remaining checks](packages/WP18-conversations.md). |
 | Product completion | WP08–WP11, WP13, WP16, WP17 | Isolated knowledge, extensions, full telemetry, adaptive routing, complete interface, Android mobile companion, activity office and app-wide achievements. |
 | Optimization | WP14 | Proposals, regression tests, rollback; Suggest default, no automatic structural changes. |
 | Release | WP15 | Packaging, upgrade/restore, security and architecture review, documentation. |
