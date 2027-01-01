@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next action: finish [S4](beta-chat-setup.md) (after S3), then finish the [B3 remainder](beta-dispatch.md) (after B2 and S4). U2 file-change diff replay is accepted partial with fixture/loopback evidence ([record](../packages/evidence/WP04/records-04.md)); remaining U2 limits stay open.
+**Linux beta: not ready.** Next action: [B3 remainder](beta-dispatch.md) production caller for the three task-bound dispatch calls (extension worker, extension MCP, task-bound shell); [S4](beta-chat-setup.md) is partial/continued with fixture evidence ([record](../packages/evidence/WP01/records-11.md)), and U2 file-change diff replay is accepted partial ([record](../packages/evidence/WP04/records-04.md)) with its limits open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|

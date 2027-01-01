@@ -58,3 +58,53 @@ One implementation session (cap 4 agent-hours); fixtures only; no live provider 
 - Q311: an override counts from the next `run_task_shell` call; a dispatch already past the check is not stopped; other boundaries unaffected as recorded above.
 - Unregistered project ids resolve to `autonomous` and cannot be overridden ([ADR 0193](../../../adr/0193-wp01-effective-autonomy.md)).
 - Still open: B3 remainder (slices 2–4 of this batch), live evidence, WP01/WP02/WP05 closure and Gate C, Phase 1 exit.
+
+## Result
+
+Accepted as a partial slice under the standing owner approval (fixture evidence) for beta S4 continued: implementation `62e12633` (`feat(wp01): apply effective autonomy to task-bound shell dispatch`), review-fix commit `7e73f841` (`fix(wp01): harden task-dispatch autonomy tests and contract wording`), implementation CI run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633` (checks, commit-policy, desktop, ui all success), fix CI run [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841` (checks, commit-policy, desktop, ui all success), proposal `6e76d8eb`, PR #67. This slice moves the boundary: the task-bound shell dispatch resolves the stored effective project/profile autonomy level at each call. It does not close the open remainder; beta S4 stays partial/continued until the B3 production caller (slice 2 of batch 22) wires the three task-bound dispatch calls into a production path, so the end-to-end production effect under `run`, `serve` or chat stays open.
+
+Per-item result:
+
+| Item | Result | Delivered / evidence |
+|---|---|---|
+| 1. Effective level resolution and readers | accepted (existing plus new reader) | Resolution, overrides and audit unchanged; `Orchestrator::run_task_shell` added as a reader alongside the file-change calls and the headless `impkeeper file-change` caller (contracts `docs/contracts/registry-contracts.md#autonomy-overrides`, orchestrator contract 56); schema 51 unchanged, no migration. |
+| 2. Task-bound shell dispatch profile | accepted (fixture evidence; no production caller) | `run_task_shell` resolves `Database::effective_autonomy(config.project)` at each call, ignores `ShellConfig.profile`, and returns `autonomy_unavailable` (`tool_denied`, `command_denied`, `dispatched: false`, no policy evaluation, no admission, no spawn) on an unreadable state, a project whose agent profile record is missing, or a level outside the five. The refusal is the first decision, before cancellation, deadline, command validation, policy evaluation, approval, emergency stop/lease/steering checks, admission or spawn; the read order is kept and pinned by a test. Only the CLI fixture calls it today. |
+| 3. Extension worker and extension MCP dispatch | open (unchanged) | No policy profile decision exists at these boundaries; left unchanged, B3 remainder (slice 2). |
+| 4. Impact admission profile | present, unchanged | `policy_denial` keeps its deliberate widest-profile denial check; not an autonomy boundary. |
+| 5. New-work admission (`run`, `serve`, chat) | open (unchanged) | No autonomy decision at claim/start/runner/service; the runner report read stays `Observer` at `R0Observe`. Production effect remains open. |
+| 6. Headless `impkeeper file-change` caller | present, unchanged | Existing production caller of the file-change boundary; not a task-bound dispatch gate. |
+| 7. Audit and Q310 invariants | accepted (fixture) | CLI override audit test still green; dispatch tests prove isolation, emergency stop and over-budget admission still refuse at an `autonomous` project override with a completed positive control. Secret/redaction refusal at an `autonomous` override is inherited from the file-change proof (`crates/impkeeper-orchestrator/tests/reversible_file_changes.rs`); no dispatch-level secret assertion is added, and the dispatch passes the caller's redactor to `run_shell_gated` unchanged. Provider spend gates take no autonomy input by code structure. |
+| 8. Honest slice scope | partial/continued | One boundary wired with fixture evidence; B3 production caller slice 2 and the remaining B3 slices stay open. |
+
+Delivered changes:
+
+- `crates/impkeeper-orchestrator/src/dispatch.rs`: `run_task_shell` resolves the stored effective autonomy level per call, maps it to the WP02 profile, ignores `ShellConfig.profile`, and returns the `autonomy_unavailable` report on an unreadable/unknown/missing-profile state.
+- Contracts and ADR: orchestrator contract 55 to 56 and changelog row 56, security contract effective-profile rule, registry contract autonomy section (stale no-effect sentence rewritten to name `Orchestrator::run_task_shell` with no production caller yet, plus the Q310/inheritance wording), ADR 0223, runner/telemetry contract version literals; no migration, product API, interface or schema change.
+- Independent review fixes: positive control and narrowed-caller-profile denials in the autonomous-override test; missing-profile, cancellation and active-stop precedence assertions; precise refusal-order wording; evidence overclaim corrected to partial/continued.
+
+Tests added or changed:
+
+- `shell_dispatch_resolves_the_effective_autonomy_and_cannot_be_widened` (`crates/impkeeper-cli/tests/task_dispatch.rs`, from `62e12633`): project override > profile override > profile level > default `autonomous`; tightening refuses the next dispatch and loosening applies in the other direction; a caller `Profile::Autonomous` cannot widen a stored `observer` level.
+- `unreadable_or_unknown_autonomy_refuses_the_shell_dispatch`: unknown override level; missing `autonomy_overrides` table together with an active emergency stop and a requested cancellation still answers `autonomy_unavailable` (precedence pin); a project whose `agent_profiles` record is missing answers `autonomy_unavailable`; zero spawns and no dispatch.
+- `an_autonomous_override_keeps_isolation_emergency_and_budget_refusals`: positive control with stored `autonomous` project override and caller `Profile::Observer` completes and spawns once (non-vacuous); isolation denial, emergency-stop denial and over-budget impact wait then refuse with the same stored override and caller profile, without another spawn.
+- Tests 1 and 2 remain non-vacuous: they pass caller `Profile::Autonomous` while the stored state resolves to `assistant`/`observer`/unknown/unreadable/missing-profile, so the decision never equals the caller-declared profile.
+
+Gates actually run (local, on `7e73f841`):
+
+- `cargo test --locked -p impkeeper-cli --test task_dispatch` → 12 passed, 0 failed.
+- `cargo fmt --all --check` → clean.
+- `cargo clippy --locked -p impkeeper-cli --all-targets -- -D warnings` → clean.
+- `cargo test --locked -p impkeeper-core --test docs_links` → 1 passed, 0 failed.
+- `scripts/check-commits.sh origin/master..HEAD` → 3 commits checked, policy ok.
+
+Remote CI (fixtures only, no live calls): implementation run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633` and fix run [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841`, both `checks`, `commit-policy`, `desktop` and `ui` success. Acceptance-commit CI is recorded separately after this docs commit.
+
+Open / carried forward:
+
+- B3 remainder: slice 2 production caller for the three task-bound dispatch calls (extension worker, extension MCP, task-bound shell), then the remaining B3 slices; no production effect under `run`, `serve` or chat yet.
+- Extension worker/MCP dispatch, runner/service/chat have no autonomy decision; the runner read stays `Observer` at `R0Observe`.
+- Q309 passkey/high-assurance confirmation and security-dashboard UI: open, owner WP02.
+- Q311: an override counts from the next `run_task_shell` call; a dispatch already past the check is not stopped.
+- Unregistered project ids resolve to `autonomous` and cannot be overridden (ADR 0193).
+- Secret/redaction refusal at an `autonomous` override is inherited from the file-change proof only.
+- Still open: live evidence, WP01/WP02/WP05 closure and Gate C, Phase 1 exit.
