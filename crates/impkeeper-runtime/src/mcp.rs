@@ -146,8 +146,9 @@ pub struct McpClientSpec {
     pub server_id: String,
     pub transport: McpTransportSpec,
     pub identity: McpServerIdentity,
-    /// Optional stdio server CPU/address-space limit override; omitted or
-    /// zero fields select the host defaults (`60` CPU seconds, `8192` MiB).
+    /// Optional stdio server limit override; omitted or zero fields select
+    /// the host defaults (`60` CPU seconds, `8192` MiB address space, `4096`
+    /// MiB resident memory).
     pub limits: Option<WorkerLimits>,
 }
 
@@ -263,6 +264,8 @@ struct StdioState {
     stdin: Option<ChildStdin>,
     rx: mpsc::Receiver<StdioMessage>,
     reader: Option<JoinHandle<()>>,
+    /// Normalized resident-memory bound sampled at each stdio poll tick.
+    resident_memory_mb: u32,
 }
 
 enum RpcFailure {
@@ -406,10 +409,10 @@ fn spawn_stdio(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    limits
+    let limits = limits
         .map(WorkerLimits::normalized)
-        .unwrap_or_else(WorkerLimits::host_default)
-        .apply_to(&mut command);
+        .unwrap_or_else(WorkerLimits::host_default);
+    limits.apply_to(&mut command);
     // SAFETY: the closure runs between fork and exec; `PreparedSandbox::apply`
     // only uses pre-built C strings, stack values and raw syscalls.
     unsafe {
@@ -478,6 +481,7 @@ fn spawn_stdio(
         stdin,
         rx,
         reader: reader.ok(),
+        resident_memory_mb: limits.resident_memory_mb,
     })
 }
 
@@ -1014,6 +1018,16 @@ impl<'a> McpClient<'a> {
                     "cancelled"
                 });
                 return Err(RpcFailure::Transport(err));
+            }
+            // A stdio server over its resident-memory bound is stopped and
+            // refused with the existing resource-limit outcome (ADR 0229).
+            let over_resident = self.stdio.as_ref().is_some_and(|state| {
+                crate::resident_exceeded(state.child.id(), state.resident_memory_mb)
+            });
+            if over_resident {
+                let _ = self.stop_stdio(None, None);
+                self.trace.push("resource_limit_exceeded");
+                return Err(RpcFailure::Transport(McpError::ResourceLimitExceeded));
             }
             let recv = self
                 .stdio

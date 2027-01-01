@@ -19,6 +19,7 @@ struct Args {
     outside_probe: Option<PathBuf>,
     mode: String,
     allocate_mb: usize,
+    resident_mb: Option<usize>,
 }
 
 fn safe_report_name(name: &str) -> bool {
@@ -42,6 +43,7 @@ fn parse_args() -> Option<Args> {
     let mut outside_probe = None;
     let mut mode = "read".to_string();
     let mut allocate_mb = 256usize;
+    let mut resident_mb = None;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--project-root" => project_root = Some(PathBuf::from(args.next()?)),
@@ -49,6 +51,9 @@ fn parse_args() -> Option<Args> {
             "--outside-probe" => outside_probe = Some(PathBuf::from(args.next()?)),
             "--allocate-mb" => {
                 allocate_mb = args.next()?.into_string().ok()?.parse().ok()?;
+            }
+            "--resident-mb" => {
+                resident_mb = Some(args.next()?.into_string().ok()?.parse().ok()?);
             }
             "--mode" => {
                 let value = args.next()?.into_string().ok()?;
@@ -68,6 +73,7 @@ fn parse_args() -> Option<Args> {
         outside_probe,
         mode,
         allocate_mb,
+        resident_mb,
     })
 }
 
@@ -143,6 +149,17 @@ fn main() -> ExitCode {
             return ExitCode::from(125);
         }
         std::hint::black_box(&mut buffer);
+    }
+    // Holds touched (resident) pages until the worker exits or is killed.
+    let mut resident_buffer: Vec<u8> = Vec::new();
+    if let Some(mb) = args.resident_mb {
+        // Write every page so the allocation is resident, not just reserved.
+        let bytes = mb.saturating_mul(1024 * 1024);
+        if resident_buffer.try_reserve_exact(bytes).is_err() {
+            return ExitCode::from(125);
+        }
+        resident_buffer.resize(bytes, 0u8);
+        std::hint::black_box(&resident_buffer);
     }
     if args.mode == "block" {
         loop {

@@ -41,6 +41,9 @@ pub const DEFAULT_WORKER_ADDRESS_SPACE_MB: u32 = 8192;
 /// Host default CPU limit (`RLIMIT_CPU`) in seconds for a worker without a
 /// manifest or job limit, matching the extension manifest host cap.
 pub const DEFAULT_WORKER_CPU_SECONDS: u32 = 60;
+/// Host default resident memory (RSS) limit in MiB for a supervised worker
+/// whose limit is omitted or declared zero (ADR 0229).
+pub const DEFAULT_WORKER_RESIDENT_MEMORY_MB: u32 = 4096;
 /// Upper bound on the cited source file the sandboxed report worker reads to
 /// verify a citation (runner contract 6).
 pub const MAX_SOURCE_BYTES: usize = 262_144;
@@ -102,8 +105,9 @@ pub struct ProcessSpec {
     pub args: Vec<OsString>,
     /// Worker working directory; the fixture sets the project root.
     pub current_dir: Option<PathBuf>,
-    /// Optional kernel CPU/address-space limit override; omitted or zero
-    /// fields select the host defaults (`60` CPU seconds, `8192` MiB).
+    /// Optional kernel CPU/address-space and resident-memory limit override;
+    /// omitted or zero fields select the host defaults (`60` CPU seconds,
+    /// `8192` MiB address space, `4096` MiB resident memory).
     pub limits: Option<WorkerLimits>,
     /// Fixture hook invoked once immediately after spawning, before waiting for
     /// the `started` handshake.
@@ -323,6 +327,26 @@ fn wait_state(
     }
 }
 
+/// Resident set size (KiB) of a live process from `/proc/<pid>/status`
+/// (`VmRSS`). Returns `None` when the process exited, was reaped, is a zombie
+/// without `VmRSS` or the entry is unreadable, so a race with exit is never
+/// classified as over its limit (ADR 0229).
+pub(crate) fn resident_kb(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            return rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// True when a live process's resident memory is strictly above `limit_mb`.
+/// A process without a readable sample is never over its limit.
+pub(crate) fn resident_exceeded(pid: u32, limit_mb: u32) -> bool {
+    resident_kb(pid).is_some_and(|kb| kb > u64::from(limit_mb) * 1024)
+}
+
 fn kill_and_reap(child: &mut Child) -> bool {
     let _ = child.kill();
     child.wait().is_ok()
@@ -333,10 +357,15 @@ fn recv_process(
     deadline: Option<i64>,
     clock: Option<&dyn Clock>,
     cancelled: &impl Fn() -> bool,
+    pid: u32,
+    resident_memory_mb: u32,
 ) -> Result<ProcessMessage, ToolRun> {
     loop {
         if let Some(state) = wait_state(deadline, clock, cancelled) {
             return Err(state);
+        }
+        if resident_exceeded(pid, resident_memory_mb) {
+            return Err(ToolRun::ResourceLimitExceeded);
         }
         match rx.recv_timeout(PROCESS_POLL_INTERVAL) {
             Ok(message) => return Ok(message),
@@ -353,6 +382,8 @@ fn wait_child_exit(
     deadline: Option<i64>,
     clock: Option<&dyn Clock>,
     cancelled: &impl Fn() -> bool,
+    pid: u32,
+    resident_memory_mb: u32,
 ) -> Result<ProcessExit, ToolRun> {
     loop {
         match child.try_wait() {
@@ -368,6 +399,9 @@ fn wait_child_exit(
             Ok(None) => {
                 if let Some(state) = wait_state(deadline, clock, cancelled) {
                     return Err(state);
+                }
+                if resident_exceeded(pid, resident_memory_mb) {
+                    return Err(ToolRun::ResourceLimitExceeded);
                 }
                 std::thread::sleep(PROCESS_POLL_INTERVAL);
             }
@@ -449,7 +483,8 @@ fn execute_process(
     }
     let limits = match limits {
         // An explicit raw limit (run_limited_process_worker) is applied as
-        // given, so an impossible zero limit still prevents the start.
+        // given, so an impossible zero limit still prevents the start and a
+        // zero resident limit refuses the worker at its first sample.
         Some(explicit) => explicit,
         None => spec
             .limits
@@ -493,13 +528,15 @@ fn execute_process(
         return (ToolRun::Unavailable, false, stopped);
     };
     let mut guard = ProcessGuard::new(child, reader);
+    let pid = guard.child.id();
+    let resident_memory_mb = limits.resident_memory_mb;
     if let Some(hook) = spec.on_spawned.as_mut()
         && let Err(payload) = catch_unwind(AssertUnwindSafe(hook))
     {
         let _ = guard.kill_and_reap();
         std::panic::resume_unwind(payload);
     }
-    let started = match recv_process(&rx, deadline, clock, cancelled) {
+    let started = match recv_process(&rx, deadline, clock, cancelled, pid, resident_memory_mb) {
         Ok(ProcessMessage::Started) => true,
         Ok(ProcessMessage::Finished(_)) => false,
         Err(state) => {
@@ -521,7 +558,7 @@ fn execute_process(
         let stopped = guard.kill_and_reap();
         return (state, true, stopped);
     }
-    let message = match recv_process(&rx, deadline, clock, cancelled) {
+    let message = match recv_process(&rx, deadline, clock, cancelled, pid, resident_memory_mb) {
         Ok(message) => message,
         Err(state) => {
             let stopped = guard.kill_and_reap();
@@ -530,7 +567,14 @@ fn execute_process(
     };
     let (state, stopped) = match message {
         ProcessMessage::Finished(Some(bytes)) => {
-            match wait_child_exit(&mut guard.child, deadline, clock, cancelled) {
+            match wait_child_exit(
+                &mut guard.child,
+                deadline,
+                clock,
+                cancelled,
+                pid,
+                resident_memory_mb,
+            ) {
                 Ok(exit) => {
                     guard.mark_exited();
                     if cancelled() {
@@ -558,8 +602,9 @@ fn execute_process(
 pub enum WorkerOutcome {
     Ready,
     Unavailable,
-    /// The worker exceeded its CPU or address-space limit (or exited with the
-    /// fixture allocation-failure code): fixed `resource_limit_exceeded` refusal.
+    /// The worker exceeded its CPU, address-space or resident-memory limit (or
+    /// exited with the fixture allocation-failure code): fixed
+    /// `resource_limit_exceeded` refusal.
     ResourceLimitExceeded,
     Cancelled,
     TimedOut,
@@ -584,27 +629,32 @@ pub fn run_process_worker(
     supervise_worker(deadline, clock, cancelled, spec, None)
 }
 
-/// Kernel limits for one worker process (ADR 0198, ADR 0226).
+/// Kernel limits and resident-memory bound for one worker process (ADR 0198,
+/// ADR 0226, ADR 0229).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerLimits {
     /// `RLIMIT_AS` in MiB: address space, not resident memory.
     pub address_space_mb: u32,
     /// `RLIMIT_CPU` in seconds.
     pub cpu_seconds: u32,
+    /// Resident memory (RSS) bound in MiB sampled by the supervisor and the
+    /// stdio MCP client from `/proc/<pid>/status` at each 5 ms poll tick.
+    pub resident_memory_mb: u32,
 }
 
 impl WorkerLimits {
     /// Host defaults for a worker without a manifest or job limit: 60 CPU
-    /// seconds and 8192 MiB address space.
+    /// seconds, 8192 MiB address space and 4096 MiB resident memory.
     pub const fn host_default() -> Self {
         Self {
             address_space_mb: DEFAULT_WORKER_ADDRESS_SPACE_MB,
             cpu_seconds: DEFAULT_WORKER_CPU_SECONDS,
+            resident_memory_mb: DEFAULT_WORKER_RESIDENT_MEMORY_MB,
         }
     }
 
     /// A declared zero is never a zero kernel limit: each zero field selects
-    /// its host default per ADR 0198/0226.
+    /// its host default per ADR 0198/0226/0229.
     pub const fn normalized(self) -> Self {
         Self {
             address_space_mb: if self.address_space_mb == 0 {
@@ -616,6 +666,11 @@ impl WorkerLimits {
                 DEFAULT_WORKER_CPU_SECONDS
             } else {
                 self.cpu_seconds
+            },
+            resident_memory_mb: if self.resident_memory_mb == 0 {
+                DEFAULT_WORKER_RESIDENT_MEMORY_MB
+            } else {
+                self.resident_memory_mb
             },
         }
     }
@@ -1335,5 +1390,58 @@ mod turn_bound_tests {
         events.insert(0, NormalizedEvent::TextDelta { text: "ok".into() });
         events.push(done("stop"));
         assert_eq!(outcome(events), Some(Outcome::InvalidStream));
+    }
+}
+
+#[cfg(test)]
+mod resident_tests {
+    use super::*;
+
+    #[test]
+    fn resident_sample_ignores_missing_and_exited_processes() {
+        let mut child = Command::new("/bin/true").spawn().expect("child process");
+        let pid = child.id();
+        let _ = child.wait();
+        // An exited and reaped process has no `/proc` sample: never over its
+        // limit, even with a zero resident limit.
+        assert_eq!(resident_kb(pid), None);
+        assert!(!resident_exceeded(pid, 0));
+        assert_eq!(resident_kb(0), None);
+        assert!(!resident_exceeded(0, 0));
+
+        // A live process has a readable sample above a zero limit and below a
+        // generous one.
+        let self_pid = std::process::id();
+        assert!(resident_kb(self_pid).is_some_and(|kb| kb > 0));
+        assert!(resident_exceeded(self_pid, 0));
+        assert!(!resident_exceeded(
+            self_pid,
+            DEFAULT_WORKER_RESIDENT_MEMORY_MB
+        ));
+
+        // Zero fields normalize to the host defaults, never a zero limit.
+        assert_eq!(
+            WorkerLimits {
+                address_space_mb: 0,
+                cpu_seconds: 0,
+                resident_memory_mb: 0,
+            }
+            .normalized(),
+            WorkerLimits::host_default()
+        );
+        assert_eq!(
+            WorkerLimits::host_default().resident_memory_mb,
+            DEFAULT_WORKER_RESIDENT_MEMORY_MB
+        );
+        assert_eq!(
+            WorkerLimits {
+                address_space_mb: 128,
+                cpu_seconds: 1,
+                resident_memory_mb: 0,
+            }
+            .normalized()
+            .resident_memory_mb,
+            DEFAULT_WORKER_RESIDENT_MEMORY_MB
+        );
     }
 }

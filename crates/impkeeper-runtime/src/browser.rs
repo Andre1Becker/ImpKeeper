@@ -17,7 +17,7 @@ use crate::{
     run_process_worker,
 };
 
-pub const BROWSER_CONTRACT_VERSION: u32 = 2;
+pub const BROWSER_CONTRACT_VERSION: u32 = 3;
 pub const MAX_PAGE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

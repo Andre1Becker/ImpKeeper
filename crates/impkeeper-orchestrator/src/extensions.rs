@@ -60,6 +60,9 @@ use crate::{Orchestrator, OrchestratorError, TaskDispatch};
 /// Address space of a worker whose manifest declares `max_memory_mb` 0: the
 /// manifest maximum.
 const DEFAULT_WORKER_ADDRESS_SPACE_MB: u32 = 8192;
+/// Resident-memory bound of a worker whose manifest declares `max_memory_mb`
+/// 0, matching the runtime host default (ADR 0229).
+const DEFAULT_WORKER_RESIDENT_MEMORY_MB: u32 = 4096;
 
 impl Orchestrator {
     pub fn install_extension_package(
@@ -625,7 +628,10 @@ impl Orchestrator {
             .db
             .get_extension_install(&plan.project_id, &request.key)?
             .manifest;
-        // A declared zero means "host default", never a zero kernel limit.
+        // A declared zero means "host default", never a zero kernel limit. The
+        // same declared cap drives both address space and resident memory, so
+        // with equal caps `RLIMIT_AS` binds first; the resident cap is a
+        // consistent bound, not a separately provable refusal.
         let limits = WorkerLimits {
             address_space_mb: match manifest.resource_limits.max_memory_mb {
                 0 => DEFAULT_WORKER_ADDRESS_SPACE_MB,
@@ -633,6 +639,10 @@ impl Orchestrator {
             },
             cpu_seconds: match manifest.resource_limits.max_runtime_seconds {
                 0 => worker_timeout_cap(&manifest),
+                declared => declared,
+            },
+            resident_memory_mb: match manifest.resource_limits.max_memory_mb {
+                0 => DEFAULT_WORKER_RESIDENT_MEMORY_MB,
                 declared => declared,
             },
         };

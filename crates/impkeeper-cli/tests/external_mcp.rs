@@ -656,6 +656,7 @@ fn external_server_over_limit_fails_with_resource_label_and_control_succeeds() {
     let limits = WorkerLimits {
         address_space_mb: 64,
         cpu_seconds: 1,
+        resident_memory_mb: 4096,
     };
 
     // Within-limit positive control succeeds.

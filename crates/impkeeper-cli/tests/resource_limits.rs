@@ -41,6 +41,17 @@ fn small_limits() -> WorkerLimits {
     WorkerLimits {
         address_space_mb: 128,
         cpu_seconds: 1,
+        resident_memory_mb: 1024,
+    }
+}
+
+/// Limits for the resident-memory controls: enough address space for the
+/// sandboxed worker to start and touch its pages, a 64 MiB resident bound.
+fn resident_limits() -> WorkerLimits {
+    WorkerLimits {
+        address_space_mb: 1024,
+        cpu_seconds: 30,
+        resident_memory_mb: 64,
     }
 }
 
@@ -230,6 +241,7 @@ fn shell_worker_over_limit_fails_closed_with_resource_label_and_control_succeeds
         Some(WorkerLimits {
             address_space_mb: 0,
             cpu_seconds: 0,
+            resident_memory_mb: 0,
         }),
     ] {
         let report = run_shell_job(root, &sentinel, shell_job(root, &sentinel, &[], limits));
@@ -241,6 +253,77 @@ fn shell_worker_over_limit_fails_closed_with_resource_label_and_control_succeeds
         );
         assert!(report.evidence.is_some());
     }
+}
+
+#[test]
+fn shell_worker_over_resident_limit_fails_closed_with_resource_label_and_control_succeeds() {
+    let (project, _outside, sentinel) = sandbox_paths();
+    let root = project.path();
+
+    // Touched pages within the resident bound complete normally.
+    let control = run_shell_job(
+        root,
+        &sentinel,
+        shell_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "8"],
+            Some(resident_limits()),
+        ),
+    );
+    assert_eq!(
+        control.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+    assert!(control.evidence.is_some());
+    assert_eq!(control.worker_started, Some(true));
+    assert_eq!(control.worker_stopped, Some(true));
+
+    // A declared zero resident field normalizes to the host default, never a
+    // zero resident limit.
+    let zero = run_shell_job(
+        root,
+        &sentinel,
+        shell_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "8"],
+            Some(WorkerLimits {
+                address_space_mb: 1024,
+                cpu_seconds: 30,
+                resident_memory_mb: 0,
+            }),
+        ),
+    );
+    assert_eq!(
+        zero.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        zero.denial_reason
+    );
+    assert!(zero.evidence.is_some());
+
+    // Resident memory over the bound is killed and reaped before any payload.
+    let resident = run_shell_job(
+        root,
+        &sentinel,
+        shell_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "128", "--block"],
+            Some(resident_limits()),
+        ),
+    );
+    assert_eq!(resident.outcome, ShellOutcome::Failed);
+    assert_eq!(
+        resident.denial_reason.as_deref(),
+        Some(RESOURCE_LIMIT_LABEL)
+    );
+    assert!(resident.evidence.is_none());
+    assert_eq!(resident.worker_started, Some(true));
+    assert_eq!(resident.worker_stopped, Some(true));
 }
 
 #[test]
@@ -259,7 +342,7 @@ fn browser_navigate_worker_over_limit_fails_closed_with_resource_label_and_contr
     browser.create_profile(PROJECT);
     let policy = PolicyEngine::new();
 
-    let run = |extra: &[&str]| {
+    let run = |extra: &[&str], limits: WorkerLimits| {
         let mut args: Vec<OsString> = vec![
             "--mode".into(),
             "navigate".into(),
@@ -286,7 +369,7 @@ fn browser_navigate_worker_over_limit_fails_closed_with_resource_label_and_contr
                     program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-browser-worker")),
                     args,
                     current_dir: Some(root.to_path_buf()),
-                    limits: Some(small_limits()),
+                    limits: Some(limits),
                     on_spawned: None,
                     on_started: None,
                 },
@@ -306,7 +389,7 @@ fn browser_navigate_worker_over_limit_fails_closed_with_resource_label_and_contr
         run_browser(plan, &policy, &mut config, &|| false)
     };
 
-    let control = run(&[]);
+    let control = run(&[], small_limits());
     assert_eq!(
         control.outcome,
         impkeeper_runtime::browser::BrowserOutcome::Completed,
@@ -315,7 +398,7 @@ fn browser_navigate_worker_over_limit_fails_closed_with_resource_label_and_contr
     );
     assert!(control.steps[0].evidence.is_some());
 
-    let limited = run(&["--allocate-mb", "256"]);
+    let limited = run(&["--allocate-mb", "256"], small_limits());
     assert_eq!(
         limited.outcome,
         impkeeper_runtime::browser::BrowserOutcome::Failed
@@ -328,6 +411,34 @@ fn browser_navigate_worker_over_limit_fails_closed_with_resource_label_and_contr
     assert!(limited.steps[0].evidence.is_none());
     assert_eq!(limited.steps[0].worker_started, Some(true));
     assert_eq!(limited.steps[0].worker_stopped, Some(true));
+
+    // Resident memory: touched pages over the resident bound are refused;
+    // the same worker within the bound completes.
+    let resident_control = run(&["--resident-mb", "8"], resident_limits());
+    assert_eq!(
+        resident_control.outcome,
+        impkeeper_runtime::browser::BrowserOutcome::Completed,
+        "{:?}",
+        resident_control.denial_reason
+    );
+    assert!(resident_control.steps[0].evidence.is_some());
+
+    let resident = run(&["--resident-mb", "128", "--block"], resident_limits());
+    assert_eq!(
+        resident.outcome,
+        impkeeper_runtime::browser::BrowserOutcome::Failed
+    );
+    assert_eq!(
+        resident.denial_reason.as_deref(),
+        Some(RESOURCE_LIMIT_LABEL)
+    );
+    assert_eq!(
+        resident.steps[0].denial_reason.as_deref(),
+        Some(RESOURCE_LIMIT_LABEL)
+    );
+    assert!(resident.steps[0].evidence.is_none());
+    assert_eq!(resident.steps[0].worker_started, Some(true));
+    assert_eq!(resident.steps[0].worker_stopped, Some(true));
 }
 
 #[test]
@@ -356,6 +467,50 @@ fn dryrun_worker_over_limit_fails_closed_with_resource_label_and_control_succeed
             &sentinel,
             &["--allocate-mb", "256"],
             Some(small_limits()),
+        ),
+    );
+    assert_eq!(limited.outcome, DryRunOutcome::Failed);
+    assert_eq!(limited.denial_reason.as_deref(), Some(RESOURCE_LIMIT_LABEL));
+    assert_eq!(
+        limited.steps[0].denial_reason.as_deref(),
+        Some(RESOURCE_LIMIT_LABEL)
+    );
+    assert!(limited.steps[0].evidence.is_none());
+    assert_eq!(limited.steps[0].worker_started, Some(true));
+    assert_eq!(limited.steps[0].worker_stopped, Some(true));
+}
+
+#[test]
+fn dryrun_worker_over_resident_limit_fails_closed_with_resource_label_and_control_succeeds() {
+    let (project, _outside, sentinel) = sandbox_paths();
+    let root = project.path();
+
+    let control = run_dryrun_step(
+        root,
+        &sentinel,
+        dryrun_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "8"],
+            Some(resident_limits()),
+        ),
+    );
+    assert_eq!(
+        control.outcome,
+        DryRunOutcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+    assert!(control.steps[0].evidence.is_some());
+
+    let limited = run_dryrun_step(
+        root,
+        &sentinel,
+        dryrun_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "128", "--block"],
+            Some(resident_limits()),
         ),
     );
     assert_eq!(limited.outcome, DryRunOutcome::Failed);
@@ -462,6 +617,105 @@ fn pool_and_workflow_workers_over_limit_fail_closed_with_resource_label() {
     assert!(over.nodes[0].worker_stopped.unwrap_or(false));
 }
 
+#[test]
+fn pool_and_workflow_workers_over_resident_limit_fail_closed_with_resource_label() {
+    let (project, _outside, sentinel) = sandbox_paths();
+    let root = project.path();
+    let pool = WorkerPool::new(PoolLimits {
+        max_workers: 1,
+        max_queue: 0,
+    })
+    .expect("pool");
+
+    let control = pool.run(PoolJob::new(
+        "file_read",
+        dryrun_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "8"],
+            Some(resident_limits()),
+        )
+        .job,
+        None,
+        None,
+    ));
+    assert_eq!(control.outcome, PoolOutcome::Ready);
+
+    let limited = pool.run(PoolJob::new(
+        "file_read",
+        dryrun_job(
+            root,
+            &sentinel,
+            &["--resident-mb", "128", "--block"],
+            Some(resident_limits()),
+        )
+        .job,
+        None,
+        None,
+    ));
+    assert_eq!(limited.outcome, PoolOutcome::ResourceLimitExceeded);
+    assert!(limited.spawned);
+    assert!(limited.worker_started);
+    assert!(limited.worker_stopped);
+    assert!(limited.bytes.is_none());
+    let snapshot = pool.snapshot();
+    assert_eq!(snapshot.resource_limit_exceeded, 1);
+    assert_eq!(snapshot.completed, 1);
+    assert!(
+        snapshot
+            .events()
+            .contains(&"worker_resource_limit_exceeded")
+    );
+
+    let fixed = FixedClock::new(3_000);
+    let policy = PolicyEngine::new();
+    let workflow_run = |extra: &[&str]| {
+        let node = WorkflowNode {
+            id: "read".into(),
+            tool: "read_file".into(),
+            operation: "read_file".into(),
+            target_project: PROJECT.into(),
+            risk: RiskTier::R0Observe,
+            expected_action: "read_file",
+            dependencies: Vec::new(),
+            optional: false,
+            depth: 0,
+            budget_units: 1,
+            write_target: None,
+            job: dryrun_job(root, &sentinel, extra, Some(resident_limits())).job,
+        };
+        let limits = WorkflowLimits {
+            max_nodes: 4,
+            max_depth: 2,
+            max_concurrency: 1,
+            budget_units: 4,
+        };
+        let config = WorkflowConfig {
+            workflow_id: "resident-limit-fixture".into(),
+            profile: Profile::Developer,
+            project: PROJECT.into(),
+            isolation_required: true,
+            isolation_satisfied: true,
+            deadline: None,
+            clock: Some(&fixed),
+        };
+        run_workflow(vec![node], &policy, &limits, &config, &|| false).expect("workflow")
+    };
+    let ok = workflow_run(&["--resident-mb", "8"]);
+    assert!(
+        ok.nodes
+            .iter()
+            .all(|node| node.outcome == NodeOutcome::Completed)
+    );
+    let over = workflow_run(&["--resident-mb", "128", "--block"]);
+    assert_eq!(over.nodes[0].outcome, NodeOutcome::Failed);
+    assert_eq!(
+        over.nodes[0].failure_reason.as_deref(),
+        Some(RESOURCE_LIMIT_LABEL)
+    );
+    assert!(over.nodes[0].worker_stopped.unwrap_or(false));
+}
+
 fn report_events() -> Vec<NormalizedEvent> {
     vec![
         NormalizedEvent::ToolCall {
@@ -496,26 +750,25 @@ fn report_request() -> ProviderRequest {
     }
 }
 
-fn run_report_job(root: &Path, extra_mode: Option<(&str, &str)>) -> impkeeper_runtime::RunResult {
+fn run_report_with(
+    root: &Path,
+    limits: Option<WorkerLimits>,
+    extra: &[&str],
+) -> impkeeper_runtime::RunResult {
     let mut args: Vec<OsString> = vec![
         "--project-root".into(),
         root.as_os_str().to_os_string(),
         "--report".into(),
         "report.json".into(),
     ];
-    if let Some((mode, allocate)) = extra_mode {
-        args.push("--mode".into());
-        args.push(mode.into());
-        if !allocate.is_empty() {
-            args.push("--allocate-mb".into());
-            args.push(allocate.into());
-        }
+    for arg in extra {
+        args.push(OsString::from(arg));
     }
     let job = ToolJob::Process(impkeeper_runtime::ProcessSpec {
         program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-report-worker")),
         args,
         current_dir: Some(root.to_path_buf()),
-        limits: Some(small_limits()),
+        limits,
         on_spawned: None,
         on_started: None,
     });
@@ -549,6 +802,19 @@ fn run_report_job(root: &Path, extra_mode: Option<(&str, &str)>) -> impkeeper_ru
     )
 }
 
+fn run_report_job(root: &Path, extra_mode: Option<(&str, &str)>) -> impkeeper_runtime::RunResult {
+    let mut extra: Vec<&str> = Vec::new();
+    if let Some((mode, allocate)) = extra_mode {
+        extra.push("--mode");
+        extra.push(mode);
+        if !allocate.is_empty() {
+            extra.push("--allocate-mb");
+            extra.push(allocate);
+        }
+    }
+    run_report_with(root, Some(small_limits()), &extra)
+}
+
 #[test]
 fn report_process_over_limit_fails_closed_with_resource_label_and_control_succeeds() {
     let (_dir, root) = missing_test_project();
@@ -574,11 +840,40 @@ fn report_process_over_limit_fails_closed_with_resource_label_and_control_succee
     assert_eq!(limited.worker_stopped, Some(true));
 }
 
+#[test]
+fn report_process_over_resident_limit_fails_closed_with_resource_label_and_control_succeeds() {
+    let (_dir, root) = missing_test_project();
+
+    let control = run_report_with(&root, Some(resident_limits()), &["--resident-mb", "8"]);
+    assert_eq!(
+        control.outcome,
+        impkeeper_runtime::Outcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+    assert_eq!(control.worker_started, Some(true));
+    assert_eq!(control.worker_stopped, Some(true));
+
+    let limited = run_report_with(
+        &root,
+        Some(resident_limits()),
+        &["--mode", "block", "--resident-mb", "128"],
+    );
+    assert_eq!(
+        limited.outcome,
+        impkeeper_runtime::Outcome::ReportUnavailable
+    );
+    assert_eq!(limited.denial_reason, Some(RESOURCE_LIMIT_LABEL));
+    assert!(limited.answer.is_none());
+    assert_eq!(limited.worker_started, Some(true));
+    assert_eq!(limited.worker_stopped, Some(true));
+}
+
 fn mcp_client(
     root: &Path,
     log: &Path,
     mode: &str,
-    allocate: Option<&str>,
+    extra: &[&str],
     limits: Option<WorkerLimits>,
 ) -> McpClient<'static> {
     let program = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-mcp-fixture-server"));
@@ -590,9 +885,8 @@ fn mcp_client(
         "--log".into(),
         log.as_os_str().to_os_string(),
     ];
-    if let Some(allocate) = allocate {
-        args.push("--allocate-mb".into());
-        args.push(allocate.into());
+    for arg in extra {
+        args.push(OsString::from(arg));
     }
     let spec = McpClientSpec {
         server_id: "fixture-mcp".into(),
@@ -613,7 +907,7 @@ fn mcp_stdio_server_over_limit_fails_closed_with_resource_label_and_control_succ
     let root = tempfile::tempdir().expect("mcp root");
     let log = root.path().join("mcp.log");
 
-    let mut control = mcp_client(root.path(), &log, "normal", None, Some(small_limits()));
+    let mut control = mcp_client(root.path(), &log, "normal", &[], Some(small_limits()));
     let discovery = control
         .connect_and_discover(None, None, &|| false)
         .expect("control discovery");
@@ -628,10 +922,11 @@ fn mcp_stdio_server_over_limit_fails_closed_with_resource_label_and_control_succ
         root.path(),
         &log_zero,
         "normal",
-        None,
+        &[],
         Some(WorkerLimits {
             address_space_mb: 0,
             cpu_seconds: 0,
+            resident_memory_mb: 0,
         }),
     );
     zero.connect_and_discover(None, None, &|| false)
@@ -643,7 +938,7 @@ fn mcp_stdio_server_over_limit_fails_closed_with_resource_label_and_control_succ
         root.path(),
         &log_memory,
         "allocate",
-        Some("256"),
+        &["--allocate-mb", "256"],
         Some(small_limits()),
     );
     let error = memory
@@ -655,10 +950,42 @@ fn mcp_stdio_server_over_limit_fails_closed_with_resource_label_and_control_succ
     let _ = memory.shutdown();
 
     let log_cpu = root.path().join("mcp-cpu.log");
-    let mut cpu = mcp_client(root.path(), &log_cpu, "burn", None, Some(small_limits()));
+    let mut cpu = mcp_client(root.path(), &log_cpu, "burn", &[], Some(small_limits()));
     let error = cpu
         .connect_and_discover(None, None, &|| false)
         .expect_err("over-limit CPU refusal");
     assert_eq!(error, McpError::ResourceLimitExceeded);
     let _ = cpu.shutdown();
+
+    // Resident memory: the client samples the stdio server's VmRSS at each
+    // 5 ms poll tick and stops a server over its bound.
+    let log_resident_control = root.path().join("mcp-resident-control.log");
+    let mut resident_control = mcp_client(
+        root.path(),
+        &log_resident_control,
+        "normal",
+        &["--resident-mb", "8"],
+        Some(resident_limits()),
+    );
+    resident_control
+        .connect_and_discover(None, None, &|| false)
+        .expect("within-limit resident control discovery");
+    let _ = resident_control.shutdown();
+
+    let log_resident = root.path().join("mcp-resident.log");
+    let mut resident = mcp_client(
+        root.path(),
+        &log_resident,
+        "hang",
+        &["--resident-mb", "128"],
+        Some(resident_limits()),
+    );
+    let error = resident
+        .connect_and_discover(None, None, &|| false)
+        .expect_err("over-limit resident refusal");
+    assert_eq!(error, McpError::ResourceLimitExceeded);
+    assert_eq!(error.to_string(), RESOURCE_LIMIT_LABEL);
+    assert!(resident.trace().contains(&"resource_limit_exceeded"));
+    let shutdown = resident.shutdown();
+    assert!(shutdown.stopped);
 }

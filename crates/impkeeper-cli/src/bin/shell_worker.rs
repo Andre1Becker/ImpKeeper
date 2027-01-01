@@ -48,6 +48,7 @@ struct Args {
     block: bool,
     burn: bool,
     allocate_mb: Option<usize>,
+    resident_mb: Option<usize>,
 }
 
 struct Toolchain {
@@ -82,6 +83,7 @@ fn parse_args() -> Option<Args> {
     let mut block = false;
     let mut burn = false;
     let mut allocate_mb = None;
+    let mut resident_mb = None;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--project-root" => {
@@ -121,6 +123,12 @@ fn parse_args() -> Option<Args> {
                 }
                 allocate_mb = Some(args.next()?.into_string().ok()?.parse().ok()?);
             }
+            "--resident-mb" => {
+                if resident_mb.is_some() {
+                    return None;
+                }
+                resident_mb = Some(args.next()?.into_string().ok()?.parse().ok()?);
+            }
             _ => return None,
         }
     }
@@ -147,6 +155,7 @@ fn parse_args() -> Option<Args> {
         block,
         burn,
         allocate_mb,
+        resident_mb,
     })
 }
 
@@ -536,6 +545,17 @@ fn main() -> ExitCode {
             return ExitCode::from(125);
         }
         std::hint::black_box(&mut buffer);
+    }
+    // Holds touched (resident) pages until the worker exits or is killed.
+    let mut resident_buffer: Vec<u8> = Vec::new();
+    if let Some(mb) = args.resident_mb {
+        // Write every page so the allocation is resident, not just reserved.
+        let bytes = mb.saturating_mul(1024 * 1024);
+        if resident_buffer.try_reserve_exact(bytes).is_err() {
+            return ExitCode::from(125);
+        }
+        resident_buffer.resize(bytes, 0u8);
+        std::hint::black_box(&resident_buffer);
     }
     if args.block {
         loop {

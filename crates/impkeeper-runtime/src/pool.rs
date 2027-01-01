@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::{ProcessSpec, WorkerOutcome, WorkerProcessRun, deadline_expired, run_process_worker};
 
-pub const POOL_CONTRACT_VERSION: u32 = 2;
+pub const POOL_CONTRACT_VERSION: u32 = 3;
 pub const MAX_POOL_WORKERS: usize = 4;
 pub const MAX_POOL_QUEUE: usize = 16;
 const POOL_POLL_INTERVAL: Duration = Duration::from_millis(5);

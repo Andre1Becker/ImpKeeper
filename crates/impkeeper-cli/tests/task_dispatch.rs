@@ -1024,6 +1024,7 @@ fn cpu_limit_kills_a_spinning_worker_and_an_impossible_limit_prevents_the_start(
     let limits = WorkerLimits {
         address_space_mb: 128,
         cpu_seconds: 1,
+        resident_memory_mb: 4096,
     };
     assert_eq!(run("ok", limits).outcome, WorkerOutcome::Ready);
     let spinning = run("burn", limits);
@@ -1034,10 +1035,69 @@ fn cpu_limit_kills_a_spinning_worker_and_an_impossible_limit_prevents_the_start(
         WorkerLimits {
             address_space_mb: 0,
             cpu_seconds: 1,
+            resident_memory_mb: 4096,
         },
     );
     assert_eq!(unstartable.outcome, WorkerOutcome::Unavailable);
     assert!(!unstartable.worker_started);
+}
+
+#[test]
+fn resident_limit_kills_an_over_resident_worker_and_within_limit_control_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |inputs: Value, limits: WorkerLimits| {
+        let payload = json!({
+            "tag": "synapbench-extension-worker-v1",
+            "inputs": inputs,
+        });
+        let spec = ProcessSpec {
+            limits: None,
+            program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-extension-worker")),
+            args: vec![
+                "--profile".into(),
+                "plugin".into(),
+                "--project-root".into(),
+                dir.path().as_os_str().to_os_string(),
+                "--payload".into(),
+                payload.to_string().into(),
+            ],
+            current_dir: Some(dir.path().to_path_buf()),
+            on_spawned: None,
+            on_started: None,
+        };
+        let clock = impkeeper_core::clock::SystemClock;
+        let deadline = clock.now_unix_seconds() + 60;
+        run_limited_process_worker(Some(deadline), Some(&clock), &|| false, spec, limits)
+    };
+    let limits = WorkerLimits {
+        address_space_mb: 1024,
+        cpu_seconds: 30,
+        resident_memory_mb: 64,
+    };
+    // Within-limit control: touches pages below the resident bound and completes.
+    let control = run(
+        json!([
+            {"name": "fixture_mode", "value": "resident"},
+            {"name": "resident_mb", "value": "8"}
+        ]),
+        limits,
+    );
+    assert_eq!(control.outcome, WorkerOutcome::Ready);
+    assert!(control.worker_started && control.worker_stopped);
+
+    // Over the resident bound the supervisor kills and reaps the worker
+    // while it is parked; no payload is returned.
+    let over = run(
+        json!([
+            {"name": "fixture_mode", "value": "resident"},
+            {"name": "resident_mb", "value": "128"},
+            {"name": "fixture_hold", "value": "park"}
+        ]),
+        limits,
+    );
+    assert_eq!(over.outcome, WorkerOutcome::ResourceLimitExceeded);
+    assert!(over.worker_started && over.worker_stopped);
+    assert!(over.bytes.is_none());
 }
 
 fn register_project(fixture: &mut Fixture, level: &str) {

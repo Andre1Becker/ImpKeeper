@@ -8,8 +8,10 @@
 //! Fixture control inputs (inside the bounded payload, for scenario tests
 //! only, never part of the extension contract): `fixture_mode` selects
 //! `ok`, `hang`, `fail`, `bad-handshake`, `oversize`, `invalid-output`,
-//! `sentinel`, `burn` (spins on the CPU) or `allocate` (reserves
-//! `allocate_mb` MiB and fails when the kernel refuses); `outside_probe` names a readable outside file used for the
+//! `sentinel`, `burn` (spins on the CPU), `allocate` (reserves
+//! `allocate_mb` MiB and fails when the kernel refuses) or `resident`
+//! (touches `resident_mb` MiB of pages, parking when `fixture_hold` is
+//! present); `outside_probe` names a readable outside file used for the
 //! read-denial probe; `sentinel_path` names an outside file that the sentinel
 //! mode attempts to create.
 
@@ -146,6 +148,26 @@ fn main() -> ExitCode {
                 return ExitCode::from(125);
             }
             std::hint::black_box(&mut buffer);
+        }
+        "resident" => {
+            let Some(mb) = input_value(&args.payload, "resident_mb")
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                return ExitCode::from(2);
+            };
+            let bytes = mb.saturating_mul(1024 * 1024);
+            let mut buffer: Vec<u8> = Vec::new();
+            if buffer.try_reserve_exact(bytes).is_err() {
+                return ExitCode::from(125);
+            }
+            // Write every page so the allocation is resident, not just reserved.
+            buffer.resize(bytes, 0u8);
+            std::hint::black_box(&mut buffer);
+            if input_value(&args.payload, "fixture_hold").is_some() {
+                loop {
+                    std::thread::park();
+                }
+            }
         }
         "oversize" => {
             let filler = "x".repeat(5000);

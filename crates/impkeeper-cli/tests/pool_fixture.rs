@@ -25,8 +25,8 @@ fn run(scenario: &str) -> Value {
 }
 
 fn assert_drained(out: &Value) {
-    assert_eq!(out["contract_version"], 2);
-    assert_eq!(out["pool"]["contract_version"], 2);
+    assert_eq!(out["contract_version"], 3);
+    assert_eq!(out["pool"]["contract_version"], 3);
     assert_eq!(out["pool"]["active"], 0, "no lease may stay active");
     assert_eq!(out["pool"]["queued"], 0, "queue must drain");
     assert_eq!(out["outside_sentinel_unchanged"], true);

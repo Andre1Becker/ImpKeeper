@@ -13,7 +13,7 @@ use crate::{
     run_process_worker,
 };
 
-pub const DRYRUN_CONTRACT_VERSION: u32 = 2;
+pub const DRYRUN_CONTRACT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -176,7 +176,7 @@ fn toolchain_run_compiles_and_runs_real_rust_inside_the_sandbox() {
         &clock,
         None,
     );
-    assert_eq!(report.contract_version, 3);
+    assert_eq!(report.contract_version, 4);
     assert_eq!(
         report.outcome,
         ShellOutcome::Completed,
