@@ -1,6 +1,6 @@
 # ADR 0219 — Accepted ETA read model behind an owner-only product API read route served verbatim with a live inspector panel
 
-- Status: proposed (standing owner approval for beta U5; fixture/loopback evidence; implementation recorded, acceptance pending)
+- Status: accepted partial (standing owner approval for beta U5; fixture/loopback evidence; implementation `04b68ad5`, CI run 53067346389; beta U5 stays partial)
 - Decision scope: WP13/WP12/WP05 beta U5; product API contract 33, interface contract 68; ETA contract 2 and no schema change
 
 ## Context

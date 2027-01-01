@@ -19,7 +19,7 @@
 - [Accepted partial — U3 live vault lock/unlock controls with masking, confirmation, audit and refused revoked sessions (beta U3; fixture/loopback; grant binding open)](evidence/WP13/records-06.md)
 - [Accepted partial — U4 live quota-usage read-only panel with golden capture and per-family gap analysis (beta U4; fixture/loopback; other families open)](evidence/WP13/records-07.md)
 - [Accepted partial — U5 live analytics read route and inspector binding with per-surface gap analysis (beta U5; WP13 lead; fixture/loopback; context/compression/subagents/waits/ETA/UI export open)](evidence/WP13/records-08.md)
-- [Proposed slice — U5 continued task ETA read route and live ETA inspector with per-surface gap analysis (beta U5; WP13 lead, proposal; context/compression/subagents/waits/UI export open)](evidence/WP13/records-09.md)
+- [Accepted partial — U5 continued task ETA read route and live ETA inspector (beta U5; WP13 lead; fixture/loopback; context/compression/subagents/waits/UI export open)](evidence/WP13/records-09.md)
 - [Cross-link — U6 recommendation preview route (beta U6 partial accepted; WP12 lead; preview route and composer binding partial: [records-05](evidence/WP12/records-05.md))](evidence/WP12/records-03.md)
 - [Cross-link — U2 bounded redacted file-change diffs in the service (beta U2 partial accepted; WP04 lead; product API read shape, live-view replay open)](evidence/WP04/records-03.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence; data side, UI binding deferred to U5)](evidence/WP10/records-05.md)
