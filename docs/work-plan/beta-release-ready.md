@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next action: finish U2 file-change diff replay in the [Linux Workbench](beta-workbench.md). The service can return a bounded redacted diff; replay in the view still needs acceptance.
+**Linux beta: not ready.** Next action: finish U2 file-change diff replay in the [Linux Workbench](beta-workbench.md). The service returns a bounded redacted diff; view replay still needs acceptance. After U2, finish [S4](beta-chat-setup.md) (after S3), then finish the [B3 remainder](beta-dispatch.md) (after B2 and S4).
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
