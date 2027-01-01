@@ -4,7 +4,7 @@
 //! stored effective autonomy level instead of a caller-declared profile
 //! (ADR 0223).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::impact::ImpactDeclaration;
@@ -238,16 +238,27 @@ impl Orchestrator {
             ..ImpactDeclaration::default()
         };
         let pooled = config.pool.is_some();
-        let lease_expiry = self.task_lease_watch_expiry(&config.project, task, clock);
+        // Captured after admission so a lease renewed between the gate read
+        // and the gate itself is not treated as already expired. Until it is
+        // set the watch fails closed at the current clock value.
+        let lease_expiry = AtomicI64::new(i64::MIN);
         let lease_expired = AtomicBool::new(false);
         let gate_passed = AtomicBool::new(false);
         let watched_cancelled = || {
             if cancelled() {
                 return true;
             }
-            if gate_passed.load(Ordering::SeqCst) && clock.now_unix_seconds() >= lease_expiry {
-                lease_expired.store(true, Ordering::SeqCst);
-                return true;
+            if gate_passed.load(Ordering::SeqCst) {
+                let expiry = lease_expiry.load(Ordering::SeqCst);
+                let expiry = if expiry == i64::MIN {
+                    clock.now_unix_seconds()
+                } else {
+                    expiry
+                };
+                if clock.now_unix_seconds() >= expiry {
+                    lease_expired.store(true, Ordering::SeqCst);
+                    return true;
+                }
             }
             false
         };
@@ -291,6 +302,8 @@ impl Orchestrator {
                 redactor,
             )
             .map_err(|error| error.label())?;
+            let expiry = self.task_lease_watch_expiry(&config.project, task, clock);
+            lease_expiry.store(expiry, Ordering::SeqCst);
             gate_passed.store(true, Ordering::SeqCst);
             Ok(())
         });

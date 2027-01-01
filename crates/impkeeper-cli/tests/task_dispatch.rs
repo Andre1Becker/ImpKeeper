@@ -1527,28 +1527,51 @@ fn a_lease_that_expires_during_an_extension_worker_run_stops_and_reaps_it() {
     assert!(control.worker_started && control.worker_stopped);
 
     let ready = fixture.dir.path().join("extension-worker.ready");
+    let go = fixture.dir.path().join("extension-worker.go");
+    let running = fixture.dir.path().join("extension-worker.running");
     let _ = fs::remove_file(&ready);
+    let _ = fs::remove_file(&go);
+    let _ = fs::remove_file(&running);
     let clock = fixture.clock.clone();
     let watch_path = ready.clone();
+    let go_path = go.clone();
+    let running_path = running.clone();
     let watcher = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !watch_path.exists() {
-            if std::time::Instant::now() > deadline {
-                return false;
+        let wait_for = |path: &Path| {
+            while !path.exists() {
+                if std::time::Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::yield_now();
             }
-            std::thread::yield_now();
+            true
+        };
+        if !wait_for(&watch_path) {
+            return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        if fs::write(&go_path, b"go").is_err() {
+            return false;
+        }
+        // Second explicit marker: the worker is past its started handshake
+        // and parked only after this round trip, so no sleep is needed.
+        if !wait_for(&running_path) {
+            return false;
+        }
         clock.set(NOW + 601);
         true
     });
     let ready_str = ready.to_str().unwrap().to_string();
+    let go_str = go.to_str().unwrap().to_string();
+    let running_str = running.to_str().unwrap().to_string();
     let result = worker.run(
         &mut fixture,
         Some(&binding(epoch, "expires")),
         &[
             ("fixture_mode", "hang"),
             ("fixture_ready_file", ready_str.as_str()),
+            ("fixture_go_file", go_str.as_str()),
+            ("fixture_running_file", running_str.as_str()),
         ],
     );
     assert!(watcher.join().unwrap(), "worker did not start in time");
@@ -1594,4 +1617,77 @@ fn a_lease_that_expires_during_mcp_discovery_refuses_the_tool_call() {
         .unwrap();
     assert_eq!(records.len(), 2);
     assert!(records.iter().any(|record| record.outcome == "cancelled"));
+}
+
+#[test]
+fn a_lease_that_expires_during_mcp_tool_call_cancels_it_and_marks_cancelled() {
+    let mut fixture = setup();
+    let mcp = Mcp::register(&mut fixture, "streamable_http");
+    let epoch = fixture.epoch;
+    let calls = AtomicUsize::new(0);
+    let control = mcp
+        .call(
+            &mut fixture,
+            Some(&binding(epoch, "control")),
+            http(&calls, || {}),
+        )
+        .unwrap();
+    assert_eq!(
+        (control.outcome.as_str(), calls.load(Ordering::SeqCst)),
+        ("ok", 1)
+    );
+
+    // Advance the clock only inside the `tools/call` request, after discovery
+    // and the post-discovery gate already ran. The lease-watch closure must
+    // cancel the in-flight call and mark the record cancelled.
+    let hook_clock = fixture.clock.clone();
+    let call_count = &calls;
+    let transport = ExtensionMcpTransport::Http {
+        endpoint: EndpointIdentity::loopback(PORT, "/mcp"),
+        post: Box::new(move |_, _, _, body, control| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "server/discover" => json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                }),
+                "tools/list" => json!({
+                    "resultType": "complete",
+                    "tools": [{
+                        "name": "report_lookup",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"project": {"type": "string"}},
+                        },
+                    }],
+                }),
+                "tools/call" => {
+                    call_count.fetch_add(1, Ordering::SeqCst);
+                    hook_clock.set(NOW + 601);
+                    control.check()?;
+                    json!({"resultType": "complete", "content": [], "isError": false})
+                }
+                other => panic!("unexpected method {other}"),
+            };
+            Ok(HttpReply {
+                status: 200,
+                content_type: "application/json".into(),
+                body: json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string(),
+            })
+        }),
+    };
+    let result = mcp.call(&mut fixture, Some(&binding(epoch, "expires")), transport);
+    assert_eq!(label(result), "lease_expired");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let records = fixture
+        .orch
+        .list_extension_mcp_calls(PROJECT, "alpha-mcp", 8)
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .any(|record| { record.outcome == "cancelled" && record.reason == "mcp_cancelled" })
+    );
 }

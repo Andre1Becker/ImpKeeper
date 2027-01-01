@@ -127,6 +127,19 @@ fn main() -> ExitCode {
             if let Some(path) = input_value(&args.payload, "fixture_ready_file") {
                 let _ = fs::write(path, b"ready");
             }
+            if let Some(path) = input_value(&args.payload, "fixture_go_file") {
+                let go = PathBuf::from(path);
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !go.exists() {
+                    if std::time::Instant::now() > deadline {
+                        return ExitCode::from(6);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if let Some(running) = input_value(&args.payload, "fixture_running_file") {
+                    let _ = fs::write(running, b"running");
+                }
+            }
             loop {
                 std::thread::park();
             }

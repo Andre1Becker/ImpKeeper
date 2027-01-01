@@ -229,6 +229,12 @@ enum ProcessExit {
     Failure,
 }
 
+/// True when a limited worker ended from a resource signal or the fixture
+/// allocation-failure exit code. `SIGKILL` is deliberately mapped fail-closed
+/// (any kill of a limited worker is reported as a resource refusal; only
+/// fixture workers and bounded OS kills reach here). The fixture exit code
+/// `125` (`RESOURCE_LIMIT_EXIT_CODE`) is the documented allocation-failure
+/// control for sandboxed fixture workers, never a production convention.
 pub(crate) fn resource_limit_exit(status: &std::process::ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     matches!(status.signal(), Some(libc::SIGXCPU) | Some(libc::SIGKILL))

@@ -1003,17 +1003,18 @@ impl<'a> McpClient<'a> {
 
     fn stdio_closed_error(&mut self) -> RpcFailure {
         // EOF can arrive just before the exit status is collectable; poll
-        // briefly so a signal-terminated server is reported as over-limit
-        // rather than as a plain transport close.
+        // briefly with a bounded sleep (same 100 ms bound as `stop_stdio`) so
+        // a signal-terminated server is reported as over-limit rather than as
+        // a plain transport close.
         let mut limit = false;
         if let Some(state) = self.stdio.as_mut() {
-            for _ in 0..64 {
+            for _ in 0..50 {
                 match state.child.try_wait() {
                     Ok(Some(status)) => {
                         limit = crate::resource_limit_exit(&status);
                         break;
                     }
-                    Ok(None) => std::thread::yield_now(),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(2)),
                     Err(_) => break,
                 }
             }

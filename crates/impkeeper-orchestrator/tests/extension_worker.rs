@@ -30,7 +30,7 @@ use impkeeper_orchestrator::{
     Orchestrator, OrchestratorError, ScopeContext, ScopeRef, SteerUpdate, TaskDispatch,
 };
 use impkeeper_orchestrator::{ExtensionAuthority, extension_approval_scope};
-use impkeeper_runtime::mcp::{EndpointIdentity, McpError};
+use impkeeper_runtime::mcp::{EndpointIdentity, HttpReply, McpError};
 use impkeeper_security::approvals::{ApprovalStore, OwnerProof, reject_model_authority};
 use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_storage::{Database, StorageError, WorkerInput as StorageWorkerInput, migrations};
@@ -2883,5 +2883,148 @@ fn task_scoped_mcp_health_observes_stop_lease_steering_and_budget() {
             &empty,
         )),
         "emergency_stop_active"
+    );
+}
+
+#[test]
+fn task_scoped_mcp_health_lease_expiry_during_discovery_cancels_and_records_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "mcp-health-expiry.sqlite");
+    let empty = Redactor::empty();
+    support::activate_orchestrator(&mut orch);
+    ready_worker(&mut orch, &clock);
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "streamable_http",
+        "http://127.0.0.1:8080/mcp",
+        10,
+    );
+    orch.register_extension_mcp_server(
+        &ExtensionMcpRegisterRequest {
+            project_id: ALPHA,
+            key: mcp_key(),
+            actor: "owner",
+            approval_ref: &register_approval,
+            transport_kind: "streamable_http",
+            transport_ref: "http://127.0.0.1:8080/mcp",
+            timeout_seconds: 10,
+        },
+        &extension_authority(),
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    orch.database_mut()
+        .create_task(ALPHA, "task-h", &clock, &empty)
+        .unwrap();
+    let claimed = orch
+        .database_mut()
+        .claim_next_task(ALPHA, "worker", 600, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let epoch = claimed.lease.lease_epoch;
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
+    let access = ExtensionMcpAccessRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        server_id: "alpha-mcp",
+        approval_ref: &health_approval,
+        context: ScopeContext::project(ALPHA).with_task("task-h"),
+    };
+    let dispatch = |steps: &'static [i64], action: &'static str| TaskDispatch {
+        task_id: "task-h",
+        proof: LeaseProof {
+            owner: "worker",
+            lease_epoch: epoch,
+        },
+        steps,
+        action_id: action,
+    };
+
+    // Positive control: the same transport discovers under a valid lease.
+    let control = ExtensionMcpTransport::Http {
+        endpoint: EndpointIdentity::loopback(8080, "/mcp"),
+        post: Box::new(|_, _, _, body, _| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "server/discover" => json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                }),
+                "tools/list" => json!({"resultType": "complete", "tools": []}),
+                other => panic!("unexpected method {other}"),
+            };
+            Ok(HttpReply {
+                status: 200,
+                content_type: "application/json".into(),
+                body: json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string(),
+            })
+        }),
+    };
+    let record = orch
+        .check_task_extension_mcp_health(
+            &dispatch(&[1, 2], "control"),
+            &access,
+            &extension_authority(),
+            control,
+            None,
+            &clock,
+            &empty,
+        )
+        .unwrap();
+    assert_eq!(
+        (record.outcome.as_str(), record.reason.as_str()),
+        ("ok", "ok")
+    );
+
+    // Advance the clock inside the `tools/list` request, after the gate and
+    // `server/discover` already ran. The lease-watch closure cancels discovery,
+    // the health row is recorded cancelled and the call returns lease_expired.
+    let hook_clock = &clock;
+    let expiry = ExtensionMcpTransport::Http {
+        endpoint: EndpointIdentity::loopback(8080, "/mcp"),
+        post: Box::new(move |_, _, _, body, control| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "server/discover" => json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                }),
+                "tools/list" => {
+                    hook_clock.set(NOW + 601);
+                    control.check()?;
+                    json!({"resultType": "complete", "tools": []})
+                }
+                other => panic!("unexpected method {other}"),
+            };
+            Ok(HttpReply {
+                status: 200,
+                content_type: "application/json".into(),
+                body: json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string(),
+            })
+        }),
+    };
+    let result = orch.check_task_extension_mcp_health(
+        &dispatch(&[1, 2], "expires"),
+        &access,
+        &extension_authority(),
+        expiry,
+        None,
+        &clock,
+        &empty,
+    );
+    assert_eq!(label(result), "lease_expired");
+    let records = orch
+        .list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .any(|record| { record.outcome == "cancelled" && record.reason == "mcp_cancelled" })
     );
 }
