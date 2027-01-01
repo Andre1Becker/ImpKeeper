@@ -1,5 +1,7 @@
 # ImpKeeper implementation roadmap
 
+[Self-hosting fast track](work-plan/self-hosting.md) takes priority over unrelated beta work.
+
 [Beta status and next action](work-plan/beta-release-ready.md) · [Package briefs](#package-status) · [Gate criteria](work-plan.md#delivery-sequence) · [Quality follow-up](work-plan/code-quality.md)
 
 Current-only program view: package state and open work. Slice history, test counts and CI run IDs live in the [package briefs](packages/README.md) and their evidence files; removed text is in the [roadmap history archive](archive/roadmap-history.md). Scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md), MVP acceptance and follow-ups in the [MVP task list](mvp-task-list.md).
