@@ -1,6 +1,6 @@
 # Browser contract — WP04 browser tool boundary
 
-**Status:** version 3 contract (`BROWSER_CONTRACT_VERSION = 3`) for the WP04 fixture-only browser tool slice, created 2026-12-17. It extends the [runtime contract](runtime-contracts.md) and consumes the [WP02 policy, approval, broker, browser-fixture and sandbox boundaries](security-contracts.md). It does not authorize real browsing, accounts, network calls, uploads or spending.
+**Status:** version 4 contract (`BROWSER_CONTRACT_VERSION = 4`) for the WP04 fixture-only browser tool slice, created 2026-12-17. It extends the [runtime contract](runtime-contracts.md) and consumes the [WP02 policy, approval, broker, browser-fixture and sandbox boundaries](security-contracts.md). It does not authorize real browsing, accounts, network calls, uploads or spending.
 
 ## Typed actions and dispatch gates
 
@@ -9,6 +9,7 @@
 - `Deny` ends the run with `tool_denied` and a fixed denial label without any action. `Ask` requires an approval binding revalidated through `ApprovalStore::revalidate` with the exact scope; a missing binding ends as `waiting` (`approval`), a pending decision as `waiting`, a consumed or invalid scope as `tool_denied` (`approval_consumed`/`approval_invalid`). Non-upload approvals bind the presented scope to the exact project, tool `browser`, operation, host and risk before revalidation, and require an approved high-assurance decision when the policy decision asks for one. Upload approvals additionally bind project, tool, operation `browser_upload`, host, risk and `parameters.file` inside `BrowserFixture::request_upload_checked`; a mismatch is `approval_invalid` without consuming the approval, and a non-one-time approval is refused.
 - `BrowserAction::Elevation` is always denied with `elevation_denied` before policy or approval dispatch: untrusted page content cannot request or receive a privilege increase through a grant, profile preset or approval.
 - Any terminal failure stops the remaining plan: later steps are reported with `dispatched: false` and no action. Events are fixed labels (`step_allowed`, `approval_revalidated`, `credential_allowed`, `step_completed`, `step_denied`, `completed`, `tool_denied`, `waiting`, `tool_timeout`, `cancelled`, `failed`).
+- Since version 4 ([ADR 0230](../adr/0230-wp04-browser-dryrun-task-scope.md)) `run_browser_gated` adds one fail-closed per-step host gate closure (operation, host, presented approval and approval-required flag) that runs after the cancellation, deadline, elevation, canonical-operation, policy and missing-approval checks and before any approval revalidation or consumption and before any action or spawn; `Err(label)` denies that step (`tool_denied`, plan stopped, `step_denied` event) and `run_browser` delegates with an always-allow gate, so its behavior is unchanged. Task binding for a claimed task is in the [orchestrator contract](orchestrator-contracts.md#task-bound-tool-dispatch).
 
 ## Browser profile, login, upload and download boundaries
 

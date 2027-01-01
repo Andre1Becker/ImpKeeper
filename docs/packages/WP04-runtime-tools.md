@@ -19,4 +19,5 @@
 - [Isolated real host toolchain path (beta B3 remainder, accepted partial with fixture evidence; shell contract 3)](evidence/WP04/records-08.md)
 - [Real external stdio MCP server path (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 60)](evidence/WP04/records-09.md)
 - [Resident-memory accounting and the OS kill bound (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 61)](evidence/WP04/records-10.md)
+- [Task scope and dispatch gate for browser, dry-run and unbound callers (beta B3 remainder, proposed; orchestrator contract 62)](evidence/WP04/records-11.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)
