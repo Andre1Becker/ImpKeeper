@@ -112,6 +112,29 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Non-empty checkpoint steps and stored steering step invalidation check
+    /// shared by the task dispatch gate and the workflow wait/steering gate.
+    pub(crate) fn check_task_steering_steps(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        steps: &[i64],
+    ) -> Result<(), OrchestratorError> {
+        if steps.is_empty() {
+            return Err(OrchestratorError::Authority("task_dispatch_invalid"));
+        }
+        let records = self.db.list_steering(project_id, task_id)?;
+        if records.iter().any(|record| {
+            record
+                .invalidated_steps
+                .iter()
+                .any(|step| steps.contains(step))
+        }) {
+            return Err(OrchestratorError::Authority("steering_invalidated"));
+        }
+        Ok(())
+    }
+
     /// Full gate. Admission against a configured impact budget writes the
     /// ledger, so it runs last and only after the request itself was accepted.
     #[allow(clippy::too_many_arguments)]

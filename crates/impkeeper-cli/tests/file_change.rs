@@ -527,6 +527,34 @@ fn content_file_and_input_refusals() {
 }
 
 #[test]
+fn malformed_or_empty_steps_are_refused_without_writes() {
+    let f = Fixture::new();
+    f.register_project("autonomous");
+    for steps in ["", " ", "1,", "1,-2", "1,1", "abc", "--steps=-1"] {
+        let mut args = f.edit_args("apply", "c1", "src/a.txt", "replace", "two");
+        let depth = args
+            .iter()
+            .position(|arg| arg == "--steps")
+            .expect("steps flag");
+        if steps.starts_with("--steps=") {
+            args.remove(depth + 1);
+            args[depth] = steps.into();
+        } else {
+            args[depth + 1] = steps.into();
+        }
+        let out = run(&args);
+        assert!(!out.status.success(), "steps {steps:?} must refuse");
+        assert!(
+            stderr(&out).contains("--steps must"),
+            "steps {steps:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(f.get("src/a.txt"), Some(b"one".to_vec()));
+        assert_eq!(f.count("task_file_changes"), 0);
+    }
+}
+
+#[test]
 fn help_lists_the_file_change_command() {
     let out = run(&["--help".into()]);
     assert!(out.status.success());

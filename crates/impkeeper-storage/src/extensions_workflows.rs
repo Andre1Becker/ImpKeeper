@@ -164,6 +164,18 @@ pub struct ExtensionWorkflowDispatchOutcome {
     pub attempt: Option<u32>,
 }
 
+/// Read-only result of one workflow node dispatch preflight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtensionWorkflowDispatchPreflight {
+    /// The node can dispatch now; `attempt` is the attempt number the dispatch
+    /// would record (used to derive a fresh admitted action id per attempt).
+    Dispatchable { attempt: u32 },
+    /// The node would not dispatch (already dispatched, waiting on approval,
+    /// dependency, condition, run budget or concurrency); the dispatch call
+    /// returns that outcome without an impact admission.
+    Blocked,
+}
+
 pub struct ExtensionWorkflowNodeFinishRequest<'a> {
     pub project_id: &'a str,
     pub actor: &'a str,
@@ -1610,6 +1622,131 @@ impl Database {
             records.push(record);
         }
         Ok(records)
+    }
+
+    /// Read-only preflight of one node dispatch, evaluated with the same
+    /// request validation, lease fence and eligibility order as
+    /// `dispatch_extension_workflow_node`. It writes no node state, audit row
+    /// or budget unit; the dispatch transaction re-checks every fence.
+    pub fn preflight_extension_workflow_node_dispatch(
+        &self,
+        request: &ExtensionWorkflowDispatchRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowDispatchPreflight, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_actor(request.actor)?;
+        if !is_expanded_node_id(request.node_id)
+            || !is_host_token(request.owner, MAX_EXTENSION_ACTOR_CHARS)
+            || request.run_seq <= 0
+        {
+            return Err(ext_error("extension_workflow_request"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "run_seq": request.run_seq,
+                "node_id": request.node_id,
+                "owner": request.owner,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let project_id = request.project_id;
+        let raw_run = load_run_row(&self.conn, project_id, request.run_seq)?
+            .ok_or_else(|| ext_error("extension_workflow_not_found"))?;
+        let run = decode_run_row(&self.conn, raw_run)?;
+        let nodes = load_nodes(&self.conn, project_id, run.run_seq)?;
+        let node = nodes
+            .iter()
+            .find(|node| node.node_id == request.node_id)
+            .cloned()
+            .ok_or_else(|| ext_error("extension_workflow_not_found"))?;
+        let task = load_task(&self.conn, project_id, &run.task_id)?;
+        let lease_raw = self
+            .conn
+            .query_row(
+                "SELECT owner, lease_epoch, expires_at FROM task_leases WHERE task_id = ?1",
+                params![run.task_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((lease_owner, lease_epoch, expires_at)) = lease_raw else {
+            return Err(ext_error("extension_workflow_lease"));
+        };
+        if task.status != TaskStatus::Running
+            || task.version != request.expected_task_version
+            || task.lease_epoch != request.lease_epoch
+            || lease_owner != request.owner
+            || lease_epoch != i64::from(request.lease_epoch)
+            || now >= expires_at
+        {
+            return Err(ext_error("extension_workflow_lease"));
+        }
+        if node.state == "dispatched" {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        if is_terminal_node_state(&node.state) {
+            return Err(ext_error("extension_workflow_conflict"));
+        }
+        if node.state == "waiting_approval" && !request.approval_cleared {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        let states: BTreeMap<&str, &str> = nodes
+            .iter()
+            .map(|candidate| (candidate.node_id.as_str(), candidate.state.as_str()))
+            .collect();
+        let mut dependency_blocked = false;
+        let mut dependency_pending = false;
+        for dep in &node.depends_on {
+            let Some(state) = states.get(dep.as_str()) else {
+                return Err(payload_error());
+            };
+            if node_blocks_dependency(state) {
+                dependency_blocked = true;
+            } else if !is_terminal_node_state(state) {
+                dependency_pending = true;
+            }
+        }
+        if dependency_blocked || dependency_pending {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        let parameters = load_parameters(&run.parameters_json)?;
+        if node
+            .conditions
+            .iter()
+            .any(|condition| !evaluate_condition(condition, &parameters))
+        {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        if node.requires_approval && !request.approval_cleared {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        let remaining = run.budget_units_total.saturating_sub(run.budget_units_used);
+        if u64::from(node.budget_units) > remaining {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        let in_flight = nodes
+            .iter()
+            .filter(|candidate| candidate.state == "dispatched")
+            .count();
+        if in_flight >= usize::try_from(run.max_concurrency).map_err(|_| payload_error())? {
+            return Ok(ExtensionWorkflowDispatchPreflight::Blocked);
+        }
+        let attempt = node.attempts + 1;
+        if attempt > node.retries + 1 || attempt > MAX_WORKFLOW_ATTEMPTS {
+            return Err(ext_error("extension_workflow_conflict"));
+        }
+        Ok(ExtensionWorkflowDispatchPreflight::Dispatchable { attempt })
     }
 
     pub fn dispatch_extension_workflow_node(

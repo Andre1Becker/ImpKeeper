@@ -1069,11 +1069,11 @@ use impkeeper_storage::extensions_hooks::{
     ExtensionHookRecord, ExtensionHookRegisterOutcome, ExtensionHookRegisterRequest,
 };
 use impkeeper_storage::extensions_workflows::{
-    ExtensionWorkflowDispatchOutcome, ExtensionWorkflowDispatchRequest,
-    ExtensionWorkflowFinalizeRequest, ExtensionWorkflowNodeAttemptRecord,
-    ExtensionWorkflowNodeFinishOutcome, ExtensionWorkflowNodeFinishRequest,
-    ExtensionWorkflowRunDetail, ExtensionWorkflowRunRecord, ExtensionWorkflowStartOutcome,
-    ExtensionWorkflowStartRequest, ExtensionWorkflowTemplateOutcome,
+    ExtensionWorkflowDispatchOutcome, ExtensionWorkflowDispatchPreflight,
+    ExtensionWorkflowDispatchRequest, ExtensionWorkflowFinalizeRequest,
+    ExtensionWorkflowNodeAttemptRecord, ExtensionWorkflowNodeFinishOutcome,
+    ExtensionWorkflowNodeFinishRequest, ExtensionWorkflowRunDetail, ExtensionWorkflowRunRecord,
+    ExtensionWorkflowStartOutcome, ExtensionWorkflowStartRequest, ExtensionWorkflowTemplateOutcome,
     ExtensionWorkflowTemplateRecord, ExtensionWorkflowTemplateRequest,
     ExtensionWorkflowWaitRequest,
 };
@@ -1283,6 +1283,21 @@ impl Orchestrator {
             .list_extension_workflow_node_attempts(project_id, run_seq, limit)?)
     }
 
+    /// Read-only stop and steering gate for a waiting workflow task (its lease
+    /// row was released by `mark_waiting`; the wait/resume branch keeps its
+    /// recorded-epoch fence).
+    fn check_workflow_waiting_gate(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        steps: &[i64],
+    ) -> Result<(), OrchestratorError> {
+        if let Some(label) = self.db.emergency_start_block(project_id, task_id)? {
+            return Err(StorageError::Emergency(label).into());
+        }
+        self.check_task_steering_steps(project_id, task_id, steps)
+    }
+
     /// Dispatches one workflow node through the existing durable orchestrator:
     /// the run task must be the currently claimed, unexpired lease; a node
     /// with a required approval moves the task through `WaitReason::Approval`
@@ -1307,6 +1322,49 @@ impl Orchestrator {
                     "extension_workflow_not_found",
                 ))
             })?;
+        // An already-dispatched node keeps its idempotent replay: the storage
+        // dispatch checks the lease fence and returns `already_dispatched`
+        // without approval evaluation or impact admission.
+        if node.state == "dispatched" {
+            let effective = ExtensionWorkflowDispatchRequest {
+                project_id: request.project_id,
+                actor: request.actor,
+                run_seq: request.run_seq,
+                node_id: request.node_id,
+                owner: request.owner,
+                lease_epoch: request.lease_epoch,
+                expected_task_version: request.expected_task_version,
+                approval_cleared: false,
+                steps: request.steps,
+            };
+            return Ok(self
+                .db
+                .dispatch_extension_workflow_node(&effective, clock, redactor)?);
+        }
+        // Read-only stop, lease, steering gate first, before approval
+        // evaluation and before the approval wait/resume branches can mutate
+        // task or node state.
+        let action_hash = impkeeper_extensions::content_sha256(request.node_id.as_bytes());
+        let task_row = self.db.get_task(request.project_id, &detail.run.task_id)?;
+        if task_row.status == TaskStatus::Running {
+            let handle = format!("run{}:{}", request.run_seq, action_hash);
+            let gate_task = TaskDispatch {
+                task_id: &detail.run.task_id,
+                proof: LeaseProof {
+                    owner: request.owner,
+                    lease_epoch: request.lease_epoch,
+                },
+                steps: request.steps,
+                action_id: &handle,
+            };
+            self.check_task_dispatch(request.project_id, &gate_task, None, clock)?;
+        } else {
+            self.check_workflow_waiting_gate(
+                request.project_id,
+                &detail.run.task_id,
+                request.steps,
+            )?;
+        }
         let cleared = if node.requires_approval {
             match workflow_approval_cleared(
                 &self.db,
@@ -1417,38 +1475,6 @@ impl Orchestrator {
                 });
             }
         }
-        if node.state != "dispatched" {
-            let action_id = format!(
-                "run{}:{}",
-                request.run_seq,
-                impkeeper_extensions::content_sha256(request.node_id.as_bytes())
-            );
-            let task = TaskDispatch {
-                task_id: &detail.run.task_id,
-                proof: LeaseProof {
-                    owner: request.owner,
-                    lease_epoch: request.lease_epoch,
-                },
-                steps: request.steps,
-                action_id: &action_id,
-            };
-            let declaration = ImpactDeclaration {
-                targets: vec![format!(
-                    "extension_workflow:{}:{}",
-                    request.run_seq, request.node_id
-                )],
-                ..ImpactDeclaration::default()
-            };
-            self.admit_task_dispatch(
-                request.project_id,
-                &task,
-                None,
-                "extension_workflow_node",
-                &declaration,
-                clock,
-                redactor,
-            )?;
-        }
         let effective = ExtensionWorkflowDispatchRequest {
             project_id: request.project_id,
             actor: request.actor,
@@ -1460,9 +1486,50 @@ impl Orchestrator {
             approval_cleared: cleared,
             steps: request.steps,
         };
-        let outcome = self
+        // Read-only preflight before impact admission: a node that cannot
+        // dispatch (terminal conflict errors, dependency not ready/skipped,
+        // condition, approval wait, run budget, concurrency limit) returns the
+        // storage outcome with zero ledger/budget debit.
+        let outcome = match self
             .db
-            .dispatch_extension_workflow_node(&effective, clock, redactor)?;
+            .preflight_extension_workflow_node_dispatch(&effective, clock, redactor)?
+        {
+            ExtensionWorkflowDispatchPreflight::Blocked => self
+                .db
+                .dispatch_extension_workflow_node(&effective, clock, redactor)?,
+            ExtensionWorkflowDispatchPreflight::Dispatchable { attempt } => {
+                // One admitted action id per attempt so a legitimate retry
+                // gets a fresh admission instead of `task_dispatch_replayed`.
+                let action_id = format!("run{}:{}:a{}", request.run_seq, action_hash, attempt);
+                let task = TaskDispatch {
+                    task_id: &detail.run.task_id,
+                    proof: LeaseProof {
+                        owner: request.owner,
+                        lease_epoch: request.lease_epoch,
+                    },
+                    steps: request.steps,
+                    action_id: &action_id,
+                };
+                let declaration = ImpactDeclaration {
+                    targets: vec![format!(
+                        "extension_workflow:{}:{}",
+                        request.run_seq, request.node_id
+                    )],
+                    ..ImpactDeclaration::default()
+                };
+                self.admit_task_dispatch(
+                    request.project_id,
+                    &task,
+                    None,
+                    "extension_workflow_node",
+                    &declaration,
+                    clock,
+                    redactor,
+                )?;
+                self.db
+                    .dispatch_extension_workflow_node(&effective, clock, redactor)?
+            }
+        };
         if outcome.outcome != "approval_required" {
             return Ok(outcome);
         }

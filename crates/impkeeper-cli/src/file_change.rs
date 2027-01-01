@@ -114,13 +114,25 @@ fn open(db: &Path, clock: &dyn Clock) -> Result<Orchestrator, Failure> {
 }
 
 fn parse_steps(text: &str) -> Result<Vec<i64>, Failure> {
-    text.split(',')
-        .map(|part| {
-            part.trim().parse::<i64>().map_err(|_| {
-                "file-change: --steps must be comma-separated non-negative integers".into()
-            })
-        })
-        .collect()
+    let invalid = || -> Failure {
+        "file-change: --steps must be comma-separated non-negative integers".into()
+    };
+    let mut steps = Vec::new();
+    for part in text.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(invalid());
+        }
+        let step = trimmed.parse::<i64>().map_err(|_| invalid())?;
+        if step < 0 {
+            return Err(invalid());
+        }
+        if steps.contains(&step) {
+            return Err("file-change: --steps must not repeat a step".into());
+        }
+        steps.push(step);
+    }
+    Ok(steps)
 }
 
 fn scope<'a>(args: &'a ScopeArgs, steps: &'a [i64]) -> Result<FileChangeScope<'a>, Failure> {
@@ -393,6 +405,16 @@ mod tests {
             },
         );
         orch.set_host_policy(engine);
+    }
+
+    #[test]
+    fn steps_parser_rejects_empty_negative_duplicate_and_malformed() {
+        assert_eq!(parse_steps("0, 1,2").expect("valid steps"), vec![0, 1, 2]);
+        for text in [
+            "", " ", "1,", ",1", "1,,2", "-1", "1,-2", "x", "1,1", "1, 1",
+        ] {
+            assert!(parse_steps(text).is_err(), "{text:?} must be refused");
+        }
     }
 
     #[test]

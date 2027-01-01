@@ -2937,16 +2937,23 @@ fn workflow_node_dispatch_observes_stop_lease_steering_and_budget() {
         },
         refs: &refs,
     };
+    let approval_request = ExtensionWorkflowDispatchRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        run_seq: run.run.run_seq,
+        node_id: "gate",
+        owner: "worker",
+        lease_epoch: epoch,
+        expected_task_version: version,
+        approval_cleared: false,
+        steps: &[1],
+    };
     assert_eq!(
-        label(dispatch_node(
-            &mut orch,
-            &clock,
-            run.run.run_seq,
-            "gate",
-            "worker",
-            epoch,
-            version,
+        label(orch.dispatch_extension_workflow_node(
+            &approval_request,
             Some(&authority),
+            &clock,
+            &empty
         )),
         "approval_invalidated"
     );
@@ -3010,5 +3017,415 @@ fn workflow_node_dispatch_observes_stop_lease_steering_and_budget() {
     assert_eq!(
         label(orch.dispatch_extension_workflow_node(&request, None, &clock, &empty)),
         "emergency_stop_active"
+    );
+}
+
+fn ledger_actions(db: &Path) -> i64 {
+    Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(DISTINCT action_id) FROM task_impact_ledger",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn run_used(orch: &Orchestrator, run_seq: i64) -> u64 {
+    orch.get_extension_workflow_run(ALPHA, run_seq)
+        .unwrap()
+        .run
+        .budget_units_used
+}
+
+#[test]
+fn workflow_node_preconditions_and_retry_action_ids_avoid_impact_debit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db) = open_fresh(dir.path(), "workflow-preconditions.sqlite");
+    let empty = Redactor::empty();
+    ready_all(&mut orch, &clock, ALPHA);
+    let definition = json!({
+        "schema_version": 1,
+        "parameters": [{"name": "mode", "kind": "string", "required": true}],
+        "nodes": [
+            {
+                "id": "a", "kind": "tool", "tool": "alpha_tool", "operation": "a",
+                "depends_on": [], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 1
+            },
+            {
+                "id": "b", "kind": "tool", "tool": "alpha_tool", "operation": "b",
+                "depends_on": [], "optional": false, "retries": 1,
+                "requires_approval": false, "checkpoint": false, "budget_units": 2
+            },
+            {
+                "id": "c", "kind": "tool", "tool": "alpha_tool", "operation": "c",
+                "depends_on": [], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 1
+            },
+            {
+                "id": "d", "kind": "tool", "tool": "alpha_tool", "operation": "d",
+                "depends_on": [], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 1
+            },
+            {
+                "id": "notready", "kind": "tool", "tool": "alpha_tool", "operation": "notready",
+                "depends_on": ["a"], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 1
+            },
+            {
+                "id": "dep_c", "kind": "tool", "tool": "alpha_tool", "operation": "dep_c",
+                "depends_on": ["c"], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 1
+            }
+        ],
+        "max_concurrency": 2,
+        "budget_units": 5
+    });
+    register_workflow(&mut orch, &clock, ALPHA, workflow_key(), &definition).unwrap();
+    let run = start_run(
+        &mut orch,
+        &clock,
+        "run-preconditions",
+        r#"{"mode":"plain"}"#,
+    )
+    .unwrap()
+    .detail;
+    let claim = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let epoch = claim.lease.lease_epoch;
+    let version = claim.task.version;
+    let mut policy = PolicyEngine::new();
+    policy.set_project_policy(
+        ALPHA,
+        ProjectPolicy {
+            impact_budget: Some(ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets: 10,
+            }),
+            ..ProjectPolicy::default()
+        },
+    );
+    orch.set_host_policy(policy);
+    let request = |node_id: &'static str, steps: &'static [i64]| ExtensionWorkflowDispatchRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        run_seq: run.run.run_seq,
+        node_id,
+        owner: "worker",
+        lease_epoch: epoch,
+        expected_task_version: version,
+        approval_cleared: false,
+        steps,
+    };
+
+    // Empty steps refuse before admission with a configured budget.
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request("a", &[]), None, &clock, &empty)),
+        "task_dispatch_invalid"
+    );
+    assert_eq!(ledger_actions(&db), 0);
+    assert_eq!(run_used(&orch, run.run.run_seq), 0);
+
+    // Polling a dependency not-ready node writes no ledger row or run budget.
+    let not_ready = orch
+        .dispatch_extension_workflow_node(&request("notready", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(not_ready.outcome, "not_ready");
+    assert_eq!(ledger_actions(&db), 0);
+    assert_eq!(run_used(&orch, run.run.run_seq), 0);
+
+    // Permitted dispatch admits once.
+    let first_a = orch
+        .dispatch_extension_workflow_node(&request("a", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(
+        (first_a.outcome.as_str(), first_a.attempt),
+        ("dispatched", Some(1))
+    );
+    assert_eq!(ledger_actions(&db), 1);
+    assert_eq!(run_used(&orch, run.run.run_seq), 1);
+
+    // Second in-flight node fills max_concurrency 2.
+    let first_b = orch
+        .dispatch_extension_workflow_node(&request("b", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(
+        (first_b.outcome.as_str(), first_b.attempt),
+        ("dispatched", Some(1))
+    );
+    assert_eq!(ledger_actions(&db), 2);
+    assert_eq!(run_used(&orch, run.run.run_seq), 3);
+
+    // Concurrency-limited polling and already-dispatched replay debit nothing.
+    let limited = orch
+        .dispatch_extension_workflow_node(&request("c", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(limited.outcome, "concurrency_limited");
+    assert_eq!(ledger_actions(&db), 2);
+    assert_eq!(run_used(&orch, run.run.run_seq), 3);
+    let replay = orch
+        .dispatch_extension_workflow_node(&request("a", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(replay.outcome, "already_dispatched");
+    assert_eq!(ledger_actions(&db), 2);
+
+    // A pending_retry re-dispatch uses a fresh admitted action id and succeeds.
+    finish_node(
+        &mut orch,
+        &clock,
+        run.run.run_seq,
+        "b",
+        LeaseProof {
+            owner: "worker",
+            lease_epoch: epoch,
+        },
+        version,
+        1,
+        "failed",
+        "worker_failed",
+        "",
+    )
+    .unwrap();
+    let retry_b = orch
+        .dispatch_extension_workflow_node(&request("b", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(
+        (retry_b.outcome.as_str(), retry_b.attempt),
+        ("dispatched", Some(2))
+    );
+    assert_eq!(ledger_actions(&db), 3);
+    assert_eq!(run_used(&orch, run.run.run_seq), 5);
+
+    // Exhausted run budget skips the node without any ledger debit, and a
+    // dependent of a skipped node also skips without debit.
+    let skipped_budget = orch
+        .dispatch_extension_workflow_node(&request("c", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(skipped_budget.outcome, "skipped_budget");
+    assert_eq!(ledger_actions(&db), 3);
+    assert_eq!(run_used(&orch, run.run.run_seq), 5);
+    let skipped = orch
+        .dispatch_extension_workflow_node(&request("dep_c", &[1]), None, &clock, &empty)
+        .unwrap();
+    assert_eq!(skipped.outcome, "skipped_dependency_failed");
+    assert_eq!(ledger_actions(&db), 3);
+    assert_eq!(run_used(&orch, run.run.run_seq), 5);
+
+    // Expired lease refuses before admission; the ledger stays unchanged.
+    clock.advance(31);
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request("d", &[1]), None, &clock, &empty)),
+        "lease_expired"
+    );
+    assert_eq!(ledger_actions(&db), 3);
+}
+
+#[test]
+fn workflow_stop_precedes_invalidated_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "workflow-stop-pin.sqlite");
+    let empty = Redactor::empty();
+    ready_all(&mut orch, &clock, ALPHA);
+    register_workflow(
+        &mut orch,
+        &clock,
+        ALPHA,
+        workflow_key(),
+        &main_workflow_definition(),
+    )
+    .unwrap();
+    let run = start_run(&mut orch, &clock, "run-stop-pin", r#"{"mode":"plain"}"#)
+        .unwrap()
+        .detail;
+    let task_id = run.run.task_id.clone();
+    let claim = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let epoch = claim.lease.lease_epoch;
+    let (approvals, broker) = security(dir.path(), &clock);
+    let scope = ApprovalScope {
+        project_id: ALPHA.to_string(),
+        task_id: task_id.clone(),
+        tool: "workflow_node".to_string(),
+        operation: "approve".to_string(),
+        target: "gate".to_string(),
+        parameters: json!({}),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R2Modify,
+    };
+    let approval_id = approvals.submit(scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&approval_id, &scope, "owner", None)
+        .unwrap();
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    orch.steer(
+        ALPHA,
+        &task_id,
+        version,
+        &SteerUpdate {
+            from_step: 1,
+            invalidated_steps: Vec::new(),
+            invalidated_approvals: vec![approval_id.clone()],
+            note: None,
+        },
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    let mut refs = HashMap::new();
+    refs.insert(
+        task_id.clone(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_id],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: &approvals,
+            broker: &broker,
+        },
+        refs: &refs,
+    };
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    orch.activate_emergency_stop("owner", None, &clock).unwrap();
+    let before = orch.database().get_task(ALPHA, &task_id).unwrap();
+    let request = ExtensionWorkflowDispatchRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        run_seq: run.run.run_seq,
+        node_id: "gate",
+        owner: "worker",
+        lease_epoch: epoch,
+        expected_task_version: version,
+        approval_cleared: false,
+        steps: &[1],
+    };
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request, Some(&authority), &clock, &empty)),
+        "emergency_stop_active"
+    );
+    let after = orch.database().get_task(ALPHA, &task_id).unwrap();
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.version, before.version);
+    assert!(
+        orch.list_extension_workflow_node_attempts(ALPHA, run.run.run_seq, 8)
+            .unwrap()
+            .is_empty()
+    );
+    let detail = orch
+        .get_extension_workflow_run(ALPHA, run.run.run_seq)
+        .unwrap();
+    let gate = detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "gate")
+        .unwrap();
+    assert_eq!(gate.state, "pending");
+}
+
+#[test]
+fn workflow_stale_lease_refuses_the_wait_branch_without_state_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "workflow-wait-pin.sqlite");
+    let empty = Redactor::empty();
+    ready_all(&mut orch, &clock, ALPHA);
+    let definition = json!({
+        "schema_version": 1,
+        "parameters": [],
+        "nodes": [{
+            "id": "gate", "kind": "agent", "template": "alpha-template",
+            "depends_on": [], "optional": false, "retries": 0,
+            "requires_approval": true, "checkpoint": false, "budget_units": 1
+        }],
+        "max_concurrency": 1,
+        "budget_units": 5
+    });
+    register_workflow(&mut orch, &clock, ALPHA, workflow_key(), &definition).unwrap();
+    let run = start_run(&mut orch, &clock, "run-wait-pin", "{}")
+        .unwrap()
+        .detail;
+    let task_id = run.run.task_id.clone();
+    let first_claim = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let waited = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run.run_seq,
+        "gate",
+        "worker",
+        first_claim.lease.lease_epoch,
+        first_claim.task.version,
+        None,
+    )
+    .unwrap();
+    assert_eq!(waited.outcome, "waiting_approval");
+    let waiting = orch.database().get_task(ALPHA, &task_id).unwrap();
+    assert_eq!(waiting.status, TaskStatus::Waiting);
+    orch.resume(ALPHA, &task_id, waiting.version, &clock, &empty)
+        .unwrap();
+    let second = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let running = orch.database().get_task(ALPHA, &task_id).unwrap();
+    assert_eq!(running.status, TaskStatus::Running);
+    let before_run = orch
+        .get_extension_workflow_run(ALPHA, run.run.run_seq)
+        .unwrap();
+    // The node is waiting_approval and the task is Running: without the gate
+    // this branch would call `wait` and mutate task/node state.
+    assert_eq!(
+        before_run
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "gate")
+            .unwrap()
+            .state,
+        "waiting_approval"
+    );
+    let request = ExtensionWorkflowDispatchRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        run_seq: run.run.run_seq,
+        node_id: "gate",
+        owner: "other-owner",
+        lease_epoch: second.lease.lease_epoch,
+        expected_task_version: running.version,
+        approval_cleared: false,
+        steps: &[1],
+    };
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request, None, &clock, &empty)),
+        "stale_lease"
+    );
+    let after = orch.database().get_task(ALPHA, &task_id).unwrap();
+    assert_eq!(after.status, TaskStatus::Running);
+    assert_eq!(after.version, running.version);
+    let after_run = orch
+        .get_extension_workflow_run(ALPHA, run.run.run_seq)
+        .unwrap();
+    assert_eq!(after_run.run.state, before_run.run.state);
+    assert_eq!(
+        after_run
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "gate")
+            .unwrap()
+            .state,
+        "waiting_approval"
+    );
+    assert!(
+        orch.list_extension_workflow_node_attempts(ALPHA, run.run.run_seq, 8)
+            .unwrap()
+            .is_empty()
     );
 }

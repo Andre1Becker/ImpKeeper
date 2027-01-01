@@ -511,6 +511,8 @@ impl Orchestrator {
         // Decided up front, applied inside the transaction: a refused revert
         // must not move the state, while settling without a write needs none.
         let permit = self.require_file_change_policy(scope.project_id);
+        // The explicit check keeps the fixed label before the transaction
+        // closure; `update_file_change` rechecks the same scope and lease.
         self.db.check_file_change_scope(scope, clock)?;
         self.check_file_change_steering(scope)?;
         let change =

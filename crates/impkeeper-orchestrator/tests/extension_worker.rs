@@ -2680,6 +2680,20 @@ fn task_scoped_mcp_health_observes_stop_lease_steering_and_budget() {
             .unwrap()
             .is_empty()
     );
+    // Empty steps refuse before any contact or health row.
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[], "empty"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "task_dispatch_invalid"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Permitted control contacts the server once and records one health row.
     let record = orch
@@ -2749,6 +2763,75 @@ fn task_scoped_mcp_health_observes_stop_lease_steering_and_budget() {
     .unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
+    // An expired lease refuses before contact or a health row.
+    clock.advance(601);
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[1], "expired"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "lease_expired"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .len(),
+        2
+    );
+    clock.set(NOW);
+
+    // A configured budget admits once and refuses a second call with the same
+    // action id as a replay without another contact or health row.
+    let mut generous = PolicyEngine::new();
+    generous.set_project_policy(
+        ALPHA,
+        ProjectPolicy {
+            impact_budget: Some(ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets: 10,
+            }),
+            ..ProjectPolicy::default()
+        },
+    );
+    orch.set_host_policy(generous);
+    orch.check_task_extension_mcp_health(
+        &dispatch(epoch, &[1], "replay-check"),
+        &access,
+        &extension_authority(),
+        counting_http_health(calls.clone()),
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[1], "replay-check"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "task_dispatch_replayed"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .len(),
+        3
+    );
+
     // A configured budget over budget parks the task without contacting the
     // server or recording a health row.
     let mut policy = PolicyEngine::new();
@@ -2776,12 +2859,12 @@ fn task_scoped_mcp_health_observes_stop_lease_steering_and_budget() {
         )),
         "task_dispatch_impact_wait"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert_eq!(
         orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
             .unwrap()
             .len(),
-        2
+        3
     );
     assert_eq!(
         orch.database().get_task(ALPHA, "task-h").unwrap().status,
