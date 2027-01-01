@@ -1,6 +1,6 @@
 # ADR 0223 — Task-bound shell dispatch resolves the effective autonomy level
 
-- Status: accepted partial (standing owner approval for beta S4 continued; fixture evidence only; implementation `62e12633`, review-fix commit `7e73f841`, CI run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633` and [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841`, all four jobs success; beta S4 stays partial/continued until the B3 production caller)
+- Status: accepted partial (standing owner approval for beta S4 continued; fixture evidence only; implementation `62e12633`, review-fix commit `7e73f841`, CI run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633`, [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841` and [53125317780](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53125317780) on acceptance commit `fe8e2f1e`, all four jobs success; beta S4 stays partial/continued until the B3 production caller)
 - Decision scope: WP01 lead with WP02/WP05; beta S4 continuation; orchestrator contract 56; SQLite schema 51, product API 35 and interface contract 71 unchanged; no migration, route, event type or new crate
 
 ## Context

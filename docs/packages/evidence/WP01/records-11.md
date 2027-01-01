@@ -97,7 +97,7 @@ Gates actually run (local, on `7e73f841`):
 - `cargo test --locked -p impkeeper-core --test docs_links` → 1 passed, 0 failed.
 - `scripts/check-commits.sh origin/master..HEAD` → 3 commits checked, policy ok.
 
-Remote CI (fixtures only, no live calls): implementation run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633` and fix run [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841`, both `checks`, `commit-policy`, `desktop` and `ui` success. Acceptance-commit CI is recorded separately after this docs commit.
+Remote CI (fixtures only, no live calls): implementation run [53120543899](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53120543899) on `62e12633`, fix run [53123565693](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53123565693) on `7e73f841` and acceptance commit `fe8e2f1e` (`docs(wp01): accept task-dispatch autonomy slice as partial`) CI run [53125317780](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53125317780) on `fe8e2f1e`, all four jobs (`checks`, `commit-policy`, `desktop` and `ui`) success.
 
 Open / carried forward:
 
