@@ -259,11 +259,11 @@ fn start_product_server(
     .unwrap()
 }
 
-fn enroll(addr: SocketAddr) -> (String, String) {
+fn enroll(addr: SocketAddr) -> (String, String, String) {
     enroll_with_token(addr, ENROLL_TOKEN)
 }
 
-fn enroll_with_token(addr: SocketAddr, token: &str) -> (String, String) {
+fn enroll_with_token(addr: SocketAddr, token: &str) -> (String, String, String) {
     let raw = format!(
         "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Enrollment-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -278,7 +278,11 @@ fn enroll_with_token(addr: SocketAddr, token: &str) -> (String, String) {
         .as_str()
         .expect("csrf token")
         .to_string();
-    (cookie, csrf)
+    let session_id = value["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    (cookie, csrf, session_id)
 }
 
 const EXTENSION_MANIFEST: &str =
@@ -658,7 +662,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         None,
     )?;
     let addr = server.address().expect("tcp address");
-    let (cookie, csrf) = enroll_with_token(addr, WRITE_ENROLL_TOKEN);
+    let (cookie, csrf, session_id) = enroll_with_token(addr, WRITE_ENROLL_TOKEN);
     let submit_path = format!("/api/v1/projects/{PROJECT}/tasks");
     let submit_bad_csrf = post_json(
         addr,
@@ -1752,7 +1756,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 34);
+    assert_eq!(extensions_list_value["contract_version"], 35);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1874,6 +1878,56 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         autonomy_set_value["autonomy"]
     );
 
+    let grants_path = format!("/api/v1/projects/{PROJECT}/interactive-grants");
+    let grant_issued = post_json(
+        addr,
+        "/api/v1/admin/interactive-grants",
+        Some(&cookie),
+        Some(&csrf),
+        &json!({"session_id": session_id, "project_id": PROJECT, "scope": "terminal"}).to_string(),
+    );
+    assert_eq!(
+        grant_issued.status,
+        200,
+        "grant issue: {}",
+        String::from_utf8_lossy(&grant_issued.body)
+    );
+    let project_interactive_grants = get(addr, &grants_path, Some(&cookie), None);
+    assert_eq!(
+        project_interactive_grants.status,
+        200,
+        "grants list: {}",
+        String::from_utf8_lossy(&project_interactive_grants.body)
+    );
+    let grants_value = json_body(&project_interactive_grants);
+    assert_eq!(
+        grants_value["contract_version"],
+        json!(impkeeper_security::product_api::PRODUCT_API_CONTRACT_VERSION)
+    );
+    assert_eq!(grants_value["project_id"], json!(PROJECT));
+    assert_eq!(grants_value["grants"].as_array().map(Vec::len), Some(1));
+    assert_eq!(grants_value["grants"][0]["session_id"], json!(session_id));
+    assert_eq!(grants_value["grants"][0]["scope"], json!("terminal"));
+    assert_eq!(grants_value["grants"][0]["revoked"], json!(false));
+    assert_eq!(grants_value["truncated"], json!(false));
+    let grant_revoked = post_json(
+        addr,
+        "/api/v1/admin/interactive-grants/revoke",
+        Some(&cookie),
+        Some(&csrf),
+        &json!({"session_id": session_id}).to_string(),
+    );
+    assert_eq!(
+        grant_revoked.status,
+        200,
+        "grant revoke: {}",
+        String::from_utf8_lossy(&grant_revoked.body)
+    );
+    let project_interactive_grants_revoked = get(addr, &grants_path, Some(&cookie), None);
+    assert_eq!(project_interactive_grants_revoked.status, 200);
+    let grants_revoked_value = json_body(&project_interactive_grants_revoked);
+    assert_eq!(grants_revoked_value["grants"][0]["revoked"], json!(true));
+
     let analytics_query = format!(
         "window_start={}&window_end={}&comparison_start={}&comparison_end={}",
         NOW - 1_200,
@@ -1990,6 +2044,8 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "project_autonomy_get": response_record(&project_autonomy_get),
         "project_autonomy_set": response_record(&project_autonomy_set),
         "project_autonomy_conflict": response_record(&project_autonomy_conflict),
+        "project_interactive_grants": response_record(&project_interactive_grants),
+        "project_interactive_grants_revoked": response_record(&project_interactive_grants_revoked),
         "analytics_report": response_record(&analytics_report),
         "eta_report": response_record(&eta_report),
         "route_scope_set_approved": response_record(&route_scope_set_approved),
@@ -2029,7 +2085,7 @@ fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>>
     let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(product_db));
     let server = start_product_server(Arc::clone(&clock_dyn), product, audit_dir.path());
     let addr = server.address().expect("tcp address");
-    let (cookie, csrf) = enroll(addr);
+    let (cookie, csrf, _session_id) = enroll(addr);
 
     let list = get(
         addr,
@@ -2167,7 +2223,7 @@ fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>>
         unavailable_dir.path(),
     );
     let unavailable_addr = unavailable_server.address().expect("tcp address");
-    let (unavailable_cookie, _) = enroll(unavailable_addr);
+    let (unavailable_cookie, _, _) = enroll(unavailable_addr);
     let source_unavailable = get(
         unavailable_addr,
         &format!("/api/v1/projects/{PROJECT}/tasks"),

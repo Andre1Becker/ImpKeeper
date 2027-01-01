@@ -289,7 +289,7 @@ fn review_steps_and_activation_follow_the_shared_contract() {
     let (status, review) = service.post("review", &json!({"manifest": manifest}));
     assert_eq!(status, 200, "{review}");
     assert_eq!(keys(&review), ["contract_version", "review", "revision"]);
-    assert_eq!(review["contract_version"], 34);
+    assert_eq!(review["contract_version"], 35);
     assert_eq!(review["revision"], 0);
     // The same draft through the CLI's dry run.
     let cli = cli_setup(dir, &manifest, &["--dry-run"]);

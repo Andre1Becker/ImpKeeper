@@ -233,9 +233,9 @@ describe('live project autonomy client', () => {
     const fail = { ok: false, label: 'payload_invalid' };
     const readCases: Array<[string, unknown, string]> = [
       ['wrapper extra key', readBody({ extra: 1 }), PROJECT],
-      ['wrapper missing key', { contract_version: 34, project_id: PROJECT }, PROJECT],
+      ['wrapper missing key', { contract_version: 35, project_id: PROJECT }, PROJECT],
       ['old contract version', readBody({ contract_version: 33 }), PROJECT],
-      ['future contract version', readBody({ contract_version: 35 }), PROJECT],
+      ['future contract version', readBody({ contract_version: 36 }), PROJECT],
       ['string contract version', readBody({ contract_version: '34' }), PROJECT],
       ['foreign project echo', readBody({ project_id: 'project-b' }), PROJECT],
       ['foreign slug echo', readBody({ autonomy: state({ slug: 'project-b' }) }), PROJECT],
@@ -251,7 +251,7 @@ describe('live project autonomy client', () => {
       ['wrapper extra key', writeBody({ extra: 1 }), PROJECT, 'set'],
       [
         'wrapper missing key',
-        { contract_version: 34, project_id: PROJECT, action: 'set', autonomy: state() },
+        { contract_version: 35, project_id: PROJECT, action: 'set', autonomy: state() },
         PROJECT,
         'set',
       ],
@@ -263,7 +263,7 @@ describe('live project autonomy client', () => {
       ['non-boolean audit_recorded', writeBody({ audit_recorded: 'true' }), PROJECT, 'set'],
       [
         'missing audit_recorded',
-        { contract_version: 34, project_id: PROJECT, action: 'set', autonomy: state() },
+        { contract_version: 35, project_id: PROJECT, action: 'set', autonomy: state() },
         PROJECT,
         'set',
       ],

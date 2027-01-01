@@ -79,7 +79,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 34;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 35;
 /// Contract-version-30 vault lock/unlock response keys ([ADR 0213](../adr/0213-wp13-vault-lock-unlock-control-route.md)):
 /// the live lock state only, never a credential, passphrase or vault path.
 pub const PRODUCT_VAULT_RESPONSE_KEYS: [&str; 2] = ["contract_version", "locked"];
@@ -1030,6 +1030,15 @@ pub const PRODUCT_TASK_ETA_MIN_HISTORICAL_SAMPLES: usize = MIN_ETA_HISTORY_SAMPL
 /// Maximum timestamp or remaining value served by the ETA read route, mirroring
 /// the UI displayable unix-second bound (`ETA_MAX_DISPLAY_SECONDS`).
 pub const PRODUCT_TASK_ETA_UNIX_SECONDS_MAX: i64 = 8_640_000_000_000;
+
+/// Contract-version-35 project interactive grants read route bounds and exact
+/// key sets ([ADR 0221](../adr/0221-wp13-interactive-grants-route.md)): the
+/// owner-only project-scoped projection of the in-memory interactive grants.
+pub const PRODUCT_INTERACTIVE_GRANTS_LIMIT: usize = 256;
+pub const PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS: [&str; 4] =
+    ["contract_version", "project_id", "grants", "truncated"];
+pub const PRODUCT_INTERACTIVE_GRANT_KEYS: [&str; 3] = ["session_id", "scope", "revoked"];
+pub const PRODUCT_INTERACTIVE_GRANT_SCOPES: [&str; 2] = ["terminal", "browser"];
 
 /// Contract-version-34 project autonomy override management route bounds and
 /// exact key sets ([ADR 0220](../adr/0220-wp13-project-autonomy-route.md)):

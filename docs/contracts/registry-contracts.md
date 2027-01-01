@@ -4,7 +4,7 @@
 |---|---|
 | Manifest version | 1 |
 | SQLite schema | 51 (`migrations/0042_project_registry.sql`, `0047_project_indexing.sql`, `0048_autonomy_overrides.sql`, `0050_knowledge_experience.sql`, `0051_telemetry_retention_schedule.sql`) |
-| Product API | contract 34 |
+| Product API | contract 35 |
 | Owner | [WP18](../packages/WP18-conversations.md), slice 1 |
 | Decision | [ADR 0185](../adr/0185-wp18-project-registry.md) |
 

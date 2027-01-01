@@ -2,7 +2,7 @@
  * Live analytics read of the workbench (beta U5): strict client over the
  * accepted product API `GET /api/v1/projects/{project}/analytics` read route
  * (analytics route contract version 31; responses report the current wrapper
- * `contract_version` 34), which serves the telemetry-contract-9 analytics read
+ * `contract_version` 35), which serves the telemetry-contract-9 analytics read
  * model verbatim inside a three-key wrapper. The parser validates the exact
  * wrapper and model fail-closed and requires the project echo to equal the
  * requested project; the analytics-view contract v1 fixture model is separate.
@@ -330,7 +330,7 @@ function parseBreakdown(input: unknown): LiveAnalyticsBreakdownRow[] | null {
 
 /**
  * Parses the `200` analytics read response (`{contract_version, project_id,
- * report}`): exact keys, current wrapper `contract_version` 34 (analytics
+ * report}`): exact keys, current wrapper `contract_version` 35 (analytics
  * route contract version 31), project echo equal to the requested project, and
  * the telemetry-contract-9 report with its exact keys and accepted model
  * rules. Any drift fails closed as `payload_invalid`.

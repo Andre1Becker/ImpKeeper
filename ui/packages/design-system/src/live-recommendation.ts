@@ -789,7 +789,7 @@ function parseRecommendationRecord(
 /**
  * Parses the `200` recommendation preview response (`{contract_version,
  * project_id, recommendation}`): exact wrapper keys, the current wrapper
- * `contract_version` 34, the project echo equal to the requested project and
+ * `contract_version` 35, the project echo equal to the requested project and
  * the adaptive-routing-contract-3 record with its exact seventeen keys and
  * invariants, including the `task_id` echo equal to the requested task id.
  * Any drift fails closed as `interface_live_payload`.

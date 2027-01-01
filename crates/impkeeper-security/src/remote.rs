@@ -48,9 +48,11 @@ use crate::product_api::{
     PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
     PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
     PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FILE_DIFF_LINE_KEYS, PRODUCT_FILE_DIFF_RESPONSE_KEYS,
-    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
-    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_FRAME_KEYS, PRODUCT_INTERACTIVE_GRANT_KEYS, PRODUCT_INTERACTIVE_GRANT_SCOPES,
+    PRODUCT_INTERACTIVE_GRANTS_LIMIT, PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS,
+    PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS,
+    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS,
+    PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
     PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_RECOMMENDATION_MAX_BODY_BYTES,
     PRODUCT_RECOMMENDATION_RECORD_KEYS, PRODUCT_RECOMMENDATION_RESPONSE_KEYS,
     PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
@@ -1359,6 +1361,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "projects", _, "autonomy"]
+            | ["api", "v1", "projects", _, "interactive-grants"]
             | ["api", "v1", "projects", _, "extensions"]
             | ["api", "v1", "projects", _, "analytics"]
             | ["api", "v1", "emergency-stop"]
@@ -2357,6 +2360,13 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome) -> HttpResp
         && request.method == "POST"
     {
         return handle_product_project_autonomy_write(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "interactive-grants"
+        && request.method == "GET"
+    {
+        return handle_product_interactive_grants(shared, request, auth, project_id, path);
     }
     if durable_product_mode(shared)
         && segments.len() == 5
@@ -4349,6 +4359,143 @@ fn handle_product_project_autonomy(
         "autonomy": state.to_json(),
     });
     if !product_autonomy_response_ok(shared, &body, project_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// A bounded interactive-grant session identifier token: 1..=128 ASCII
+/// alphanumeric or `_ - . :` characters.
+fn valid_grant_session_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Exact-shape and redaction gate of the contract-version-35 project
+/// interactive grants read response
+/// `{contract_version, project_id, grants, truncated}`: the four wrapper keys,
+/// the current version, the requested project echo, at most
+/// `PRODUCT_INTERACTIVE_GRANTS_LIMIT` rows sorted ascending by unique
+/// `session_id`, each row with the exact three grant keys, a valid identifier
+/// token, a fixed scope label and a boolean `revoked`, the truncation flag
+/// equal to the expected flag (true only when a further grant exists, so it
+/// requires the bound of rows, and exactly the bound of rows may still be
+/// untruncated) and the outgoing redaction check.
+fn product_interactive_grants_response_ok(
+    shared: &Shared,
+    body: &Value,
+    project_id: &str,
+    expected_truncated: bool,
+) -> bool {
+    if !has_exact_keys(body, &PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS)
+        || body.get("contract_version").and_then(Value::as_u64)
+            != Some(u64::from(PRODUCT_API_CONTRACT_VERSION))
+        || body.get("project_id").and_then(Value::as_str) != Some(project_id)
+    {
+        return false;
+    }
+    let Some(grants) = body.get("grants").and_then(Value::as_array) else {
+        return false;
+    };
+    if grants.len() > PRODUCT_INTERACTIVE_GRANTS_LIMIT {
+        return false;
+    }
+    let rows_ok = grants.iter().all(|grant| {
+        has_exact_keys(grant, &PRODUCT_INTERACTIVE_GRANT_KEYS)
+            && grant
+                .get("session_id")
+                .and_then(Value::as_str)
+                .is_some_and(valid_grant_session_id)
+            && grant
+                .get("scope")
+                .and_then(Value::as_str)
+                .is_some_and(|scope| PRODUCT_INTERACTIVE_GRANT_SCOPES.contains(&scope))
+            && grant.get("revoked").is_some_and(Value::is_boolean)
+    });
+    let sorted_unique = grants.windows(2).all(|pair| {
+        matches!(
+            (
+                pair[0].get("session_id").and_then(Value::as_str),
+                pair[1].get("session_id").and_then(Value::as_str)
+            ),
+            (Some(left), Some(right)) if left < right
+        )
+    });
+    rows_ok
+        && sorted_unique
+        && body.get("truncated").and_then(Value::as_bool) == Some(expected_truncated)
+        && (!expected_truncated || grants.len() == PRODUCT_INTERACTIVE_GRANTS_LIMIT)
+        && passes_redaction(&shared.redactor, body)
+}
+
+/// Contract-version-35 project interactive grants read: owner session, empty
+/// query, read-path allowlist, validated projection of the in-memory
+/// interactive grant map filtered to the path project. Allowed reads are not
+/// audited.
+fn handle_product_interactive_grants(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_QUERY,
+        );
+    }
+    let mut grants: Vec<(String, String, bool)> = {
+        let stored = shared
+            .interactive_grants
+            .lock()
+            .expect("interactive grants lock");
+        stored
+            .values()
+            .filter(|grant| grant.project_id == project_id)
+            .map(|grant| (grant.session_id.clone(), grant.scope.clone(), grant.revoked))
+            .collect()
+    };
+    grants.sort_by(|left, right| left.0.cmp(&right.0));
+    let truncated = grants.len() > PRODUCT_INTERACTIVE_GRANTS_LIMIT;
+    grants.truncate(PRODUCT_INTERACTIVE_GRANTS_LIMIT);
+    let rows: Vec<Value> = grants
+        .into_iter()
+        .map(|(session_id, scope, revoked)| {
+            json!({"session_id": session_id, "scope": scope, "revoked": revoked})
+        })
+        .collect();
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "grants": rows,
+        "truncated": truncated,
+    });
+    if !product_interactive_grants_response_ok(shared, &body, project_id, truncated) {
         return product_write_denial(
             shared,
             auth,
@@ -8471,6 +8618,8 @@ mod tests {
             PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
             PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
             PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
+            PRODUCT_INTERACTIVE_GRANT_KEYS, PRODUCT_INTERACTIVE_GRANT_SCOPES,
+            PRODUCT_INTERACTIVE_GRANTS_LIMIT, PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS,
             PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS, PRODUCT_PAUSE_MAX_LIST_ITEMS,
             PRODUCT_PAUSE_MAX_TEXT_CHARS, PRODUCT_PAUSE_MAX_TOKEN_CHARS,
             PRODUCT_PIN_APPROVAL_PENDING_LIMIT, PRODUCT_QUOTA_USAGE_LIMIT,
@@ -13834,6 +13983,523 @@ mod tests {
         }
 
         #[test]
+        fn product_api_interactive_grants_is_owner_project_scoped_and_redacted() {
+            const FOREIGN_GRANT_CANARY: &str = "FOREIGN_GRANT_CANARY_SESSION";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("grants.sqlite");
+            drop(open_writer(&clock, &db_path, 163));
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let grant_path = "/api/v1/projects/project-a/interactive-grants";
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+
+            // An allowed read of the empty grant map adds no audit row.
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let (status, headers, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before,
+                "an allowed grants read adds no audit row"
+            );
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains(&owner.cookie) && !value.contains(&owner.csrf))
+            );
+            let empty: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&empty, &PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS);
+            assert_eq!(empty["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(empty["project_id"], "project-a");
+            assert_eq!(empty["grants"], json!([]));
+            assert_eq!(empty["truncated"], false);
+
+            // One grant is issued through the accepted admin route; a revoked
+            // grant of the same project and a foreign-project grant with a
+            // canary session id are seeded directly into the grant map.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/interactive-grants",
+                &[],
+                json!({
+                    "session_id": owner.session_id,
+                    "project_id": "project-a",
+                    "scope": "terminal"
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            {
+                let mut grants = server.shared.interactive_grants.lock().unwrap();
+                grants.insert(
+                    "session-0-browser".to_string(),
+                    InteractiveGrant {
+                        session_id: "session-0-browser".into(),
+                        project_id: "project-a".into(),
+                        scope: "browser".into(),
+                        revoked: true,
+                    },
+                );
+                grants.insert(
+                    FOREIGN_GRANT_CANARY.to_string(),
+                    InteractiveGrant {
+                        session_id: FOREIGN_GRANT_CANARY.into(),
+                        project_id: "project-b".into(),
+                        scope: "terminal".into(),
+                        revoked: false,
+                    },
+                );
+            }
+            let allowed_before_list = allowed_audit_rows(&audit_path);
+            let (status, headers, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before_list,
+                "an allowed grants read adds no audit row"
+            );
+            let body_text = String::from_utf8_lossy(&response).to_string();
+            assert!(!body_text.contains(FOREIGN_GRANT_CANARY));
+            assert!(!body_text.contains(&owner.cookie));
+            assert!(!body_text.contains(&owner.csrf));
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains(FOREIGN_GRANT_CANARY)
+                        && !value.contains(&owner.cookie)
+                        && !value.contains(&owner.csrf)),
+                "no secret or foreign grant in headers: {headers:?}"
+            );
+            let listed: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&listed, &PRODUCT_INTERACTIVE_GRANTS_RESPONSE_KEYS);
+            assert_eq!(listed["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(listed["project_id"], "project-a");
+            assert_eq!(listed["truncated"], false);
+            let rows = listed["grants"].as_array().expect("grant rows");
+            assert_eq!(rows.len(), 2, "only the project's own grants are listed");
+            for row in rows {
+                assert_keys(row, &PRODUCT_INTERACTIVE_GRANT_KEYS);
+            }
+            assert_eq!(
+                rows[0],
+                json!({"session_id": "session-0-browser", "scope": "browser", "revoked": true})
+            );
+            assert_eq!(
+                rows[1],
+                json!({"session_id": owner.session_id, "scope": "terminal", "revoked": false})
+            );
+            assert!(
+                PRODUCT_INTERACTIVE_GRANT_SCOPES.contains(&"terminal")
+                    && PRODUCT_INTERACTIVE_GRANT_SCOPES.contains(&"browser")
+            );
+
+            // The accepted audited revoke route flips the state and the read
+            // answers the authoritative updated grant; its audit row is
+            // metadata only.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/interactive-grants/revoke",
+                &[],
+                json!({"session_id": owner.session_id})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"revoked": true})
+            );
+            let (status, _, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200);
+            let after: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(after["grants"][1]["revoked"], true);
+            let audit_conn = rusqlite::Connection::open_with_flags(
+                &audit_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let revoke_detail: String = audit_conn
+                .query_row(
+                    "SELECT detail_json FROM audit_log
+                     WHERE action = 'session_revoked'
+                     AND target = '/api/v1/admin/interactive-grants/revoke'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&revoke_detail).unwrap(),
+                json!({"interactive_session": owner.session_id})
+            );
+
+            // Non-empty query is refused and audited.
+            let (status, _, response) =
+                owner.send_raw("GET", &format!("{grant_path}?x=1"), &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert!(blocked_count("invalid_query") >= 1);
+
+            // Non-owner role is refused with a blocked audit row.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'member' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            assert!(blocked_count("owner_required") >= 1);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET role = 'owner' WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+
+            // No canary, cookie or CSRF token exists in the audit storage so
+            // far, before any foreign-project request.
+            let audit_dump: String = audit_conn
+                .query_row(
+                    "SELECT COALESCE(group_concat(target || ' ' || detail_json, ' '), '')
+                     FROM audit_log",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!audit_dump.contains(FOREIGN_GRANT_CANARY));
+            assert!(!audit_dump.contains(&owner.cookie));
+            assert!(!audit_dump.contains(&owner.csrf));
+
+            // A project outside the session scope is refused and never echoed.
+            const FOREIGN_PROJECT: &str = "foreign-canary-project";
+            let (status, headers, response) = owner.send_raw(
+                "GET",
+                &format!("/api/v1/projects/{FOREIGN_PROJECT}/interactive-grants"),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(FOREIGN_PROJECT));
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains(FOREIGN_PROJECT)),
+                "foreign project canary in headers"
+            );
+            assert!(blocked_count("project_not_allowed") >= 1);
+
+            // Anonymous session is the inherited 401 with an auth_failure row.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 401);
+            let auth_failure: i64 = audit_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'auth_failure'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                auth_failure >= 1,
+                "an anonymous request writes an auth_failure audit row"
+            );
+
+            // A revoked session is refused 401 on the same read with the grant
+            // state unchanged; restoring the session lets the same request
+            // succeed again (non-vacuous control).
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 1 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 401);
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET revoked = 0 WHERE session_id = '{}'",
+                    owner.session_id
+                ));
+            }
+            let (status, _, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200, "restored session succeeds");
+            let restored: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(restored["grants"], after["grants"]);
+
+            // The listing is capped at the bound with `truncated` true only
+            // past the cap, keeping the ascending session_id order.
+            {
+                let mut grants = server.shared.interactive_grants.lock().unwrap();
+                for index in 0..=PRODUCT_INTERACTIVE_GRANTS_LIMIT {
+                    let session_id = format!("session-cap-{index:03}");
+                    grants.insert(
+                        session_id.clone(),
+                        InteractiveGrant {
+                            session_id,
+                            project_id: "project-a".into(),
+                            scope: "browser".into(),
+                            revoked: false,
+                        },
+                    );
+                }
+            }
+            let mut expected: Vec<String> = server
+                .shared
+                .interactive_grants
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|grant| grant.project_id == "project-a")
+                .map(|grant| grant.session_id.clone())
+                .collect();
+            expected.sort();
+            let (status, _, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200);
+            let capped: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(capped["truncated"], true);
+            let capped_rows = capped["grants"].as_array().expect("capped rows");
+            assert_eq!(capped_rows.len(), PRODUCT_INTERACTIVE_GRANTS_LIMIT);
+            for pair in capped_rows.windows(2) {
+                assert!(
+                    pair[0]["session_id"].as_str() < pair[1]["session_id"].as_str(),
+                    "grant rows are sorted ascending"
+                );
+            }
+            assert_eq!(
+                capped_rows.last().unwrap()["session_id"],
+                json!(expected[PRODUCT_INTERACTIVE_GRANTS_LIMIT - 1])
+            );
+            assert!(
+                !capped_rows
+                    .iter()
+                    .any(|row| row["session_id"]
+                        == json!(expected[PRODUCT_INTERACTIVE_GRANTS_LIMIT])),
+                "rows beyond the bound are omitted"
+            );
+
+            // Exactly the bound of 256 grants is valid and not truncated.
+            {
+                let mut grants = server.shared.interactive_grants.lock().unwrap();
+                grants.retain(|_, grant| grant.project_id != "project-a");
+                for index in 0..PRODUCT_INTERACTIVE_GRANTS_LIMIT {
+                    let session_id = format!("session-exact-{index:03}");
+                    grants.insert(
+                        session_id.clone(),
+                        InteractiveGrant {
+                            session_id,
+                            project_id: "project-a".into(),
+                            scope: "terminal".into(),
+                            revoked: false,
+                        },
+                    );
+                }
+            }
+            let (status, _, response) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 200, "exactly 256 grants is valid");
+            let exact: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(exact["truncated"], false);
+            assert_eq!(
+                exact["grants"].as_array().expect("exact rows").len(),
+                PRODUCT_INTERACTIVE_GRANTS_LIMIT
+            );
+
+            // An expired session is refused 401 on the same read.
+            {
+                server.shared.sessions.execute_for_test(&format!(
+                    "UPDATE device_sessions SET expires_at = {} WHERE session_id = '{}'",
+                    NOW - 1,
+                    owner.session_id
+                ));
+            }
+            let (status, _, _) = owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+
+            // A drifted stored grant (unknown scope) fails closed 503 without
+            // echoing the grant.
+            let (drift_server, drift_certs, drift_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let drift_audit_path = drift_audit.path().join("audit.db");
+            let mut drift_owner = connect_tls(&drift_server, drift_certs.path(), "localhost");
+            drift_owner.enroll();
+            drift_server
+                .shared
+                .interactive_grants
+                .lock()
+                .unwrap()
+                .insert(
+                    "session-drift".to_string(),
+                    InteractiveGrant {
+                        session_id: "session-drift".into(),
+                        project_id: "project-a".into(),
+                        scope: "shell".into(),
+                        revoked: false,
+                    },
+                );
+            let (status, _, response) = drift_owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("session-drift"));
+            let drift_conn = rusqlite::Connection::open_with_flags(
+                &drift_audit_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let drift_blocked: i64 = drift_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(drift_blocked >= 1);
+            drift_server.shutdown();
+
+            // A redactor matching a stored grant fails the read closed 503.
+            let (canary_server, canary_certs, _canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["session-redact"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            canary_server
+                .shared
+                .interactive_grants
+                .lock()
+                .unwrap()
+                .insert(
+                    "session-redact".to_string(),
+                    InteractiveGrant {
+                        session_id: "session-redact".into(),
+                        project_id: "project-a".into(),
+                        scope: "browser".into(),
+                        revoked: false,
+                    },
+                );
+            let (status, headers, response) = canary_owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("session-redact"));
+            assert!(
+                headers
+                    .values()
+                    .all(|value| !value.contains("session-redact")),
+                "redactor canary in headers"
+            );
+            canary_server.shutdown();
+
+            // The read route is served on a product_read_only instance over a
+            // non-empty grant state; the admin write routes stay refused.
+            let read_only_db = open_writer(&clock, &db_path, 164);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into(), "project-b".into()],
+                    true,
+                );
+            read_only_server
+                .shared
+                .interactive_grants
+                .lock()
+                .unwrap()
+                .insert(
+                    "session-ro".to_string(),
+                    InteractiveGrant {
+                        session_id: "session-ro".into(),
+                        project_id: "project-a".into(),
+                        scope: "browser".into(),
+                        revoked: false,
+                    },
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) = read_only_owner.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only grants read: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let read_only_value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(
+                read_only_value["contract_version"],
+                PRODUCT_API_CONTRACT_VERSION
+            );
+            assert_eq!(read_only_value["grants"].as_array().map(Vec::len), Some(1));
+            assert_eq!(
+                read_only_value["grants"][0],
+                json!({"session_id": "session-ro", "scope": "browser", "revoked": false})
+            );
+            let (status, _, response) = read_only_owner.send_raw(
+                "POST",
+                "/api/v1/admin/interactive-grants",
+                &[],
+                json!({
+                    "session_id": read_only_owner.session_id,
+                    "project_id": "project-a",
+                    "scope": "terminal"
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            read_only_server.shutdown();
+
+            // The in-memory fixture server keeps its unknown-route 404.
+            let (fixture_server, fixture_cert, _fixture_audit) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&fixture_server, fixture_cert.path(), "localhost");
+            fixture.enroll();
+            let (status, _, response) = fixture.send_raw("GET", grant_path, &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not found"})
+            );
+            fixture_server.shutdown();
+        }
+
+        #[test]
         fn product_api_analytics_report_is_owner_project_scoped_and_redacted() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -15740,7 +16406,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 34);
+            assert_eq!(value["contract_version"], 35);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -15824,7 +16490,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 34);
+            assert_eq!(member["contract_version"], 35);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -16046,7 +16712,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 34,
+                        "contract_version": 35,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

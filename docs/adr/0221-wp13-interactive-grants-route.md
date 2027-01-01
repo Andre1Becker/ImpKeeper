@@ -1,6 +1,6 @@
 # ADR 0221 — Interactive grant state served behind an owner-only project-scoped product API read route and bound in a live panel with a confirmation-gated revoke
 
-- Status: proposed (standing owner approval for beta U3; fixture/loopback evidence; implementation pending)
+- Status: implemented (standing owner approval for beta U3; fixture/loopback evidence; acceptance pending)
 - Decision scope: WP13/WP12 beta U3; product API contract 35, interface contract 70; security and runner-service contracts unchanged, SQLite schema 51 unchanged
 
 ## Context

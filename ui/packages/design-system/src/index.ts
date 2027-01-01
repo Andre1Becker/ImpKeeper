@@ -19,6 +19,8 @@ export * from './live-eta';
 export * from './components/LiveEta';
 export * from './live-autonomy';
 export * from './components/LiveAutonomy';
+export * from './live-grants';
+export * from './components/LiveGrants';
 export * from './live-recommendation';
 export * from './components/LiveRecommendation';
 export * from './live-registry';
