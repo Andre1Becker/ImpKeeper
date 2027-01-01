@@ -458,6 +458,7 @@ impl Orchestrator {
             worker_program,
             broker,
             cancelled,
+            None,
             clock,
             redactor,
         )
@@ -487,6 +488,40 @@ impl Orchestrator {
             worker_program,
             broker,
             cancelled,
+            None,
+            clock,
+            redactor,
+        )
+    }
+
+    /// Fixture variant of [`Self::run_task_extension_worker`] that invokes
+    /// `on_started` once after the worker `started` handshake and before the
+    /// supervisor re-checks cancellation, mirroring `ProcessSpec.on_started`.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_task_extension_worker_with_start_hook(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        request: &ExtensionWorkerRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        project_root: &Path,
+        worker_program: &Path,
+        broker: Option<&Broker>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        on_started: Box<dyn FnMut() + Send>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
+        require_task_scope(&request.context, task)?;
+        self.supervise_extension_worker(
+            Some(task),
+            request,
+            approval,
+            project_root,
+            worker_program,
+            broker,
+            cancelled,
+            Some(on_started),
             clock,
             redactor,
         )
@@ -502,6 +537,7 @@ impl Orchestrator {
         worker_program: &Path,
         broker: Option<&Broker>,
         cancelled: Option<&dyn Fn() -> bool>,
+        on_started: Option<Box<dyn FnMut() + Send>>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
@@ -643,7 +679,7 @@ impl Orchestrator {
             ],
             current_dir: Some(project_root.to_path_buf()),
             on_spawned: None,
-            on_started: None,
+            on_started,
         };
         let run =
             run_limited_process_worker(Some(deadline), Some(clock), &run_cancelled, spec, limits);

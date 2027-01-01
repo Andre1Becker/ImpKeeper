@@ -264,6 +264,26 @@ impl Worker {
         task: Option<&TaskDispatch<'_>>,
         inputs: &[(&str, &str)],
     ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
+        self.run_inner(fixture, task, inputs, None)
+    }
+
+    fn run_with_start_hook(
+        &self,
+        fixture: &mut Fixture,
+        task: &TaskDispatch<'_>,
+        inputs: &[(&str, &str)],
+        on_started: Box<dyn FnMut() + Send>,
+    ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
+        self.run_inner(fixture, Some(task), inputs, Some(on_started))
+    }
+
+    fn run_inner(
+        &self,
+        fixture: &mut Fixture,
+        task: Option<&TaskDispatch<'_>>,
+        inputs: &[(&str, &str)],
+        on_started: Option<Box<dyn FnMut() + Send>>,
+    ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
         let inputs: Vec<WorkerInput> = inputs
             .iter()
             .map(|(name, value)| WorkerInput {
@@ -307,8 +327,22 @@ impl Worker {
         let program = Path::new(env!("CARGO_BIN_EXE_impkeeper-extension-worker"));
         let root = fixture.dir.path();
         let redactor = Redactor::empty();
-        match task {
-            Some(task) => fixture.orch.run_task_extension_worker(
+        match (task, on_started) {
+            (Some(task), Some(on_started)) => {
+                fixture.orch.run_task_extension_worker_with_start_hook(
+                    task,
+                    &request,
+                    &authority,
+                    root,
+                    program,
+                    None,
+                    None,
+                    on_started,
+                    fixture.clock.as_ref(),
+                    &redactor,
+                )
+            }
+            (Some(task), None) => fixture.orch.run_task_extension_worker(
                 task,
                 &request,
                 &authority,
@@ -319,7 +353,7 @@ impl Worker {
                 fixture.clock.as_ref(),
                 &redactor,
             ),
-            None => fixture.orch.run_extension_worker(
+            (None, _) => fixture.orch.run_extension_worker(
                 &request,
                 &authority,
                 root,
@@ -1526,55 +1560,13 @@ fn a_lease_that_expires_during_an_extension_worker_run_stops_and_reaps_it() {
     assert_eq!(control.outcome, "ok");
     assert!(control.worker_started && control.worker_stopped);
 
-    let ready = fixture.dir.path().join("extension-worker.ready");
-    let go = fixture.dir.path().join("extension-worker.go");
-    let running = fixture.dir.path().join("extension-worker.running");
-    let _ = fs::remove_file(&ready);
-    let _ = fs::remove_file(&go);
-    let _ = fs::remove_file(&running);
-    let clock = fixture.clock.clone();
-    let watch_path = ready.clone();
-    let go_path = go.clone();
-    let running_path = running.clone();
-    let watcher = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let wait_for = |path: &Path| {
-            while !path.exists() {
-                if std::time::Instant::now() > deadline {
-                    return false;
-                }
-                std::thread::yield_now();
-            }
-            true
-        };
-        if !wait_for(&watch_path) {
-            return false;
-        }
-        if fs::write(&go_path, b"go").is_err() {
-            return false;
-        }
-        // Second explicit marker: the worker is past its started handshake
-        // and parked only after this round trip, so no sleep is needed.
-        if !wait_for(&running_path) {
-            return false;
-        }
-        clock.set(NOW + 601);
-        true
-    });
-    let ready_str = ready.to_str().unwrap().to_string();
-    let go_str = go.to_str().unwrap().to_string();
-    let running_str = running.to_str().unwrap().to_string();
-    let result = worker.run(
+    let hook_clock = fixture.clock.clone();
+    let result = worker.run_with_start_hook(
         &mut fixture,
-        Some(&binding(epoch, "expires")),
-        &[
-            ("fixture_mode", "hang"),
-            ("fixture_ready_file", ready_str.as_str()),
-            ("fixture_go_file", go_str.as_str()),
-            ("fixture_running_file", running_str.as_str()),
-        ],
+        &binding(epoch, "expires"),
+        &[("fixture_mode", "hang")],
+        Box::new(move || hook_clock.set(NOW + 601)),
     );
-    assert!(watcher.join().unwrap(), "worker did not start in time");
     assert_eq!(label(result), "lease_expired");
     let runs = fixture.orch.list_extension_worker_runs(PROJECT, 8).unwrap();
     assert_eq!(runs.len(), 2);
