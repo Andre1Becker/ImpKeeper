@@ -1,6 +1,6 @@
 # ADR 0220 — Project autonomy override bound live behind a project-scoped product API route pair with an `expected_version` stale-write token and authoritative read-back
 
-- Status: proposed (standing owner approval for beta U4; fixture/loopback evidence; implementation pending)
+- Status: accepted partial (standing owner approval for beta U4; fixture/loopback evidence; implementation `0e41fc75`, CI run 53082020895; beta U4 stays partial)
 - Decision scope: WP13/WP12 beta U4; product API contract 34, interface contract 69; registry contract (autonomy overrides) and SQLite schema 51 unchanged
 
 ## Context

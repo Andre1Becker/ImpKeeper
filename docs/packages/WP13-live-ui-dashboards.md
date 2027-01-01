@@ -20,7 +20,7 @@
 - [Accepted partial — U4 quota-usage read-only panel with golden capture and per-family gap analysis (beta U4; fixture/loopback; other families open)](evidence/WP13/records-07.md)
 - [Accepted partial — U5 analytics read route and inspector binding with per-surface gap analysis (beta U5; WP13 lead; context/compression/subagents/waits/ETA/UI export open)](evidence/WP13/records-08.md)
 - [Accepted partial — U5 continued task ETA read route and live ETA inspector (beta U5; WP13 lead; context/compression/subagents/waits/UI export open)](evidence/WP13/records-09.md)
-- [Proposed slice — U4 continued project autonomy override route and live panel with `expected_version` stale refusal (beta U4; WP13 lead; other families open)](evidence/WP13/records-10.md)
+- [Accepted partial — U4 continued project autonomy override route and live panel with `expected_version` stale refusal (beta U4; WP13 lead; other families open)](evidence/WP13/records-10.md)
 - [Cross-link — U6 recommendation preview route (beta U6 partial accepted; WP12 lead; composer binding: [records-05](evidence/WP12/records-05.md))](evidence/WP12/records-03.md)
 - [Cross-link — U2 bounded redacted file-change diffs (beta U2 partial accepted; WP04 lead; product API read shape, live-view replay open)](evidence/WP04/records-03.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence; UI binding deferred to U5)](evidence/WP10/records-05.md)
