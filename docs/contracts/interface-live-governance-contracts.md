@@ -135,7 +135,7 @@ Since interface contract 69 ([ADR 0220](../adr/0220-wp13-project-autonomy-route.
 
 ## Live interactive grants panel (WP13)
 
-Since interface contract 70 ([ADR 0221](../adr/0221-wp13-interactive-grants-route.md)), implemented 2027-01-01 under the standing owner approval for beta U3 (fixture/loopback evidence; acceptance pending). Grant issuance UI stays open; this panel reads grant state and binds the existing accepted audited revoke route only.
+Since interface contract 70 ([ADR 0221](../adr/0221-wp13-interactive-grants-route.md)), accepted partial 2027-01-01 under the standing owner approval for beta U3 (fixture/loopback evidence; implementation `83f4145a`, CI run 53094846073). Grant issuance UI stays open; this panel reads grant state and binds the existing accepted audited revoke route only.
 
 - **Grants client:** `ui/packages/design-system/src/live-grants.ts` mirrors the product API contract over the [contract-version-35 project interactive grants read route](product-api-contracts.md#project-interactive-grants-read-route-contract-35) and adds `parseLiveGrant`, `parseLiveGrantsResponse`, `fetchLiveGrants` and `revokeLiveGrant`; a parse failure or a malformed `200` body maps to the fixed `payload_invalid` label while a transport failure maps to `network_error`.
   - `parseLiveGrant` requires the exact three-key row `{session_id, scope, revoked}`: `session_id` is a bounded token of 1..=128 ASCII alphanumeric or `_ - . :` characters, `scope` is one of `LIVE_GRANT_SCOPES` (`terminal`, `browser`) and `revoked` is a boolean; any missing or extra key, wrong type or unknown scope fails closed.
