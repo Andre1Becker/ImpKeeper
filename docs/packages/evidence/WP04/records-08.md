@@ -95,7 +95,7 @@ Review: the independent review returned approve with fixes; all six findings wer
 ### Remote CI
 
 - Implementation-head CI run [53172707219](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53172707219) on `66875f83`: commit-policy, checks, desktop and ui all success.
-- Acceptance docs commit CI run is recorded in the record-CI follow-up commit.
+- Acceptance docs commit `92d9f344` (`docs(wp04): accept isolated real host toolchain slice`) passed CI run [53175370140](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53175370140) (commit-policy, checks, desktop and ui all success); this record commit triggers a further CI run reported in the delivery report.
 
 ### Open limits and carried forward
 
