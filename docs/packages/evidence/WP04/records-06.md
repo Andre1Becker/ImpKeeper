@@ -29,7 +29,7 @@ CPU/RAM limits for shell/MCP/browser/dry-run/report and mid-run lease expiry (sl
 ### Contracts
 
 - [Orchestrator contracts](../../../contracts/orchestrator-contracts.md) 57 to 58 under [ADR 0225](../../../adr/0225-wp04-ungated-dispatch-steering-impact.md): file-change steering binding and labels, task-scoped MCP health gate, workflow node gate (steps, declaration, invalidated-approval refusal), unbound health refusal, and the updated carry-forward limitation naming browser, dry-run and unbound shell/extension/MCP as without a task scope. Changelog row 58.
-- Runner and telemetry orchestrator-version rows swept to 58; runtime, extension, product API 35, interface 71 and SQLite schema 51 stay unchanged (the additive `steps` fields are orchestrator-contract binding inputs; no migration, event or route change).
+- Runner and telemetry orchestrator-version rows swept to 58; runtime, extension, product API 35, interface 71 and SQLite schema 51 stay unchanged (the additive `steps` fields are orchestrator-contract binding inputs; no migration, event or route change). The [extension contract](../../../contracts/extension-contracts.md) version stays 7: its workflow and MCP-health paragraphs carry cross-reference wording pointing to orchestrator contract 58 only (no version, schema or event change).
 - No new crate or dependency.
 
 ### Allowed files
@@ -45,3 +45,53 @@ CPU/RAM limits for shell/MCP/browser/dry-run/report and mid-run lease expiry (sl
 ### Budget
 
 One implementation session (cap 4 agent-hours); fixtures and loopback only; one independent review; no live calls, no paid services, €0 external spend.
+
+## Result
+
+Accepted as a partial slice under the standing owner approval 2027-01-01 (fixture/loopback evidence) for beta B3 continued: proposal `c9d029c6`, implementation `91ebed3f` (`feat(wp04): gate remaining task-scoped dispatch paths`, CI run [53143570483](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53143570483) on `91ebed3f`: checks, commit-policy, desktop and ui all success), review-fix `cb12b022` (`fix(wp04): gate workflow dispatch before approval and admission`, CI run [53146912207](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53146912207) on `cb12b022`: checks, commit-policy, desktop and ui all success), PR #69. Independent review returned block; its findings are applied in `cb12b022` and the acceptance commit (see Review fixes below).
+
+### Per-item result
+
+| Item | Result | Evidence and limits |
+|---|---|---|
+| 1. File changes (`apply_file_change`, `revert_file_change`) | **accepted** | `FileChangeScope.steps` and CLI `--steps` (comma-separated non-negative unique integers; empty/negative/duplicate/malformed refused by the parser) refuse an empty binding `task_dispatch_invalid` and an invalidated step `steering_invalidated` after stop/version/lease and before impact admission. No approval id exists for file changes. CLI tests cover steering refusal with zero write, an unaffected step control, and malformed/empty `--steps` with zero write. |
+| 2. MCP health check (`check_task_extension_mcp_health`) | **accepted** | Task-scoped form behind the gate with one target `mcp_health:<server_id>`, operation `extension_mcp_health`; unbound `check_extension_mcp_health` refuses a task-scoped context `task_dispatch_unbound`. Fixtures cover stop, stale/expired lease, empty steps, steering invalidation, unaffected control, configured-budget admission and same-action replay refusal (`task_dispatch_replayed`), and over-budget park with zero server contact or health row. |
+| 3. Workflow node dispatch (`dispatch_extension_workflow_node`) | **accepted partial** | `steps` on `ExtensionWorkflowDispatchRequest`, run-task/lease binding, declaration `extension_workflow:<run_seq>:<node_id>`, invalidated-approval refusal, already-dispatched replay, read-only stop/lease/steering gate before approval evaluation and wait/resume branches, read-only storage preflight before impact admission, and per-attempt action id `extension_workflow_node:run<run_seq>:<sha256(node_id)>:a<attempt>`. Fixtures cover empty steps, expired lease, not-ready, concurrency-limited, skipped-budget and skipped-dependency polling with zero ledger/budget debit, pending-retry re-dispatch with a fresh admitted action, stop-before-approval pinning and stale-lease-refuses-wait-branch pinning. Limit: preflight and dispatch are separate storage calls, so an external concurrent change between them can leave an admitted action un-dispatched (same residual as any admission before a later failing step). |
+| 4. Browser (`run_browser`) | **open (recorded limitation)** | No task id or lease proof in `BrowserConfig`; recorded with `file:line` evidence, owned by WP04/WP05. |
+| 5. Dry-run (`run_dry_run`) | **open (recorded limitation)** | No task id or lease proof in `DryRunConfig`; recorded with `file:line` evidence, owned by WP04/WP05. |
+| 6. Unbound shell / extension worker / MCP tool call | **open (recorded limitation)** | No task id or lease proof on the unbound forms; task-scoped extension contexts already refuse `task_dispatch_unbound`. Owned by WP04/WP05. |
+| 7. Check order, labels, declarations | **accepted** | Stop, lease, steering then impact admission; fixed labels; zero side effect on refusal; no double debit on replay/park; workflow gate order pinned by tests. |
+
+### Delivered changes
+
+- `crates/impkeeper-orchestrator/src/dispatch.rs`: shared steering step check helper; task-bound gate order unchanged.
+- `crates/impkeeper-orchestrator/src/file_changes.rs`: stored-steering step check on apply/preview/revert after stop/version/lease and before impact admission, plus a note on the redundant pre-transaction scope check in revert.
+- `crates/impkeeper-orchestrator/src/extensions.rs`: task-scoped MCP health gate (`check_task_extension_mcp_health`, unbound refusal); workflow dispatch rewrite with read-only gate before approval/wait/resume, storage preflight before admission and per-attempt action id.
+- `crates/impkeeper-storage/src/extensions_workflows.rs`: additive `steps` field and read-only `preflight_extension_workflow_node_dispatch` mirroring dispatch eligibility without writes.
+- `crates/impkeeper-storage/src/file_changes.rs`: additive `FileChangeScope.steps`.
+- `crates/impkeeper-cli/src/file_change.rs`: required `--steps` parser rejecting empty/negative/duplicate/malformed input; unit test for the parser.
+- Fixture tests: `crates/impkeeper-orchestrator/tests/{extension_worker.rs,extension_workflow.rs,extension_registry.rs,reversible_file_changes.rs}` and `crates/impkeeper-cli/tests/file_change.rs`.
+- Contracts and docs: orchestrator contract 58, changelog row 58, ADR 0225 accepted partial, ADR README row 0225, WP04/WP05 hub links, beta-dispatch B3 row, beta-release-ready next action, `docs/mvp-task-list.md` item 1 remainder; runner and telemetry orchestrator-version rows swept to 58.
+
+### Tests actually run
+
+- `cargo fmt --all --check` — clean on the fix candidate.
+- `cargo test --locked -p impkeeper-orchestrator --test extension_workflow` — 11 passed (includes empty steps, expired lease, not-ready/concurrency/skipped zero-debit, budget retry, stop-before-approval and stale-lease-wait-branch pinning tests).
+- `cargo test --locked -p impkeeper-orchestrator --test extension_worker` — 18 passed (includes empty steps, expired lease and configured-budget replay for MCP health).
+- `cargo test --locked -p impkeeper-orchestrator --test extension_registry --test reversible_file_changes` — 23 and 19 passed.
+- `cargo test --locked -p impkeeper-cli --test orchestrator_fixture` — 47 passed.
+- `cargo test --locked -p impkeeper-cli --test file_change` — 7 passed (includes malformed/empty `--steps` CLI test); `cargo test --locked -p impkeeper-cli --bin impkeeper file_change::tests::steps_parser_rejects_empty_negative_duplicate_and_malformed` — 1 passed.
+- `cargo clippy --locked --all-targets --all-features -p impkeeper-orchestrator -p impkeeper-storage -p impkeeper-cli -- -D warnings` — clean.
+- `cargo test --locked -p impkeeper-core --test docs_links` — passed on the acceptance candidate.
+- `scripts/check-commits.sh origin/master..HEAD` — passed on the pushed range.
+- Remote CI: implementation run 53143570483 on `91ebed3f` (checks, commit-policy, desktop, ui all success); fix run 53146912207 on `cb12b022` (checks, commit-policy, desktop, ui all success); the acceptance docs commit triggers a further run, reported in the delivery report.
+
+### Review fixes
+
+Independent review returned block; applied in `cb12b022` and this acceptance commit: **B1** workflow node dispatch now checks the read-only storage preflight (`preflight_extension_workflow_node_dispatch`) before `admit_task_dispatch`, so non-dispatch outcomes (dependency not ready/skipped, condition, approval wait, run budget, concurrency limit) debit no ledger or budget unit and return the storage outcome without admission; admission runs immediately before the mutating dispatch transaction. The workflow action id includes the attempt (`:a<attempt>`), so a legitimate `pending_retry` re-dispatch gets a fresh admitted action instead of `task_dispatch_replayed`; tests with a configured budget cover `pending_retry`, not-ready, concurrency-limited, skipped-budget and skipped-dependency polling with zero debit. **I1** the read-only stop/lease/steering gate runs before approval evaluation and before the approval wait/reconcile/resume branches, keeping already-dispatched replay as `already_dispatched`; pinning tests cover active stop with an invalidated approval (`emergency_stop_active`, zero state change) and a stale lease on the wait branch (`stale_lease`, zero state change). **I2** this Result section, ADR 0225 status/implementation/review-fix/CI, ADR README row, changelog row 58 with implementation and fix runs, and the extension-contract cross-reference clarification. **M1** CLI `--steps` rejects empty, negative, duplicate and malformed entries with a parser unit test and CLI integration test. **M2** added the note on the redundant revert scope check. **M3** added the missing MCP health (expired lease, empty steps, replay) and workflow (empty steps, expired lease, budget retry, not-ready/concurrency/skipped, stop-before-wait) coverage.
+
+### Open limits
+
+- Browser, dry-run and unbound shell/extension/MCP calls remain without a task scope and ungated; owned by WP04/WP05.
+- Workflow preflight and the dispatch transaction are separate storage calls; a concurrent external change between them can admit an action that is not dispatched (residual race, documented in ADR 0225).
+- Remaining B3 work (slice 4 CPU/RAM beyond extension workers and mid-run lease expiry), live evidence, WP04/WP05 closure and Gate C stay open.
