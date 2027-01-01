@@ -1,6 +1,6 @@
 # ADR 0230 — Task scope and dispatch gate for browser, dry-run and unbound callers
 
-- Status: proposed 2027-01-01 under the standing owner approval for beta B3 remainder (slice 4 of batch 23; fixture evidence), recorded in [WP04 records-11](../packages/evidence/WP04/records-11.md).
+- Status: accepted partial 2027-01-01 under the standing owner approval for beta B3 remainder (slice 4 of batch 23; fixture evidence); implementation `49902304` (CI run [53211610496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53211610496)), recorded in [WP04 records-11](../packages/evidence/WP04/records-11.md).
 - Decision scope: WP04/WP05 beta B3; orchestrator contract 62; browser and dry-run contracts 4. No migration, route, event type, new crate or dependency.
 
 ## Context

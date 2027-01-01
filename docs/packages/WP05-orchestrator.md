@@ -9,7 +9,7 @@
 - Cross-package slice: [worker resource limits on the remaining paths and mid-run lease expiry](evidence/WP04/records-07.md) (beta B3 remainder, orchestrator contract 59) is recorded in the WP04 brief.
 - Cross-package slice: [real external stdio MCP server path](evidence/WP04/records-09.md) (beta B3 remainder, orchestrator contract 60) is recorded in the WP04 brief.
 - Cross-package slice: [resident-memory accounting and the OS kill bound](evidence/WP04/records-10.md) (beta B3 remainder, orchestrator contract 61) is recorded in the WP04 brief.
-- Cross-package slice: [task scope and dispatch gate for browser, dry-run and unbound callers](evidence/WP04/records-11.md) (beta B3 remainder, orchestrator contract 62, proposed) is recorded in the WP04 brief.
+- Cross-package slice: [task scope and dispatch gate for browser, dry-run and unbound callers](evidence/WP04/records-11.md) (beta B3 remainder, orchestrator contract 62, accepted partial with fixture evidence) is recorded in the WP04 brief.
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 

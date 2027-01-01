@@ -4,7 +4,7 @@
 
 ## Slice proposal — task scope and dispatch gate for browser, dry-run and unbound callers (beta B3 remainder, slice 4 of batch 23)
 
-Proposed under the standing owner approval for beta B3 (slice 4 of batch 23), before implementation. Predecessors: [records-02](records-02.md) (task-bound gate and the three gate methods), [records-05](records-05.md) (headless CLI production caller), [records-06](records-06.md) (steering and impact gating on file changes, MCP health and workflow nodes), [records-07](records-07.md) (CPU/RAM limits and the mid-run lease watch) and [records-10](records-10.md) (names browser, dry-run and unbound callers as the next B3 slice). Lead brief [WP04](../../WP04-runtime-tools.md), cross-linked from [WP05](../../WP05-orchestrator.md). See [ADR 0230](../../../adr/0230-wp04-browser-dryrun-task-scope.md).
+Accepted as a partial slice (fixture evidence) under the standing owner approval 2026-12-18 for beta B3 remainder (slice 4 of batch 23) on 2027-01-01: proposal `168d4d9b` (`docs(wp04): propose browser and dry-run task scope gate`), implementation `49902304` (`feat(wp04): implement browser and dry-run task scope gate`, implementation-head CI run [53211610496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53211610496) on `49902304`), PR #74. Predecessors: [records-02](records-02.md) (task-bound gate and the three gate methods), [records-05](records-05.md) (headless CLI production caller), [records-06](records-06.md) (steering and impact gating on file changes, MCP health and workflow nodes), [records-07](records-07.md) (CPU/RAM limits and the mid-run lease watch) and [records-10](records-10.md) (names browser, dry-run and unbound callers as the next B3 slice). Lead brief [WP04](../../WP04-runtime-tools.md), cross-linked from [WP05](../../WP05-orchestrator.md). See [ADR 0230](../../../adr/0230-wp04-browser-dryrun-task-scope.md).
 
 ### Gap analysis (at `b6cd5261`; `rt` = `crates/impkeeper-runtime/src`, `orc` = `crates/impkeeper-orchestrator/src`, `st` = `crates/impkeeper-storage/src`, `cli` = `crates/impkeeper-cli`)
 
@@ -49,9 +49,11 @@ One implementation session (cap 4 agent-hours); fixtures only; one independent r
 
 ## Result
 
-Result after the independent review fixes (implementation committed as the implementation commit; acceptance status, implementation commit SHA and implementation CI run id are filled by the coordinator and the acceptance phase).
+Accepted as a partial slice (fixture evidence) under the standing owner approval 2026-12-18 for beta B3 remainder on 2027-01-01: proposal `168d4d9b` (`docs(wp04): propose browser and dry-run task scope gate`), implementation `49902304` (`feat(wp04): implement browser and dry-run task scope gate`, implementation-head CI run [53211610496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53211610496) on `49902304`), PR #74.
 
 Built: additive per-step gate seams `run_browser_gated` and `run_dry_run_gated` (the browser gate closure receives `operation`, `host`, the presented approval and the upload `requires_approval` flag; the dry-run closure receives `operation`, `tool` and the presented approval; `run_browser`/`run_dry_run` delegate with an always-allow gate and unchanged behavior), the `Orchestrator::run_task_browser` and `Orchestrator::run_task_dry_run` task-scoped methods (stored effective autonomy resolved like the shell path with `config.profile` ignored and `autonomy_unavailable` before any check, per-step gate in the shell order with the presented approval binding and state checks, impact admission with one target `browser:<host>` resp. `dry_run:<tool>`, uploads declaring `external_effect: true`, action id `<operation>:<action_id>:s<index>` per step, and the mid-run lease watch reporting `cancelled` with `denial_reason = "lease_expired"`), the headless `impkeeper task-dispatch browser|dry-run` subcommands, and contract/ADR/hub/beta wording with the unbound boundary recorded. Evidence is fixture/loopback only.
+
+Review: the independent review returned approve with fixes (1 BLOCKING literal sweep, 2 IMPORTANT and 2 MINOR), all five findings applied in `49902304`; a focused re-review over `168d4d9b..49902304` returned approve with all five findings closed and no blocking findings, plus two non-blocking notes recorded in the limits below. Documented and coded only: `run_task_browser` credential-closure restoration has no test exercising a `Some(closure)` config across calls; when policy returns `Ask` for an upload step with no presented approval the runtime returns waiting before the gate, so the stop/lease labels apply only to the Allow-decision upload refusal path (matches the documented gate ordering, zero effect).
 
 ### Review fixes applied
 
@@ -70,7 +72,7 @@ Built: additive per-step gate seams `run_browser_gated` and `run_dry_run_gated` 
 | 3. Mid-run lease expiry | **implemented** | Both task-scoped methods capture the dispatch lease expiry after each step gate and pass a lease-watch cancellation closure; the fixture tests advance the fixed clock in `ProcessSpec.on_started` while a `--block` worker runs (positive control without the advance completes). Limit: stop and reap of the direct child at the next 5 ms supervisor poll, no stronger OS-level guarantee. |
 | 4. Unbound callers | **implemented (boundary) / evidenced only** | Unbound `run_browser`/`run_dry_run` keep policy-only signatures with no task id or lease proof and stay reachable from the fixture CLI only; unbound extension/MCP entry points keep refusing a task context `task_dispatch_unbound`; the task-scoped methods refuse an empty binding `task_dispatch_invalid`, a missing lease `lease_not_found`, a foreign approval scope `task_dispatch_scope` and an active emergency stop. Not a new capability. |
 | 5. CLI caller | **implemented** | `cli/src/task_dispatch.rs` `browser`/`dry-run` subcommands with the shared host scope/lease/steps/action-id flags, optional `--impact-budget`, durable approval store, fixed-key JSON and `task-dispatch refused: <label>` refusals (a `Failed` report with no denial reason maps to the CLI fallback labels `browser_failed`/`dry_run_failed`, as shell maps `shell_failed`); the dry-run subcommand derives tool/operation from `--mode`, refuses a contradicting `--operation`, and raises a lower `--risk` to the mode minimum (`read` r0, `test` r1, `edit` r2). |
-| 6. Scope the honest slice | **planned partial** | Fixture evidence only; open items below remain. |
+| 6. Scope the honest slice | **accepted partial** | Items 1–5 delivered as fixture evidence only; unbound callers stay policy-only by design; the open limits and carried-forward items below remain. |
 
 ### Delivered changes
 
@@ -91,11 +93,20 @@ Built: additive per-step gate seams `run_browser_gated` and `run_dry_run_gated` 
 - `cargo test --locked -p impkeeper-orchestrator --test knowledge_index --test extension_registry --test context_benchmark --test handover_continuity` — 17, 23, 2 and 6 passed, 0 failed, exit 0.
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` — exit 0.
 - `cargo test --locked --workspace --no-fail-fast` — exit 0; 161 result lines, 2089 passed, 0 failed, 0 ignored (single run after the review fixes).
-- `scripts/check-commits.sh origin/master..HEAD` and `scripts/pre-push.sh --base origin/master` are run on the implementation commit before pushing; the implementation CI run id and SHA are recorded by the acceptance phase.
+- `scripts/check-commits.sh origin/master..HEAD` — exit 0 before the implementation push; `scripts/pre-push.sh --base origin/master` — exit 0 in 699 s.
+- Acceptance docs gates (no Rust/UI change in the acceptance commit): `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0; `git diff --check` — exit 0; `docs/work-plan/beta-release-ready.md` 2003 bytes (< 2048); WP04 hub 3002 and WP05 hub 3427 bytes (<= 4096).
+
+### Remote CI
+
+- Implementation-head CI run [53211610496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53211610496) on `49902304`: commit-policy, checks, ui and desktop all success.
+- Acceptance docs commit CI run recorded in the follow-up record commit.
 
 ### Open limits and carried forward
 
 - Fixture/loopback evidence only: navigate and read/test/edit fixture steps over the sandboxed fixture binaries; no real browser engine, account, network or host toolchain call.
 - Mid-run lease expiry stops and reaps the direct child at the next 5 ms supervisor poll; no stronger OS-level kill guarantee is claimed.
+- The CLI `task-dispatch browser|dry-run` subcommands dispatch one step per invocation; multi-step plans are exercised through the library `run_task_browser`/`run_task_dry_run` methods only.
 - The unbound `run_browser`/`run_dry_run` entry points remain policy-only by design and are reachable from the fixture CLI scenarios only; the three unbound extension/MCP entry points keep their `task_dispatch_unbound` refusal. No runner tool loop, product API or UI caller invokes the task-scoped browser, dry-run or CLI paths yet.
-- Remaining B3: third-party published MCP servers and network, an OS-level kill guarantee beyond direct-child kill/reap, process-tree/cgroup memory accounting, multi-file build systems and offline `cargo` dependency builds; C1 runner tool-loop caller (slice 5 of batch 23) is next; live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open with B3 partial/continued.
+- Re-review note (a): `run_task_browser` credential-closure restoration is documented and trivially coded only; no test exercises a `Some(closure)` config across repeated calls.
+- Re-review note (b): when policy returns `Ask` for an upload step with no presented approval the runtime returns waiting before the gate, so the stop/lease labels apply only to the Allow-decision upload refusal path (matches the documented gate ordering, zero effect).
+- B3 carried forward: browser and dry-run task scope is accepted partial (fixture evidence); unbound `run_browser`/`run_dry_run` and unbound shell/extension/MCP callers remain policy-only without a task scope, and a third-party published MCP server with network, an OS-level kill guarantee beyond direct-child kill/reap, process-tree/cgroup memory accounting, multi-file build systems and offline `cargo` dependency builds stay open; C1 runner tool-loop caller (slice 5 of batch 23) is next; live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open with B3 partial/continued.
