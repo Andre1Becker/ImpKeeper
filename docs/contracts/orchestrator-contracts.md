@@ -5,7 +5,7 @@
 | Contract | `ORCHESTRATOR_CONTRACT_VERSION = 55`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 51 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 55, 2027-01-01: one metadata-only `file_change_applied` task event on the applied file-change transition (beta U2 continuation, [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md)) |
+| Latest change | Version 55, 2027-01-01: one metadata-only `file_change_applied` task event on the applied file-change transition (beta U2 continuation; accepted partial 2027-01-01 under the standing owner approval with fixture/loopback evidence, implementation `459aad42`, merge `5d1dc8b1`, CI run 53108670083; [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md)) |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -33,7 +33,7 @@ Version 53 adds the thin WP08/WP09 wrapper `Orchestrator::search_project_knowled
 
 Version 54 maps an oversized extension MCP tool result (`McpError::Oversize`, above the runtime 16 KiB text cap) to the fixed `failed`/`mcp_oversize` health and call reason label instead of `mcp_schema_invalid`, under the [extension contract](extension-contracts.md) version 7 (no schema, migration, event or API change; beta D3).
 
-Version 55 adds one metadata-only `file_change_applied` task event when `Orchestrator::apply_file_change` moves a reversible file change from `intent` to `applied`, under [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md): the payload has exactly `change_id`, `rel_path`, `kind` and `state` (`applied`), never diff lines, file content or secrets; the event commits in the same immediate transaction as the state row; denied, refused, unwritten and repeated applies and revert transitions emit none. Schema 51, the migration set, `EVENT_SCHEMA_VERSION = 1`, the [product API contract](product-api-contracts.md) 35 and the [interface contract](interface-contracts.md) 71 live diff fetch are unchanged by this event addition.
+Version 55 adds one metadata-only `file_change_applied` task event when `Orchestrator::apply_file_change` moves a reversible file change from `intent` to `applied`, under [ADR 0222](../adr/0222-wp04-file-change-event-live-diff-replay.md): the payload has exactly `change_id`, `rel_path`, `kind` and `state` (`applied`), never diff lines, file content or secrets; the event commits in the same immediate transaction as the state row; denied, refused, unwritten and repeated applies and revert transitions emit none. Schema 51, the migration set, `EVENT_SCHEMA_VERSION = 1`, the [product API contract](product-api-contracts.md) 35 and the [interface contract](interface-contracts.md) 71 live diff fetch are unchanged by this event addition. Accepted partial 2027-01-01 under the standing owner approval with fixture/loopback evidence (implementation `459aad42`, merge `5d1dc8b1`, CI run 53108670083); beta U2 stays partial.
 
 ## Schema and lifecycle
 

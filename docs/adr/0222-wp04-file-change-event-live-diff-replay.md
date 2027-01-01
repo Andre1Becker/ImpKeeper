@@ -1,6 +1,6 @@
 # ADR 0222 — File-change replay uses a metadata-only task event and an on-demand redacted diff fetch
 
-- Status: proposed (standing owner approval; implementation pending)
+- Status: accepted partial (standing owner approval; fixture/loopback evidence; implementation `459aad42`, merge `5d1dc8b1`, CI run 53108670083; beta U2 stays partial)
 - Decision scope: WP04/WP13/WP12 beta U2 continuation; orchestrator contract 55, interface contract 71; product API contract 35 and schema 51 unchanged
 
 ## Context

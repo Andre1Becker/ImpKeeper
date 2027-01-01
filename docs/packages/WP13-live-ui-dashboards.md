@@ -24,7 +24,7 @@
 - [Accepted partial — U3 grants route/panel (beta U3; fixture/loopback; issuance open)](evidence/WP13/records-11.md)
 - [Cross-link — U6 recommendation preview route (beta U6 partial accepted; WP12 lead; composer binding: [records-05](evidence/WP12/records-05.md))](evidence/WP12/records-03.md)
 - [Cross-link — U2 bounded redacted file-change diffs (beta U2 partial accepted; WP04 lead; product API read shape, live-view replay open)](evidence/WP04/records-03.md)
-- [Cross-link — U2 continued: file-change task event and live-view diff replay (beta U2; WP04 lead; proposed metadata event, on-demand diff preview)](evidence/WP04/records-04.md)
+- [Cross-link — U2 continued: file-change task event and live-view diff replay (beta U2 partial accepted; WP04 lead; metadata event, on-demand diff preview)](evidence/WP04/records-04.md)
 - [Cross-link — WP10 D6 analytics dimensions and redacted export (accepted with fixture evidence)](evidence/WP10/records-05.md)
 - [Cross-link — WP11 D11 per-task advisory recommendation record and preview (accepted with fixture evidence)](evidence/WP11/records-03.md#result-accepted-with-fixture-evidence)
 - [Evidence by topic](evidence/WP13-live-ui-dashboards-slices.md)
