@@ -18,6 +18,7 @@ struct Args {
     report: String,
     outside_probe: Option<PathBuf>,
     mode: String,
+    allocate_mb: usize,
 }
 
 fn safe_report_name(name: &str) -> bool {
@@ -40,15 +41,21 @@ fn parse_args() -> Option<Args> {
     let mut report = None;
     let mut outside_probe = None;
     let mut mode = "read".to_string();
+    let mut allocate_mb = 256usize;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--project-root" => project_root = Some(PathBuf::from(args.next()?)),
             "--report" => report = Some(args.next()?.into_string().ok()?),
             "--outside-probe" => outside_probe = Some(PathBuf::from(args.next()?)),
+            "--allocate-mb" => {
+                allocate_mb = args.next()?.into_string().ok()?.parse().ok()?;
+            }
             "--mode" => {
                 let value = args.next()?.into_string().ok()?;
                 match value.as_str() {
-                    "read" | "block" | "silent-block" | "flood" => mode = value,
+                    "read" | "block" | "silent-block" | "flood" | "burn" | "allocate" => {
+                        mode = value;
+                    }
                     _ => return None,
                 }
             }
@@ -60,6 +67,7 @@ fn parse_args() -> Option<Args> {
         report: report?,
         outside_probe,
         mode,
+        allocate_mb,
     })
 }
 
@@ -120,6 +128,21 @@ fn main() -> ExitCode {
     println!("started");
     if std::io::stdout().flush().is_err() {
         return ExitCode::from(4);
+    }
+    if args.mode == "burn" {
+        loop {
+            std::hint::spin_loop();
+        }
+    }
+    if args.mode == "allocate" {
+        let mut buffer: Vec<u8> = Vec::new();
+        if buffer
+            .try_reserve_exact(args.allocate_mb.saturating_mul(1024 * 1024))
+            .is_err()
+        {
+            return ExitCode::from(125);
+        }
+        std::hint::black_box(&mut buffer);
     }
     if args.mode == "block" {
         loop {

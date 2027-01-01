@@ -101,6 +101,7 @@ pub(crate) fn report_worker_binary(
 /// root and relative report name.
 pub(crate) fn report_job(worker: &Path, project_root: &Path, report: &str) -> ToolJob {
     ToolJob::Process(ProcessSpec {
+        limits: None,
         program: worker.to_path_buf(),
         args: vec![
             "--project-root".into(),

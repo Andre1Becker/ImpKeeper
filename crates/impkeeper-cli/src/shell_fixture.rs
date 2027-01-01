@@ -126,6 +126,7 @@ fn job(
         argv.push("--block".into());
     }
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args: argv,
         current_dir: Some(root.to_path_buf()),
@@ -844,6 +845,7 @@ fn run_evidence_mismatch() -> Result<Value, Box<dyn std::error::Error>> {
         &[],
         None,
         ProcessSpec {
+            limits: None,
             program: report_worker_binary()?,
             args: vec![
                 "--project-root".into(),

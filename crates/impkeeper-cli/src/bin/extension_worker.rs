@@ -123,9 +123,14 @@ fn main() -> ExitCode {
         return ExitCode::from(4);
     }
     match mode {
-        "hang" => loop {
-            std::thread::park();
-        },
+        "hang" => {
+            if let Some(path) = input_value(&args.payload, "fixture_ready_file") {
+                let _ = fs::write(path, b"ready");
+            }
+            loop {
+                std::thread::park();
+            }
+        }
         "fail" => return ExitCode::from(1),
         "burn" => loop {
             std::hint::spin_loop();
@@ -138,7 +143,7 @@ fn main() -> ExitCode {
             };
             let mut buffer: Vec<u8> = Vec::new();
             if buffer.try_reserve_exact(mb * 1024 * 1024).is_err() {
-                return ExitCode::from(6);
+                return ExitCode::from(125);
             }
             std::hint::black_box(&mut buffer);
         }

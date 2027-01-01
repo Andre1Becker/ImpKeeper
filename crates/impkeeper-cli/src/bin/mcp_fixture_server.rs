@@ -17,6 +17,7 @@ struct Args {
     mode: String,
     project_root: PathBuf,
     log: PathBuf,
+    allocate_mb: usize,
 }
 
 fn parse_args() -> Option<Args> {
@@ -24,18 +25,22 @@ fn parse_args() -> Option<Args> {
     let mut mode = None;
     let mut project_root = None;
     let mut log = None;
+    let mut allocate_mb = 256usize;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--mode" => mode = Some(args.next()?.into_string().ok()?),
             "--project-root" => project_root = Some(PathBuf::from(args.next()?)),
             "--log" => log = Some(PathBuf::from(args.next()?)),
+            "--allocate-mb" => {
+                allocate_mb = args.next()?.into_string().ok()?.parse().ok()?;
+            }
             _ => return None,
         }
     }
     let mode = mode?;
     if !matches!(
         mode.as_str(),
-        "normal" | "version-mismatch" | "schema-invalid" | "hang"
+        "normal" | "version-mismatch" | "schema-invalid" | "hang" | "burn" | "allocate"
     ) {
         return None;
     }
@@ -43,6 +48,7 @@ fn parse_args() -> Option<Args> {
         mode,
         project_root: project_root?,
         log: log?,
+        allocate_mb,
     })
 }
 
@@ -224,6 +230,21 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     log_event(&mut log, json!({"event": "started", "mode": args.mode}));
+    if args.mode == "burn" {
+        loop {
+            std::hint::spin_loop();
+        }
+    }
+    if args.mode == "allocate" {
+        let mut buffer: Vec<u8> = Vec::new();
+        if buffer
+            .try_reserve_exact(args.allocate_mb.saturating_mul(1024 * 1024))
+            .is_err()
+        {
+            return ExitCode::from(125);
+        }
+        std::hint::black_box(&mut buffer);
+    }
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else {

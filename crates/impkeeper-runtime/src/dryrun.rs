@@ -9,7 +9,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    ProcessSpec, WorkerOutcome, deadline_expired, policy_denial_reason, run_process_worker,
+    ProcessSpec, RESOURCE_LIMIT_LABEL, WorkerOutcome, deadline_expired, policy_denial_reason,
+    run_process_worker,
 };
 
 pub const DRYRUN_CONTRACT_VERSION: u32 = 2;
@@ -273,6 +274,20 @@ pub fn run_dry_run(
                     None,
                     None,
                 ));
+            }
+            WorkerOutcome::ResourceLimitExceeded => {
+                let label = RESOURCE_LIMIT_LABEL.to_string();
+                terminal = Some((DryRunOutcome::Failed, Some(label.clone()), None));
+                let mut report = dispatched(
+                    fields,
+                    DryRunOutcome::Failed,
+                    run.worker_started,
+                    run.worker_stopped,
+                    None,
+                    None,
+                );
+                report.denial_reason = Some(label);
+                steps.push(report);
             }
             WorkerOutcome::Ready => {
                 let parsed = run

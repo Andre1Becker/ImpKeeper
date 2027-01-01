@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::impact::ImpactDeclaration;
@@ -617,7 +618,20 @@ impl Orchestrator {
         let deadline = clock
             .now_unix_seconds()
             .saturating_add(i64::from(plan.timeout_seconds));
+        let lease_expiry =
+            task.map(|task| self.task_lease_watch_expiry(&plan.project_id, task, clock));
+        let lease_expired = AtomicBool::new(false);
+        let run_cancelled = || {
+            if let Some(expiry) = lease_expiry
+                && clock.now_unix_seconds() >= expiry
+            {
+                lease_expired.store(true, Ordering::SeqCst);
+                return true;
+            }
+            is_cancelled()
+        };
         let spec = ProcessSpec {
+            limits: None,
             program: worker_program.to_path_buf(),
             args: vec![
                 OsString::from("--profile"),
@@ -632,7 +646,7 @@ impl Orchestrator {
             on_started: None,
         };
         let run =
-            run_limited_process_worker(Some(deadline), Some(clock), &is_cancelled, spec, limits);
+            run_limited_process_worker(Some(deadline), Some(clock), &run_cancelled, spec, limits);
         let (outcome, reason, digest, size) = match run.outcome {
             WorkerOutcome::Ready => {
                 let bytes = run.bytes.unwrap_or_default();
@@ -653,6 +667,7 @@ impl Orchestrator {
             }
             WorkerOutcome::TimedOut => ("timeout", "worker_timeout", String::new(), 0),
             WorkerOutcome::Cancelled => ("cancelled", "worker_cancelled", String::new(), 0),
+            WorkerOutcome::ResourceLimitExceeded => ("failed", "worker_failed", String::new(), 0),
             WorkerOutcome::Unavailable => {
                 if run.worker_started || run.worker_stopped {
                     ("failed", "worker_failed", String::new(), 0)
@@ -661,7 +676,7 @@ impl Orchestrator {
                 }
             }
         };
-        self.record_worker_outcome(
+        let record = self.record_worker_outcome(
             &plan,
             outcome,
             reason,
@@ -670,7 +685,16 @@ impl Orchestrator {
             (&digest, size),
             clock,
             redactor,
-        )
+        )?;
+        if let Some(task) = task
+            && lease_expired.load(Ordering::SeqCst)
+        {
+            return Err(StorageError::LeaseExpired {
+                task_id: task.task_id.to_string(),
+            }
+            .into());
+        }
+        Ok(record)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -779,7 +803,18 @@ impl Orchestrator {
                 redactor,
             )?;
         }
-        let is_cancelled = || cancelled.is_some_and(|check| check());
+        let lease_expiry =
+            task.map(|task| self.task_lease_watch_expiry(&plan.project_id, task, clock));
+        let lease_expired = AtomicBool::new(false);
+        let is_cancelled = || {
+            if let Some(expiry) = lease_expiry
+                && clock.now_unix_seconds() >= expiry
+            {
+                lease_expired.store(true, Ordering::SeqCst);
+                return true;
+            }
+            cancelled.is_some_and(|check| check())
+        };
         let deadline = Some(
             clock
                 .now_unix_seconds()
@@ -811,9 +846,18 @@ impl Orchestrator {
             connected,
             tools_count,
         };
-        Ok(self
+        let record = self
             .db
-            .finish_extension_mcp_health(&plan, &completion, clock, redactor)?)
+            .finish_extension_mcp_health(&plan, &completion, clock, redactor)?;
+        if let Some(task) = task
+            && lease_expired.load(Ordering::SeqCst)
+        {
+            return Err(StorageError::LeaseExpired {
+                task_id: task.task_id.to_string(),
+            }
+            .into());
+        }
+        Ok(record)
     }
 
     /// Lazily connects only the registered MCP server named in the request,
@@ -882,7 +926,6 @@ impl Orchestrator {
         }
         let arguments: serde_json::Value = serde_json::from_str(&plan.arguments_json)
             .map_err(|_| StorageError::Extension("extension_mcp_arguments"))?;
-        let is_cancelled = || cancelled.is_some_and(|check| check());
         let deadline = Some(
             clock
                 .now_unix_seconds()
@@ -905,6 +948,18 @@ impl Orchestrator {
                 redactor,
             )?;
         }
+        let lease_expiry =
+            task.map(|task| self.task_lease_watch_expiry(&plan.project_id, task, clock));
+        let lease_expired = AtomicBool::new(false);
+        let is_cancelled = || {
+            if let Some(expiry) = lease_expiry
+                && clock.now_unix_seconds() >= expiry
+            {
+                lease_expired.store(true, Ordering::SeqCst);
+                return true;
+            }
+            cancelled.is_some_and(|check| check())
+        };
         let mut refused = None;
         let result = match build_mcp_client(&plan, transport) {
             Ok(mut client) => {
@@ -961,6 +1016,17 @@ impl Orchestrator {
         let record = self
             .db
             .finish_extension_mcp_call(&plan, &completion, clock, redactor)?;
+        if refused.is_none()
+            && lease_expired.load(Ordering::SeqCst)
+            && let Some(task) = task
+        {
+            refused = Some(
+                StorageError::LeaseExpired {
+                    task_id: task.task_id.to_string(),
+                }
+                .into(),
+            );
+        }
         match refused {
             Some(error) => Err(error),
             None => Ok(record),
@@ -1018,6 +1084,7 @@ fn build_mcp_client<'a>(
     match transport {
         ExtensionMcpTransport::Stdio { program, args } => {
             let spec = McpClientSpec {
+                limits: None,
                 server_id: plan.server_id.clone(),
                 transport: McpTransportSpec::Stdio {
                     program: program.clone(),
@@ -1029,6 +1096,7 @@ fn build_mcp_client<'a>(
         }
         ExtensionMcpTransport::Http { endpoint, post } => {
             let spec = McpClientSpec {
+                limits: None,
                 server_id: plan.server_id.clone(),
                 transport: McpTransportSpec::StreamableHttp {
                     endpoint: endpoint.clone(),
@@ -1048,6 +1116,7 @@ fn mcp_failure_label(error: McpError) -> (&'static str, &'static str) {
         McpError::IdentityMismatch => ("failed", "mcp_identity_mismatch"),
         McpError::SchemaRejected | McpError::InvalidResponse => ("failed", "mcp_schema_invalid"),
         McpError::Oversize => ("failed", "mcp_oversize"),
+        McpError::ResourceLimitExceeded => ("failed", "mcp_failed"),
         McpError::UnknownTool => ("failed", "mcp_failed"),
         McpError::TransportUnavailable | McpError::ServingDisabled => {
             ("unavailable", "mcp_unavailable")

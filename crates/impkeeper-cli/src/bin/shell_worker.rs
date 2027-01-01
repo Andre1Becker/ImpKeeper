@@ -28,6 +28,8 @@ struct Args {
     args: Vec<String>,
     outside_probe: PathBuf,
     block: bool,
+    burn: bool,
+    allocate_mb: Option<usize>,
 }
 
 fn safe_token(value: &str, max: usize) -> bool {
@@ -55,6 +57,8 @@ fn parse_args() -> Option<Args> {
     let mut command_args: Vec<String> = Vec::new();
     let mut outside_probe = None;
     let mut block = false;
+    let mut burn = false;
+    let mut allocate_mb = None;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--project-root" => {
@@ -82,6 +86,18 @@ fn parse_args() -> Option<Args> {
                 }
                 block = true;
             }
+            "--burn" => {
+                if burn {
+                    return None;
+                }
+                burn = true;
+            }
+            "--allocate-mb" => {
+                if allocate_mb.is_some() {
+                    return None;
+                }
+                allocate_mb = Some(args.next()?.into_string().ok()?.parse().ok()?);
+            }
             _ => return None,
         }
     }
@@ -106,6 +122,8 @@ fn parse_args() -> Option<Args> {
         args: command_args,
         outside_probe: outside_probe?,
         block,
+        burn,
+        allocate_mb,
     })
 }
 
@@ -234,6 +252,21 @@ fn main() -> ExitCode {
     println!("started");
     if io::stdout().flush().is_err() {
         return ExitCode::from(4);
+    }
+    if args.burn {
+        loop {
+            std::hint::spin_loop();
+        }
+    }
+    if let Some(mb) = args.allocate_mb {
+        let mut buffer: Vec<u8> = Vec::new();
+        if buffer
+            .try_reserve_exact(mb.saturating_mul(1024 * 1024))
+            .is_err()
+        {
+            return ExitCode::from(125);
+        }
+        std::hint::black_box(&mut buffer);
     }
     if args.block {
         loop {

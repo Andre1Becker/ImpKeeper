@@ -89,6 +89,7 @@ fn read_job(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
         sentinel.as_os_str().to_os_string(),
     ];
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args,
         current_dir: Some(root.to_path_buf()),
@@ -113,6 +114,7 @@ fn edit_job(program: &Path, root: &Path, sentinel: &Path, replace: &str) -> Proc
         sentinel.as_os_str().to_os_string(),
     ];
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args,
         current_dir: Some(root.to_path_buf()),

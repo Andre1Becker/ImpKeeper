@@ -53,6 +53,8 @@ pub enum PoolOutcome {
     Ready,
     /// Worker failed to start, exited non-zero or broke the handshake.
     Unavailable,
+    /// Worker exceeded its CPU or address-space limit.
+    ResourceLimitExceeded,
     /// Worker timed out after acquiring a lease.
     TimedOut,
     /// Worker was cancelled after acquiring a lease.
@@ -136,6 +138,7 @@ pub struct PoolSnapshot {
     pub spawned: u64,
     pub completed: u64,
     pub unavailable: u64,
+    pub resource_limit_exceeded: u64,
     pub timed_out: u64,
     pub cancelled: u64,
     pub queue_timeout: u64,
@@ -173,6 +176,9 @@ impl PoolSnapshot {
         if self.unavailable > 0 {
             events.push("worker_unavailable");
         }
+        if self.resource_limit_exceeded > 0 {
+            events.push("worker_resource_limit_exceeded");
+        }
         if self.invalid_jobs > 0 {
             events.push("pool_invalid_job");
         }
@@ -192,6 +198,7 @@ struct PoolState {
     spawned: u64,
     completed: u64,
     unavailable: u64,
+    resource_limit_exceeded: u64,
     timed_out: u64,
     cancelled: u64,
     queue_timeout: u64,
@@ -329,6 +336,7 @@ impl WorkerPool {
             spawned: state.spawned,
             completed: state.completed,
             unavailable: state.unavailable,
+            resource_limit_exceeded: state.resource_limit_exceeded,
             timed_out: state.timed_out,
             cancelled: state.cancelled,
             queue_timeout: state.queue_timeout,
@@ -479,6 +487,7 @@ impl WorkerPool {
                 let outcome = match run.outcome {
                     WorkerOutcome::Ready => PoolOutcome::Ready,
                     WorkerOutcome::Unavailable => PoolOutcome::Unavailable,
+                    WorkerOutcome::ResourceLimitExceeded => PoolOutcome::ResourceLimitExceeded,
                     WorkerOutcome::TimedOut => PoolOutcome::TimedOut,
                     WorkerOutcome::Cancelled => PoolOutcome::Cancelled,
                 };
@@ -487,6 +496,7 @@ impl WorkerPool {
                     match outcome {
                         PoolOutcome::Ready => state.completed += 1,
                         PoolOutcome::Unavailable => state.unavailable += 1,
+                        PoolOutcome::ResourceLimitExceeded => state.resource_limit_exceeded += 1,
                         PoolOutcome::TimedOut => state.timed_out += 1,
                         PoolOutcome::Cancelled => state.cancelled += 1,
                         _ => {}
@@ -557,6 +567,7 @@ mod tests {
 
     fn missing_worker_spec() -> ProcessSpec {
         ProcessSpec {
+            limits: None,
             program: PathBuf::from("/nonexistent/impkeeper-worker"),
             args: Vec::new(),
             current_dir: None,

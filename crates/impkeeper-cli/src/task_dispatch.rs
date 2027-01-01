@@ -340,6 +340,7 @@ fn shell_on(
     job_args.push("--outside-probe".into());
     job_args.push(args.outside_probe.clone().into_os_string());
     let job = ProcessSpec {
+        limits: None,
         program: args.worker_program.clone(),
         args: job_args,
         current_dir: Some(args.project_root.clone()),

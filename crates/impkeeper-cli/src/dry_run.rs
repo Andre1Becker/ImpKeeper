@@ -82,6 +82,7 @@ fn job(
         args.push("--block".into());
     }
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args,
         current_dir: Some(root.to_path_buf()),

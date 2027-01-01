@@ -18,6 +18,8 @@ use impkeeper_security::broker::BrokerTarget;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::WorkerLimits;
+
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 pub const MCP_SUPPORTED_VERSIONS: [&str; 1] = [MCP_PROTOCOL_VERSION];
 pub const MCP_SERVING_ENABLED: bool = false;
@@ -39,6 +41,8 @@ pub enum McpError {
     InvalidResponse,
     Oversize,
     TransportUnavailable,
+    /// The limited stdio server exceeded its CPU or address-space limit.
+    ResourceLimitExceeded,
     CredentialDenied,
     WaitingLocked,
     Timeout,
@@ -56,6 +60,7 @@ impl std::fmt::Display for McpError {
             Self::InvalidResponse => "invalid_response",
             Self::Oversize => "oversize",
             Self::TransportUnavailable => "transport_unavailable",
+            Self::ResourceLimitExceeded => crate::RESOURCE_LIMIT_LABEL,
             Self::CredentialDenied => "credential_denied",
             Self::WaitingLocked => "waiting_locked",
             Self::Timeout => "timeout",
@@ -135,6 +140,9 @@ pub struct McpClientSpec {
     pub server_id: String,
     pub transport: McpTransportSpec,
     pub identity: McpServerIdentity,
+    /// Optional stdio server CPU/address-space limit override; omitted or
+    /// zero fields select the host defaults (`60` CPU seconds, `8192` MiB).
+    pub limits: Option<WorkerLimits>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -349,13 +357,23 @@ fn validate_spec(spec: &McpClientSpec) -> Result<(), McpError> {
     }
 }
 
-fn spawn_stdio(program: &PathBuf, args: &[OsString]) -> Result<StdioState, McpError> {
-    let mut child = Command::new(program)
+fn spawn_stdio(
+    program: &PathBuf,
+    args: &[OsString],
+    limits: Option<WorkerLimits>,
+) -> Result<StdioState, McpError> {
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    limits
+        .map(WorkerLimits::normalized)
+        .unwrap_or_else(WorkerLimits::host_default)
+        .apply_to(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| McpError::TransportUnavailable)?;
     let stdin = child.stdin.take();
@@ -897,7 +915,8 @@ impl<'a> McpClient<'a> {
             let McpTransportSpec::Stdio { program, args } = &self.spec.transport else {
                 return Err(RpcFailure::Transport(McpError::TransportUnavailable));
             };
-            let state = spawn_stdio(program, args).map_err(RpcFailure::Transport)?;
+            let state =
+                spawn_stdio(program, args, self.spec.limits).map_err(RpcFailure::Transport)?;
             self.trace.push("stdio_spawned");
             self.stdio = Some(state);
         }
@@ -953,12 +972,12 @@ impl<'a> McpClient<'a> {
                 Some(Ok(message)) => message,
                 Some(Err(RecvTimeoutError::Timeout)) => continue,
                 Some(Err(RecvTimeoutError::Disconnected)) | None => {
-                    return Err(RpcFailure::Transport(McpError::TransportUnavailable));
+                    return Err(self.stdio_closed_error());
                 }
             };
             match message {
                 StdioMessage::Closed => {
-                    return Err(RpcFailure::Transport(McpError::TransportUnavailable));
+                    return Err(self.stdio_closed_error());
                 }
                 StdioMessage::Line(Err(_)) => {
                     return Err(RpcFailure::Transport(McpError::InvalidResponse));
@@ -979,6 +998,31 @@ impl<'a> McpClient<'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn stdio_closed_error(&mut self) -> RpcFailure {
+        // EOF can arrive just before the exit status is collectable; poll
+        // briefly so a signal-terminated server is reported as over-limit
+        // rather than as a plain transport close.
+        let mut limit = false;
+        if let Some(state) = self.stdio.as_mut() {
+            for _ in 0..64 {
+                match state.child.try_wait() {
+                    Ok(Some(status)) => {
+                        limit = crate::resource_limit_exit(&status);
+                        break;
+                    }
+                    Ok(None) => std::thread::yield_now(),
+                    Err(_) => break,
+                }
+            }
+        }
+        if limit {
+            self.trace.push("resource_limit_exceeded");
+            RpcFailure::Transport(McpError::ResourceLimitExceeded)
+        } else {
+            RpcFailure::Transport(McpError::TransportUnavailable)
         }
     }
 

@@ -103,6 +103,7 @@ fn stdio_client(
         log.as_os_str().to_os_string(),
     ];
     let spec = McpClientSpec {
+        limits: None,
         server_id: "fixture-mcp".into(),
         transport: McpTransportSpec::Stdio {
             program: program.clone(),
@@ -806,6 +807,7 @@ fn http_client(
     let last_broker_error = bridge.last_broker_error.clone();
     let endpoint = EndpointIdentity::loopback(port, path);
     let spec = McpClientSpec {
+        limits: None,
         server_id: "fixture-mcp".into(),
         transport: McpTransportSpec::StreamableHttp {
             endpoint: endpoint.clone(),
@@ -1030,6 +1032,7 @@ fn run_stdio_identity_mismatch() -> Result<Value, Box<dyn std::error::Error>> {
         log_path.as_os_str().to_os_string(),
     ];
     let spec = McpClientSpec {
+        limits: None,
         server_id: "fixture-mcp".into(),
         transport: McpTransportSpec::Stdio {
             program: program.clone(),
@@ -1132,6 +1135,7 @@ fn run_http_identity_mismatch() -> Result<Value, Box<dyn std::error::Error>> {
         server.port + 1
     };
     let spec = McpClientSpec {
+        limits: None,
         server_id: "fixture-mcp".into(),
         transport: McpTransportSpec::StreamableHttp {
             endpoint: EndpointIdentity::loopback(wrong_port, "/mcp"),

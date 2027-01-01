@@ -31,6 +31,16 @@ use serde_json::json;
 
 const TOOL: &str = "read_test_report";
 pub const MAX_REPORT_BYTES: usize = 4096;
+/// Fixed refusal label for a worker that exceeded its CPU or address-space limit.
+pub const RESOURCE_LIMIT_LABEL: &str = "resource_limit_exceeded";
+/// Worker allocation-failure exit code reported by the sandboxed fixtures.
+pub const RESOURCE_LIMIT_EXIT_CODE: i32 = 125;
+/// Host default address space (`RLIMIT_AS`) in MiB for a worker without a
+/// manifest or job limit, matching the extension manifest maximum.
+pub const DEFAULT_WORKER_ADDRESS_SPACE_MB: u32 = 8192;
+/// Host default CPU limit (`RLIMIT_CPU`) in seconds for a worker without a
+/// manifest or job limit, matching the extension manifest host cap.
+pub const DEFAULT_WORKER_CPU_SECONDS: u32 = 60;
 /// Upper bound on the cited source file the sandboxed report worker reads to
 /// verify a citation (runner contract 6).
 pub const MAX_SOURCE_BYTES: usize = 262_144;
@@ -92,6 +102,9 @@ pub struct ProcessSpec {
     pub args: Vec<OsString>,
     /// Worker working directory; the fixture sets the project root.
     pub current_dir: Option<PathBuf>,
+    /// Optional kernel CPU/address-space limit override; omitted or zero
+    /// fields select the host defaults (`60` CPU seconds, `8192` MiB).
+    pub limits: Option<WorkerLimits>,
     /// Fixture hook invoked once immediately after spawning, before waiting for
     /// the `started` handshake.
     pub on_spawned: Option<Box<dyn FnMut() + Send>>,
@@ -205,8 +218,21 @@ impl CancelHandle {
 enum ToolRun {
     Ready(Vec<u8>),
     Unavailable,
+    ResourceLimitExceeded,
     Cancelled,
     TimedOut,
+}
+
+enum ProcessExit {
+    Success,
+    ResourceLimit,
+    Failure,
+}
+
+pub(crate) fn resource_limit_exit(status: &std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    matches!(status.signal(), Some(libc::SIGXCPU) | Some(libc::SIGKILL))
+        || status.code() == Some(RESOURCE_LIMIT_EXIT_CODE)
 }
 
 pub(crate) fn deadline_expired(deadline: Option<i64>, clock: Option<&dyn Clock>) -> bool {
@@ -321,17 +347,25 @@ fn wait_child_exit(
     deadline: Option<i64>,
     clock: Option<&dyn Clock>,
     cancelled: &impl Fn() -> bool,
-) -> Result<bool, ToolRun> {
+) -> Result<ProcessExit, ToolRun> {
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.success()),
+            Ok(Some(status)) => {
+                return Ok(if status.success() {
+                    ProcessExit::Success
+                } else if resource_limit_exit(&status) {
+                    ProcessExit::ResourceLimit
+                } else {
+                    ProcessExit::Failure
+                });
+            }
             Ok(None) => {
                 if let Some(state) = wait_state(deadline, clock, cancelled) {
                     return Err(state);
                 }
                 std::thread::sleep(PROCESS_POLL_INTERVAL);
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(ProcessExit::Failure),
         }
     }
 }
@@ -407,9 +441,16 @@ fn execute_process(
     if let Some(dir) = &spec.current_dir {
         command.current_dir(dir);
     }
-    if let Some(limits) = limits {
-        limits.apply_to(&mut command);
-    }
+    let limits = match limits {
+        // An explicit raw limit (run_limited_process_worker) is applied as
+        // given, so an impossible zero limit still prevents the start.
+        Some(explicit) => explicit,
+        None => spec
+            .limits
+            .map(WorkerLimits::normalized)
+            .unwrap_or_else(WorkerLimits::host_default),
+    };
+    limits.apply_to(&mut command);
     let Ok(mut child) = command.spawn() else {
         return (ToolRun::Unavailable, false, false);
     };
@@ -484,14 +525,16 @@ fn execute_process(
     let (state, stopped) = match message {
         ProcessMessage::Finished(Some(bytes)) => {
             match wait_child_exit(&mut guard.child, deadline, clock, cancelled) {
-                Ok(success) => {
+                Ok(exit) => {
                     guard.mark_exited();
                     if cancelled() {
                         (ToolRun::Cancelled, true)
-                    } else if success {
-                        (ToolRun::Ready(bytes), true)
                     } else {
-                        (ToolRun::Unavailable, true)
+                        match exit {
+                            ProcessExit::Success => (ToolRun::Ready(bytes), true),
+                            ProcessExit::ResourceLimit => (ToolRun::ResourceLimitExceeded, true),
+                            ProcessExit::Failure => (ToolRun::Unavailable, true),
+                        }
                     }
                 }
                 Err(state) => (state, guard.kill_and_reap()),
@@ -509,6 +552,9 @@ fn execute_process(
 pub enum WorkerOutcome {
     Ready,
     Unavailable,
+    /// The worker exceeded its CPU or address-space limit (or exited with the
+    /// fixture allocation-failure code): fixed `resource_limit_exceeded` refusal.
+    ResourceLimitExceeded,
     Cancelled,
     TimedOut,
 }
@@ -532,7 +578,7 @@ pub fn run_process_worker(
     supervise_worker(deadline, clock, cancelled, spec, None)
 }
 
-/// Kernel limits for one worker process (ADR 0198).
+/// Kernel limits for one worker process (ADR 0198, ADR 0226).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerLimits {
     /// `RLIMIT_AS` in MiB: address space, not resident memory.
@@ -542,9 +588,35 @@ pub struct WorkerLimits {
 }
 
 impl WorkerLimits {
+    /// Host defaults for a worker without a manifest or job limit: 60 CPU
+    /// seconds and 8192 MiB address space.
+    pub const fn host_default() -> Self {
+        Self {
+            address_space_mb: DEFAULT_WORKER_ADDRESS_SPACE_MB,
+            cpu_seconds: DEFAULT_WORKER_CPU_SECONDS,
+        }
+    }
+
+    /// A declared zero is never a zero kernel limit: each zero field selects
+    /// its host default per ADR 0198/0226.
+    pub const fn normalized(self) -> Self {
+        Self {
+            address_space_mb: if self.address_space_mb == 0 {
+                DEFAULT_WORKER_ADDRESS_SPACE_MB
+            } else {
+                self.address_space_mb
+            },
+            cpu_seconds: if self.cpu_seconds == 0 {
+                DEFAULT_WORKER_CPU_SECONDS
+            } else {
+                self.cpu_seconds
+            },
+        }
+    }
+
     /// Sets both limits in the child before `exec`. A failure fails the spawn,
     /// so a worker that cannot be constrained never runs.
-    fn apply_to(self, command: &mut Command) {
+    pub(crate) fn apply_to(self, command: &mut Command) {
         let memory = libc::rlim_t::from(self.address_space_mb) * 1024 * 1024;
         let cpu = libc::rlim_t::from(self.cpu_seconds);
         // SAFETY: the closure runs between fork and exec and calls only
@@ -594,6 +666,7 @@ fn supervise_worker(
     let (outcome, bytes) = match run {
         ToolRun::Ready(bytes) => (WorkerOutcome::Ready, Some(bytes)),
         ToolRun::Unavailable => (WorkerOutcome::Unavailable, None),
+        ToolRun::ResourceLimitExceeded => (WorkerOutcome::ResourceLimitExceeded, None),
         ToolRun::Cancelled => (WorkerOutcome::Cancelled, None),
         ToolRun::TimedOut => (WorkerOutcome::TimedOut, None),
     };
@@ -969,6 +1042,12 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
             ToolRun::Ready(bytes) => bytes,
             ToolRun::Cancelled => return Err(Outcome::Cancelled.into()),
             ToolRun::TimedOut => return Err(Outcome::ToolTimeout.into()),
+            ToolRun::ResourceLimitExceeded => {
+                return Err(Failure::Runtime {
+                    outcome: Outcome::ReportUnavailable,
+                    reason: Some(RESOURCE_LIMIT_LABEL),
+                });
+            }
             ToolRun::Unavailable => return Err(Outcome::ReportUnavailable.into()),
         };
         let report = Citation::parse(&bytes).ok_or(Outcome::ReportUnavailable)?;
@@ -1083,7 +1162,9 @@ fn finish_result(
                 _ => "failed",
             };
             let (denial, wait) = match outcome {
-                Outcome::ToolDenied | Outcome::HookFailed => (reason, None),
+                Outcome::ToolDenied | Outcome::HookFailed | Outcome::ReportUnavailable => {
+                    (reason, None)
+                }
                 Outcome::Waiting => (None, reason),
                 _ => (None, None),
             };

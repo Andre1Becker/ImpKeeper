@@ -13,7 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    ProcessSpec, WorkerOutcome, deadline_expired, policy_denial_reason, run_process_worker,
+    ProcessSpec, RESOURCE_LIMIT_LABEL, WorkerOutcome, deadline_expired, policy_denial_reason,
+    run_process_worker,
 };
 
 pub const BROWSER_CONTRACT_VERSION: u32 = 2;
@@ -501,6 +502,17 @@ pub fn run_browser(
                             worker,
                             None,
                             None,
+                            None,
+                        ));
+                    }
+                    WorkerOutcome::ResourceLimitExceeded => {
+                        let label = RESOURCE_LIMIT_LABEL.to_string();
+                        terminal = Some((BrowserOutcome::Failed, Some(label.clone()), None));
+                        steps.push(fields.dispatched(
+                            BrowserOutcome::Failed,
+                            worker,
+                            None,
+                            Some(label),
                             None,
                         ));
                     }

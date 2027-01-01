@@ -465,6 +465,9 @@ fn process_run(meta: &NodeMeta, run: WorkerProcessRun) -> NodeReport {
             }
         }
         WorkerOutcome::TimedOut => failed_run_report(meta, &run, "tool_timeout"),
+        WorkerOutcome::ResourceLimitExceeded => {
+            failed_run_report(meta, &run, crate::RESOURCE_LIMIT_LABEL)
+        }
         WorkerOutcome::Unavailable => failed_run_report(meta, &run, "worker_unavailable"),
         WorkerOutcome::Cancelled => NodeReport {
             id: meta.id.clone(),
@@ -499,10 +502,12 @@ fn map_pool_run(pooled: crate::pool::PooledRun) -> NodeDispatch {
         PoolOutcome::Unavailable if !pooled.spawned => NodeDispatch::Rejected("worker_unavailable"),
         PoolOutcome::Ready
         | PoolOutcome::Unavailable
+        | PoolOutcome::ResourceLimitExceeded
         | PoolOutcome::TimedOut
         | PoolOutcome::Cancelled => {
             let outcome = match pooled.outcome {
                 PoolOutcome::Ready => WorkerOutcome::Ready,
+                PoolOutcome::ResourceLimitExceeded => WorkerOutcome::ResourceLimitExceeded,
                 PoolOutcome::TimedOut => WorkerOutcome::TimedOut,
                 PoolOutcome::Cancelled => WorkerOutcome::Cancelled,
                 _ => WorkerOutcome::Unavailable,
@@ -946,6 +951,7 @@ mod tests {
             budget_units: 1,
             write_target: None,
             job: ProcessSpec {
+                limits: None,
                 program: PathBuf::from("/nonexistent"),
                 args: Vec::new(),
                 current_dir: None,

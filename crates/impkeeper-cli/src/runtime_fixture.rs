@@ -529,6 +529,7 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
             _ => None,
         };
         ToolJob::Process(ProcessSpec {
+            limits: None,
             program: report_worker_binary()?,
             args,
             current_dir: Some(root.path().join(PROJECT_A)),

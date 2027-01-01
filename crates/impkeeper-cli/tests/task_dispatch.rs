@@ -50,7 +50,7 @@ const SOURCE: &str = "pub fn answer() -> u32 {\n    return 42;\n}\n";
 struct Fixture {
     dir: tempfile::TempDir,
     db: PathBuf,
-    clock: FixedClock,
+    clock: Arc<FixedClock>,
     orch: Orchestrator,
     extension_approvals: ApprovalStore,
     epoch: u32,
@@ -59,11 +59,12 @@ struct Fixture {
 fn setup() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("dispatch.sqlite");
-    let clock = FixedClock::new(NOW);
-    let mut orch = Orchestrator::open(&db, &clock, &mut DeterministicRandom::new(5)).expect("open");
+    let clock = Arc::new(FixedClock::new(NOW));
+    let mut orch =
+        Orchestrator::open(&db, clock.as_ref(), &mut DeterministicRandom::new(5)).expect("open");
     support::activation::activate_orchestrator(&mut orch);
     orch.database_mut()
-        .create_task(PROJECT, TASK, &clock, &Redactor::empty())
+        .create_task(PROJECT, TASK, clock.as_ref(), &Redactor::empty())
         .unwrap();
     let mut fixture = Fixture {
         dir,
@@ -80,7 +81,13 @@ fn setup() -> Fixture {
 fn claim(fixture: &mut Fixture) {
     fixture.epoch = fixture
         .orch
-        .claim_next(PROJECT, "owner-a", 600, &fixture.clock, &Redactor::empty())
+        .claim_next(
+            PROJECT,
+            "owner-a",
+            600,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
         .unwrap()
         .expect("claimed")
         .lease
@@ -170,7 +177,7 @@ fn activate(fixture: &mut Fixture, fixture_json: &str, id: &str) -> String {
                 snapshot: &snapshot,
                 actor: "owner",
             },
-            &fixture.clock,
+            fixture.clock.as_ref(),
             &redactor,
         )
         .unwrap();
@@ -200,7 +207,7 @@ fn activate(fixture: &mut Fixture, fixture_json: &str, id: &str) -> String {
                 actor: "owner",
             },
             &authority,
-            &fixture.clock,
+            fixture.clock.as_ref(),
             &redactor,
         )
         .unwrap();
@@ -215,7 +222,7 @@ fn activate(fixture: &mut Fixture, fixture_json: &str, id: &str) -> String {
                 actor: "owner",
             },
             &authority,
-            &fixture.clock,
+            fixture.clock.as_ref(),
             &redactor,
         )
         .unwrap();
@@ -309,7 +316,7 @@ impl Worker {
                 program,
                 None,
                 None,
-                &fixture.clock,
+                fixture.clock.as_ref(),
                 &redactor,
             ),
             None => fixture.orch.run_extension_worker(
@@ -319,7 +326,7 @@ impl Worker {
                 program,
                 None,
                 None,
-                &fixture.clock,
+                fixture.clock.as_ref(),
                 &redactor,
             ),
         }
@@ -377,7 +384,7 @@ impl Mcp {
                     timeout_seconds: 10,
                 },
                 &ExtensionAuthority::new(&fixture.extension_approvals),
-                &fixture.clock,
+                fixture.clock.as_ref(),
                 &Redactor::empty(),
             )
             .unwrap();
@@ -430,7 +437,7 @@ impl Mcp {
                 &authority,
                 transport,
                 None,
-                &fixture.clock,
+                fixture.clock.as_ref(),
                 &redactor,
             ),
             None => fixture.orch.call_extension_mcp_tool(
@@ -438,7 +445,7 @@ impl Mcp {
                 &authority,
                 transport,
                 None,
-                &fixture.clock,
+                fixture.clock.as_ref(),
                 &redactor,
             ),
         }
@@ -531,6 +538,7 @@ fn shell_with(
             .as_ref()
             .map(|(_, id, scope)| (id.clone(), scope.clone())),
         job: ProcessSpec {
+            limits: None,
             program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-shell-worker")),
             args: [
                 OsString::from("--project-root"),
@@ -564,7 +572,7 @@ fn shell_with(
         &PolicyEngine::new(),
         &config,
         &|| false,
-        &fixture.clock,
+        fixture.clock.as_ref(),
         &Redactor::empty(),
     )
 }
@@ -627,7 +635,7 @@ fn stale_lease_and_steering_refuse_every_path_without_an_effect() {
     assert_eq!(call.outcome, "ok");
     let log_len = fs::metadata(&mcp_log).unwrap().len();
 
-    steer(&mut fixture.orch, &fixture.clock);
+    steer(&mut fixture.orch, fixture.clock.as_ref());
     let task = binding(epoch, "after-steer");
     let report = shell(&mut fixture, &task, &spawned);
     assert_eq!(
@@ -649,7 +657,7 @@ fn stale_lease_and_steering_refuse_every_path_without_an_effect() {
 
     fixture
         .orch
-        .activate_emergency_stop("owner", None, &fixture.clock)
+        .activate_emergency_stop("owner", None, fixture.clock.as_ref())
         .unwrap();
     let report = shell(&mut fixture, &task, &spawned);
     assert_eq!(
@@ -784,7 +792,7 @@ fn a_shell_approval_is_bound_to_the_task_and_respects_steering() {
                 note: None,
             },
             None,
-            &fixture.clock,
+            fixture.clock.as_ref(),
             &Redactor::empty(),
         )
         .unwrap();
@@ -851,7 +859,7 @@ fn over_budget_parks_and_only_the_approved_dispatch_runs_once() {
             PROJECT,
             TASK,
             &impkeeper_orchestrator::CheckpointDraft::minimal(1, "goal", "call the tool"),
-            &fixture.clock,
+            fixture.clock.as_ref(),
             &Redactor::empty(),
         )
         .unwrap();
@@ -881,7 +889,13 @@ fn over_budget_parks_and_only_the_approved_dispatch_runs_once() {
         .version;
     fixture
         .orch
-        .resume(PROJECT, TASK, version, &fixture.clock, &Redactor::empty())
+        .resume(
+            PROJECT,
+            TASK,
+            version,
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
         .unwrap();
     claim(&mut fixture);
 
@@ -954,6 +968,7 @@ fn cpu_limit_kills_a_spinning_worker_and_an_impossible_limit_prevents_the_start(
             "inputs": [{"name": "fixture_mode", "value": mode}],
         });
         let spec = ProcessSpec {
+            limits: None,
             program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-extension-worker")),
             args: vec![
                 "--profile".into(),
@@ -977,7 +992,7 @@ fn cpu_limit_kills_a_spinning_worker_and_an_impossible_limit_prevents_the_start(
     };
     assert_eq!(run("ok", limits).outcome, WorkerOutcome::Ready);
     let spinning = run("burn", limits);
-    assert_eq!(spinning.outcome, WorkerOutcome::Unavailable);
+    assert_eq!(spinning.outcome, WorkerOutcome::ResourceLimitExceeded);
     assert!(spinning.worker_started && spinning.worker_stopped);
     let unstartable = run(
         "ok",
@@ -1072,6 +1087,7 @@ fn shell_as_cancelled(
         args: Vec::new(),
         approval: None,
         job: ProcessSpec {
+            limits: None,
             program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-shell-worker")),
             args: [
                 OsString::from("--project-root"),
@@ -1105,7 +1121,7 @@ fn shell_as_cancelled(
         &PolicyEngine::new(),
         &config,
         &|| cancelled,
-        &fixture.clock,
+        fixture.clock.as_ref(),
         &Redactor::empty(),
     )
 }
@@ -1279,7 +1295,7 @@ fn unreadable_or_unknown_autonomy_refuses_the_shell_dispatch() {
     register_project(&mut missing, "developer");
     missing
         .orch
-        .activate_emergency_stop("owner", None, &missing.clock)
+        .activate_emergency_stop("owner", None, missing.clock.as_ref())
         .unwrap();
     rusqlite::Connection::open(&missing.db)
         .unwrap()
@@ -1380,7 +1396,7 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
 
     fixture
         .orch
-        .activate_emergency_stop("owner", None, &fixture.clock)
+        .activate_emergency_stop("owner", None, fixture.clock.as_ref())
         .unwrap();
     let report = shell_as(
         &mut fixture,
@@ -1417,4 +1433,165 @@ fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
     );
     assert_eq!(spawned.load(Ordering::SeqCst), 1);
     assert_eq!(status(&budgeted), TaskStatus::Waiting);
+}
+
+#[test]
+fn a_lease_that_expires_during_a_shell_run_kills_the_worker_and_reports_lease_expired() {
+    let mut fixture = setup();
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let root = fixture.dir.path().to_path_buf();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let build_step = |on_started: Option<Box<dyn FnMut() + Send>>| ShellStep {
+        operation: SHELL_TOOL.into(),
+        target_project: PROJECT.into(),
+        risk: RiskTier::R1Low,
+        command: "fixture-tests".into(),
+        args: Vec::new(),
+        approval: None,
+        job: ProcessSpec {
+            program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-shell-worker")),
+            args: [
+                OsString::from("--project-root"),
+                root.clone().into_os_string(),
+                "--command".into(),
+                "fixture-tests".into(),
+                "--outside-probe".into(),
+                outside.path().as_os_str().to_os_string(),
+            ]
+            .to_vec(),
+            current_dir: Some(root.clone()),
+            limits: None,
+            on_spawned: None,
+            on_started,
+        },
+    };
+    let config = ShellConfig {
+        profile: Profile::Developer,
+        project: PROJECT.into(),
+        isolation_required: true,
+        isolation_satisfied: true,
+        deadline: None,
+        clock: None,
+        approvals: None,
+        pool: None,
+    };
+    let policy = PolicyEngine::new();
+
+    // Positive control: the same worker and valid lease completes.
+    let control = fixture.orch.run_task_shell(
+        &binding(fixture.epoch, "control"),
+        build_step(None),
+        &policy,
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(
+        control.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        control.denial_reason
+    );
+    assert!(control.evidence.is_some());
+
+    let hook_clock = fixture.clock.clone();
+    let report = fixture.orch.run_task_shell(
+        &binding(fixture.epoch, "expires"),
+        build_step(Some(Box::new(move || hook_clock.set(NOW + 601)))),
+        &policy,
+        &config,
+        &|| false,
+        fixture.clock.as_ref(),
+        &Redactor::empty(),
+    );
+    assert_eq!(report.outcome, ShellOutcome::Cancelled);
+    assert_eq!(report.denial_reason.as_deref(), Some("lease_expired"));
+    assert_eq!(report.worker_started, Some(true));
+    assert_eq!(report.worker_stopped, Some(true));
+    assert!(report.evidence.is_none());
+    assert!(report.events.contains(&"cancelled"));
+    assert!(!report.events.contains(&"command_completed"));
+}
+
+#[test]
+fn a_lease_that_expires_during_an_extension_worker_run_stops_and_reaps_it() {
+    let mut fixture = setup();
+    let worker = Worker::install(&mut fixture);
+    let epoch = fixture.epoch;
+    let control = worker
+        .run(&mut fixture, Some(&binding(epoch, "control")), &[])
+        .unwrap();
+    assert_eq!(control.outcome, "ok");
+    assert!(control.worker_started && control.worker_stopped);
+
+    let ready = fixture.dir.path().join("extension-worker.ready");
+    let _ = fs::remove_file(&ready);
+    let clock = fixture.clock.clone();
+    let watch_path = ready.clone();
+    let watcher = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !watch_path.exists() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        clock.set(NOW + 601);
+        true
+    });
+    let ready_str = ready.to_str().unwrap().to_string();
+    let result = worker.run(
+        &mut fixture,
+        Some(&binding(epoch, "expires")),
+        &[
+            ("fixture_mode", "hang"),
+            ("fixture_ready_file", ready_str.as_str()),
+        ],
+    );
+    assert!(watcher.join().unwrap(), "worker did not start in time");
+    assert_eq!(label(result), "lease_expired");
+    let runs = fixture.orch.list_extension_worker_runs(PROJECT, 8).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().any(|run| {
+        run.outcome == "cancelled"
+            && run.reason == "worker_cancelled"
+            && run.worker_started
+            && run.worker_stopped
+    }));
+}
+
+#[test]
+fn a_lease_that_expires_during_mcp_discovery_refuses_the_tool_call() {
+    let mut fixture = setup();
+    let mcp = Mcp::register(&mut fixture, "streamable_http");
+    let epoch = fixture.epoch;
+    let calls = AtomicUsize::new(0);
+    let control = mcp
+        .call(
+            &mut fixture,
+            Some(&binding(epoch, "control")),
+            http(&calls, || {}),
+        )
+        .unwrap();
+    assert_eq!(
+        (control.outcome.as_str(), calls.load(Ordering::SeqCst)),
+        ("ok", 1)
+    );
+
+    let hook_clock = fixture.clock.clone();
+    let transport = http(&calls, move || {
+        hook_clock.set(NOW + 601);
+    });
+    let result = mcp.call(&mut fixture, Some(&binding(epoch, "expires")), transport);
+    assert_eq!(label(result), "lease_expired");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let records = fixture
+        .orch
+        .list_extension_mcp_calls(PROJECT, "alpha-mcp", 8)
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().any(|record| record.outcome == "cancelled"));
 }

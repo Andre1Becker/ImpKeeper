@@ -4,6 +4,8 @@
 //! stored effective autonomy level instead of a caller-declared profile
 //! (ADR 0223).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use impkeeper_core::clock::Clock;
 use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::redaction::PayloadRedactor;
@@ -65,6 +67,26 @@ fn autonomy_unavailable_report(step: &ShellStep) -> ShellReport {
 }
 
 impl Orchestrator {
+    /// Lease expiry for a mid-run watch, read after the dispatch gate. A
+    /// missing, foreign or stale lease returns the current clock value so the
+    /// watch fails closed (expired immediately).
+    pub(crate) fn task_lease_watch_expiry(
+        &self,
+        project_id: &str,
+        task: &TaskDispatch<'_>,
+        clock: &dyn Clock,
+    ) -> i64 {
+        match self.db.get_lease(project_id, task.task_id) {
+            Ok(Some(lease))
+                if lease.owner == task.proof.owner
+                    && lease.lease_epoch == task.proof.lease_epoch =>
+            {
+                lease.expires_at
+            }
+            _ => clock.now_unix_seconds(),
+        }
+    }
+
     /// Read-only part of the gate, repeated immediately before an effect that
     /// follows earlier I/O.
     pub(crate) fn check_task_dispatch(
@@ -216,7 +238,20 @@ impl Orchestrator {
             ..ImpactDeclaration::default()
         };
         let pooled = config.pool.is_some();
-        run_shell_gated(step, policy, &resolved, cancelled, || {
+        let lease_expiry = self.task_lease_watch_expiry(&config.project, task, clock);
+        let lease_expired = AtomicBool::new(false);
+        let gate_passed = AtomicBool::new(false);
+        let watched_cancelled = || {
+            if cancelled() {
+                return true;
+            }
+            if gate_passed.load(Ordering::SeqCst) && clock.now_unix_seconds() >= lease_expiry {
+                lease_expired.store(true, Ordering::SeqCst);
+                return true;
+            }
+            false
+        };
+        let mut report = run_shell_gated(step, policy, &resolved, &watched_cancelled, || {
             if pooled {
                 return Err("task_dispatch_pool");
             }
@@ -255,7 +290,13 @@ impl Orchestrator {
                 clock,
                 redactor,
             )
-            .map_err(|error| error.label())
-        })
+            .map_err(|error| error.label())?;
+            gate_passed.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        if lease_expired.load(Ordering::SeqCst) {
+            report.denial_reason = Some("lease_expired".to_string());
+        }
+        report
     }
 }

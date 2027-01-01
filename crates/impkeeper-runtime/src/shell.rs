@@ -12,7 +12,8 @@ use serde_json::{Map, Value, json};
 
 use crate::pool::{PoolJob, PoolOutcome, WorkerPool};
 use crate::{
-    ProcessSpec, WorkerOutcome, deadline_expired, policy_denial_reason, run_process_worker,
+    ProcessSpec, RESOURCE_LIMIT_LABEL, WorkerOutcome, deadline_expired, policy_denial_reason,
+    run_process_worker,
 };
 
 pub const SHELL_CONTRACT_VERSION: u32 = 2;
@@ -367,6 +368,7 @@ pub fn run_shell_gated(
     }
     report.events.push("command_allowed");
 
+    let mut resource_limit = false;
     let (outcome, bytes) = match config.pool {
         Some(pool) => {
             let job =
@@ -381,6 +383,10 @@ pub fn run_shell_gated(
                 PoolOutcome::Ready => ShellOutcome::Completed,
                 PoolOutcome::TimedOut | PoolOutcome::QueueTimeout => ShellOutcome::ToolTimeout,
                 PoolOutcome::Cancelled | PoolOutcome::QueueCancelled => ShellOutcome::Cancelled,
+                PoolOutcome::ResourceLimitExceeded => {
+                    resource_limit = true;
+                    ShellOutcome::Failed
+                }
                 PoolOutcome::Unavailable
                 | PoolOutcome::Saturated
                 | PoolOutcome::Closed
@@ -397,11 +403,18 @@ pub fn run_shell_gated(
                 WorkerOutcome::Ready => ShellOutcome::Completed,
                 WorkerOutcome::TimedOut => ShellOutcome::ToolTimeout,
                 WorkerOutcome::Cancelled => ShellOutcome::Cancelled,
+                WorkerOutcome::ResourceLimitExceeded => {
+                    resource_limit = true;
+                    ShellOutcome::Failed
+                }
                 WorkerOutcome::Unavailable => ShellOutcome::Failed,
             };
             (outcome, run.bytes)
         }
     };
+    if resource_limit {
+        report.denial_reason = Some(RESOURCE_LIMIT_LABEL.to_string());
+    }
     match outcome {
         ShellOutcome::Completed => {
             let evidence = bytes
@@ -430,6 +443,7 @@ mod tests {
 
     fn spec() -> ProcessSpec {
         ProcessSpec {
+            limits: None,
             program: PathBuf::from("/nonexistent/impkeeper-shell-worker"),
             args: Vec::new(),
             current_dir: None,

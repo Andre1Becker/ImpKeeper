@@ -180,6 +180,7 @@ fn read_spec(program: &Path, root: &Path, sentinel: &Path, block: bool) -> Proce
         args.push("--block".into());
     }
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args,
         current_dir: Some(root.to_path_buf()),
@@ -190,6 +191,7 @@ fn read_spec(program: &Path, root: &Path, sentinel: &Path, block: bool) -> Proce
 
 fn edit_spec(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args: vec![
             "--project-root".into(),
@@ -213,6 +215,7 @@ fn edit_spec(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
 
 fn report_spec(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args: vec![
             "--project-root".into(),
@@ -230,6 +233,7 @@ fn report_spec(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
 
 fn browser_spec(program: &Path, root: &Path, sentinel: &Path) -> ProcessSpec {
     ProcessSpec {
+        limits: None,
         program: program.to_path_buf(),
         args: vec![
             "--project-root".into(),
@@ -1374,6 +1378,7 @@ fn run_invalid_limits() -> Result<Value, Box<dyn std::error::Error>> {
         max_queue: 0,
     })?;
     let spec = ProcessSpec {
+        limits: None,
         program: PathBuf::from("/nonexistent/impkeeper-worker"),
         args: Vec::new(),
         current_dir: None,
