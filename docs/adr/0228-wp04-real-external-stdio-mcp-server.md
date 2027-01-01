@@ -1,6 +1,6 @@
 # ADR 0228 — Real external stdio MCP server path
 
-- Status: proposed 2027-01-01 under the standing owner approval for beta B3 remainder (slice 2 of batch 23; fixture evidence); recorded in [WP04 records-09](../packages/evidence/WP04/records-09.md).
+- Status: accepted partial 2027-01-01 under the standing owner approval for beta B3 remainder (slice 2 of batch 23; fixture evidence); implementation `23f78471` (CI run [53184433622](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53184433622)), recorded in [WP04 records-09](../packages/evidence/WP04/records-09.md).
 - Decision scope: WP04 beta B3; orchestrator contract 60; runtime, MCP and extension contract paragraphs. No migration, route, event type, new crate or dependency.
 
 ## Context
