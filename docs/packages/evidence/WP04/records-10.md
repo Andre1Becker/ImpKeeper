@@ -103,7 +103,7 @@ Review: the independent review returned approve with fixes (1 IMPORTANT stale ru
 ### Remote CI
 
 - Implementation-head CI run [53197862677](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53197862677) on `6461cae7`: commit-policy, checks, ui and desktop all success.
-- Acceptance docs commit CI run recorded in the follow-up record commit.
+- Acceptance docs commit `b7352f37` (`docs(wp04): accept resident-memory accounting slice`) passed CI run [53199857331](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53199857331) (commit-policy, checks, ui and desktop all success); this record commit triggers a further CI run reported in the delivery report.
 
 ### Open limits and carried forward
 
