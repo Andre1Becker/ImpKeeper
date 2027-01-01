@@ -48,6 +48,7 @@ mod setup_command;
 mod shell_fixture;
 mod subscription_auth;
 mod subscription_fixture;
+mod task_dispatch;
 mod telemetry_policy;
 mod telemetry_prune;
 mod telemetry_report;
@@ -168,6 +169,8 @@ enum Command {
     ForkTask(fork_task::ForkTaskArgs),
     /// Preview, apply or revert one reversible worktree file change.
     FileChange(file_change::FileChangeArgs),
+    /// Dispatch a task-bound shell, extension worker or extension MCP tool call through the gate.
+    TaskDispatch(task_dispatch::TaskDispatchArgs),
     /// Add, revoke or list durable WP02 broker grants.
     BrokerGrant(broker_grant::BrokerGrantArgs),
     /// Create a sealed operator vault, store one credential from standard input or list credential metadata.
@@ -416,6 +419,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::FileChange(args) => {
             println!("{}", serde_json::to_string(&file_change::run(&args)?)?);
+        }
+        Command::TaskDispatch(args) => {
+            println!("{}", serde_json::to_string(&task_dispatch::run(&args)?)?);
         }
         Command::BrokerGrant(args) => {
             let result = broker_grant::run(&args)?;
