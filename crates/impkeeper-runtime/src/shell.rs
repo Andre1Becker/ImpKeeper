@@ -45,6 +45,8 @@ pub struct ShellStep {
 }
 
 pub struct ShellConfig<'a> {
+    /// Policy profile for unbound fixture calls. `Orchestrator::run_task_shell`
+    /// ignores it and resolves the stored effective autonomy level instead.
     pub profile: Profile,
     pub project: String,
     pub isolation_required: bool,

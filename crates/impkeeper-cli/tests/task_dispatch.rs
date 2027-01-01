@@ -37,6 +37,8 @@ use impkeeper_security::approvals::{
     ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
 };
 use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy, RiskTier};
+use impkeeper_storage::autonomy::AutonomyScope;
+use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
 use serde_json::{Value, json};
 
 const PROJECT: &str = "project-alpha";
@@ -986,4 +988,355 @@ fn cpu_limit_kills_a_spinning_worker_and_an_impossible_limit_prevents_the_start(
     );
     assert_eq!(unstartable.outcome, WorkerOutcome::Unavailable);
     assert!(!unstartable.worker_started);
+}
+
+fn register_project(fixture: &mut Fixture, level: &str) {
+    let root = fixture.dir.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let db = fixture.orch.database_mut();
+    db.create_agent_profile(
+        &AgentProfileDraft {
+            name: "Helper".into(),
+            slug: Some("helper".into()),
+            instructions: None,
+            preferred_model: None,
+            autonomy_level: Some(level.into()),
+        },
+        NOW,
+    )
+    .unwrap();
+    db.create_project(
+        &ProjectDraft {
+            name: "Alpha".into(),
+            slug: Some(PROJECT.into()),
+            root: root.to_string_lossy().into_owned(),
+            policy_preset: "standard".into(),
+            agent_profile: "helper".into(),
+            adopt: true,
+            indexing: None,
+        },
+        NOW,
+        &[],
+    )
+    .unwrap();
+}
+
+fn set_override(fixture: &mut Fixture, scope: AutonomyScope, level: Option<&str>) {
+    let slug = match scope {
+        AutonomyScope::Project => PROJECT,
+        AutonomyScope::Profile => "helper",
+    };
+    let db = fixture.orch.database_mut();
+    let previous = db.autonomy_override(scope, slug).unwrap().level;
+    db.set_autonomy_override(scope, slug, level, previous, NOW)
+        .unwrap();
+}
+
+fn shell_as(
+    fixture: &mut Fixture,
+    task: &TaskDispatch<'_>,
+    spawned: &Arc<AtomicUsize>,
+    profile: Profile,
+    risk: RiskTier,
+    isolation_satisfied: bool,
+) -> ShellReport {
+    let root = fixture.dir.path().to_path_buf();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let counter = spawned.clone();
+    let step = ShellStep {
+        operation: SHELL_TOOL.into(),
+        target_project: PROJECT.into(),
+        risk,
+        command: "fixture-tests".into(),
+        args: Vec::new(),
+        approval: None,
+        job: ProcessSpec {
+            program: PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-shell-worker")),
+            args: [
+                OsString::from("--project-root"),
+                root.clone().into_os_string(),
+                "--command".into(),
+                "fixture-tests".into(),
+                "--outside-probe".into(),
+                outside.path().as_os_str().to_os_string(),
+            ]
+            .to_vec(),
+            current_dir: Some(root),
+            on_spawned: Some(Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_started: None,
+        },
+    };
+    let config = ShellConfig {
+        profile,
+        project: PROJECT.into(),
+        isolation_required: true,
+        isolation_satisfied,
+        deadline: None,
+        clock: None,
+        approvals: None,
+        pool: None,
+    };
+    fixture.orch.run_task_shell(
+        task,
+        step,
+        &PolicyEngine::new(),
+        &config,
+        &|| false,
+        &fixture.clock,
+        &Redactor::empty(),
+    )
+}
+
+#[test]
+fn shell_dispatch_resolves_the_effective_autonomy_and_cannot_be_widened() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    register_project(&mut fixture, "assistant");
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let caller = Profile::Autonomous;
+
+    // Profile level tier allows R1Low.
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "level"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
+
+    // The profile override wins over the profile level and tightens the next dispatch.
+    set_override(&mut fixture, AutonomyScope::Profile, Some("observer"));
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "profile-tight"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(report.outcome, ShellOutcome::ToolDenied);
+    assert_eq!(report.denial_reason.as_deref(), Some("observer_read_only"));
+    assert!(!report.dispatched);
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
+
+    // The project override wins over the profile override and loosens the next dispatch.
+    set_override(&mut fixture, AutonomyScope::Project, Some("autonomous"));
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "project-loosen"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 2);
+
+    // Tightening to observer refuses the next dispatch even with a caller profile of autonomous.
+    set_override(&mut fixture, AutonomyScope::Project, Some("observer"));
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "project-tight"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(report.outcome, ShellOutcome::ToolDenied);
+    assert_eq!(report.denial_reason.as_deref(), Some("observer_read_only"));
+    assert_eq!(spawned.load(Ordering::SeqCst), 2);
+
+    // Clearing falls back to the profile override (observer), then to the profile level (assistant).
+    set_override(&mut fixture, AutonomyScope::Project, None);
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "clear-project"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(report.denial_reason.as_deref(), Some("observer_read_only"));
+    set_override(&mut fixture, AutonomyScope::Profile, None);
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "clear-profile"),
+        &spawned,
+        caller,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 3);
+
+    // Default tier: an unregistered project id is autonomous and ignores a narrower caller profile.
+    let mut free = setup();
+    let free_epoch = free.epoch;
+    fs::create_dir(free.dir.path().join("src")).unwrap();
+    fs::write(free.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    let free_spawned = Arc::new(AtomicUsize::new(0));
+    let report = shell_as(
+        &mut free,
+        &binding(free_epoch, "default"),
+        &free_spawned,
+        Profile::Observer,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.outcome,
+        ShellOutcome::Completed,
+        "{:?}",
+        report.denial_reason
+    );
+    assert_eq!(free_spawned.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unreadable_or_unknown_autonomy_refuses_the_shell_dispatch() {
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    register_project(&mut fixture, "developer");
+    let spawned = Arc::new(AtomicUsize::new(0));
+
+    let connection = rusqlite::Connection::open(&fixture.db).unwrap();
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO autonomy_overrides (scope, slug, level, updated_at)
+             VALUES ('project', ?1, 'root', ?2)",
+            rusqlite::params![PROJECT, NOW],
+        )
+        .unwrap();
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "unknown"),
+        &spawned,
+        Profile::Autonomous,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(report.outcome, ShellOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert_eq!(report.events, vec!["command_denied", "tool_denied"]);
+    assert!(!report.dispatched);
+    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+
+    // A missing override table makes the state unreadable and refuses too.
+    let mut missing = setup();
+    let missing_epoch = missing.epoch;
+    register_project(&mut missing, "developer");
+    rusqlite::Connection::open(&missing.db)
+        .unwrap()
+        .execute_batch("DROP TABLE autonomy_overrides")
+        .unwrap();
+    let report = shell_as(
+        &mut missing,
+        &binding(missing_epoch, "missing"),
+        &spawned,
+        Profile::Autonomous,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(report.outcome, ShellOutcome::ToolDenied);
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("autonomy_unavailable")
+    );
+    assert!(!report.dispatched);
+    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_autonomous_override_keeps_isolation_emergency_and_budget_refusals() {
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let mut fixture = setup();
+    let epoch = fixture.epoch;
+    fs::create_dir(fixture.dir.path().join("src")).unwrap();
+    fs::write(fixture.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    register_project(&mut fixture, "observer");
+    set_override(&mut fixture, AutonomyScope::Project, Some("autonomous"));
+
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "isolation"),
+        &spawned,
+        Profile::Autonomous,
+        RiskTier::R1Low,
+        false,
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("isolation_unavailable")
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+
+    fixture
+        .orch
+        .activate_emergency_stop("owner", None, &fixture.clock)
+        .unwrap();
+    let report = shell_as(
+        &mut fixture,
+        &binding(epoch, "stop"),
+        &spawned,
+        Profile::Autonomous,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+
+    let mut budgeted = setup();
+    let budgeted_epoch = budgeted.epoch;
+    fs::create_dir(budgeted.dir.path().join("src")).unwrap();
+    fs::write(budgeted.dir.path().join("src/lib.rs"), SOURCE).unwrap();
+    register_project(&mut budgeted, "observer");
+    set_override(&mut budgeted, AutonomyScope::Project, Some("autonomous"));
+    budget(&mut budgeted, 0, 0);
+    let report = shell_as(
+        &mut budgeted,
+        &binding(budgeted_epoch, "budget"),
+        &spawned,
+        Profile::Autonomous,
+        RiskTier::R1Low,
+        true,
+    );
+    assert_eq!(
+        report.denial_reason.as_deref(),
+        Some("task_dispatch_impact_wait")
+    );
+    assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(status(&budgeted), TaskStatus::Waiting);
 }

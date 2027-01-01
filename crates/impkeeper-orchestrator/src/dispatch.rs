@@ -1,13 +1,18 @@
 //! Gate for tool dispatches that run for a task outside the runner (beta B3,
 //! ADR 0198): emergency stop, lease proof, steering invalidation and impact
-//! budget, in this order.
+//! budget, in this order. The shell dispatch also resolves the project's
+//! stored effective autonomy level instead of a caller-declared profile
+//! (ADR 0223).
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::impact::ImpactDeclaration;
 use impkeeper_core::redaction::PayloadRedactor;
-use impkeeper_runtime::shell::{SHELL_TOOL, ShellConfig, ShellReport, ShellStep, run_shell_gated};
+use impkeeper_runtime::shell::{
+    SHELL_CONTRACT_VERSION, SHELL_TOOL, ShellConfig, ShellOutcome, ShellReport, ShellStep,
+    run_shell_gated,
+};
 use impkeeper_security::approvals::ApprovalStatus;
-use impkeeper_security::policy::PolicyEngine;
+use impkeeper_security::policy::{PolicyEngine, Profile};
 use impkeeper_storage::{ImpactAdmissionOutcome, LeaseProof, StorageError};
 
 use crate::{ImpactActionDraft, Orchestrator, OrchestratorError};
@@ -24,6 +29,39 @@ pub struct TaskDispatch<'a> {
     /// Names this one effect. With a configured impact budget an admitted id is
     /// not dispatched again; without one nothing records it.
     pub action_id: &'a str,
+}
+
+/// Maps a stored autonomy level to the WP02 profile preset; an unknown level
+/// fails closed.
+fn profile_for_level(level: &str) -> Option<Profile> {
+    match level {
+        "observer" => Some(Profile::Observer),
+        "assistant" => Some(Profile::Assistant),
+        "developer" => Some(Profile::Developer),
+        "operator" => Some(Profile::Operator),
+        "autonomous" => Some(Profile::Autonomous),
+        _ => None,
+    }
+}
+
+/// A shell report for an unreadable or unknown effective autonomy level: no
+/// policy evaluation, no admission and no spawn.
+fn autonomy_unavailable_report(step: &ShellStep) -> ShellReport {
+    ShellReport {
+        contract_version: SHELL_CONTRACT_VERSION,
+        tool: SHELL_TOOL,
+        operation: step.operation.clone(),
+        command: step.command.clone(),
+        args_count: step.args.len(),
+        outcome: ShellOutcome::ToolDenied,
+        events: vec!["command_denied", "tool_denied"],
+        dispatched: false,
+        worker_started: None,
+        worker_stopped: None,
+        denial_reason: Some("autonomy_unavailable".to_string()),
+        wait_reason: None,
+        evidence: None,
+    }
 }
 
 impl Orchestrator {
@@ -115,7 +153,10 @@ impl Orchestrator {
     }
 
     /// The allowlisted shell tool for a claimed task. A pooled configuration
-    /// is refused: a queued job would start after the gate.
+    /// is refused: a queued job would start after the gate. The WP02 policy is
+    /// evaluated with the project's stored effective autonomy level, read at
+    /// each call (ADR 0223); `config.profile` is ignored, so a caller cannot
+    /// widen it.
     #[allow(clippy::too_many_arguments)]
     pub fn run_task_shell(
         &mut self,
@@ -127,13 +168,32 @@ impl Orchestrator {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> ShellReport {
+        let profile = match self
+            .db
+            .effective_autonomy(&config.project)
+            .ok()
+            .and_then(|effective| profile_for_level(effective.level))
+        {
+            Some(profile) => profile,
+            None => return autonomy_unavailable_report(&step),
+        };
+        let resolved = ShellConfig {
+            profile,
+            project: config.project.clone(),
+            isolation_required: config.isolation_required,
+            isolation_satisfied: config.isolation_satisfied,
+            deadline: config.deadline,
+            clock: config.clock,
+            approvals: config.approvals,
+            pool: config.pool,
+        };
         let approval = step.approval.clone();
         let declaration = ImpactDeclaration {
             targets: vec![format!("{SHELL_TOOL}:{}", step.command)],
             ..ImpactDeclaration::default()
         };
         let pooled = config.pool.is_some();
-        run_shell_gated(step, policy, config, cancelled, || {
+        run_shell_gated(step, policy, &resolved, cancelled, || {
             if pooled {
                 return Err("task_dispatch_pool");
             }
