@@ -215,7 +215,7 @@ The package contract owns the records, API shapes, labels and validation order; 
 | [Runtime](runtime-contracts.md) | — | `run_report_continuation`, `DispatchControls::continuation_gate` |
 | [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 8` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
 | [Security](security-contracts.md) | — | WP02 broker, vault, `ApprovalStore`, remote boundary |
-| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 59` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
+| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 60` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 7` | `Orchestrator::context_continuation`, `Orchestrator::compress_action_output` (handover context delivery, runner contract 39) |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 9` | `Orchestrator::handle_provider_failure`, `Orchestrator::resume_quota_wait` |
 | [Product API](product-api-contracts.md) | `PRODUCT_API_CONTRACT_VERSION = 35`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1` | `impkeeper serve` API flag group |
