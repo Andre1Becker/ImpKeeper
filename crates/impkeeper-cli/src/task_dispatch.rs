@@ -25,9 +25,11 @@ use impkeeper_orchestrator::{
     WorkerInput,
 };
 use impkeeper_runtime::ProcessSpec;
-use impkeeper_runtime::mcp::{EndpointIdentity, HttpReply, IoControl, McpError};
+use impkeeper_runtime::mcp::{
+    EndpointIdentity, HttpReply, IoControl, MAX_MCP_MESSAGE_BYTES, McpError,
+};
 use impkeeper_runtime::shell::{SHELL_TOOL, ShellConfig, ShellOutcome, ShellReport, ShellStep};
-use impkeeper_security::approvals::ApprovalStore;
+use impkeeper_security::approvals::{ApprovalScope, ApprovalStore};
 use impkeeper_security::broker::BrokerTarget;
 use impkeeper_security::policy::{PolicyEngine, Profile, ProjectPolicy, RiskTier};
 use serde_json::{Value, json};
@@ -263,12 +265,38 @@ fn shell_refused(report: &ShellReport) -> Failure {
         return refused_label(reason);
     }
     match report.outcome {
-        ShellOutcome::Waiting => refused_label(report.wait_reason.as_deref().unwrap_or("waiting")),
+        ShellOutcome::Waiting => {
+            // A shell step the policy requires approval for but none can grant
+            // (missing or pending) is the contract's `approval_required`.
+            let reason = report.wait_reason.as_deref().unwrap_or("waiting");
+            refused_label(if reason == "approval" {
+                "approval_required"
+            } else {
+                reason
+            })
+        }
         ShellOutcome::ToolTimeout => refused_label("tool_timeout"),
         ShellOutcome::Cancelled => refused_label("cancelled"),
         ShellOutcome::Failed => refused_label("shell_failed"),
         ShellOutcome::ToolDenied => refused_label("tool_denied"),
         ShellOutcome::Completed => "task-dispatch: shell did not complete".into(),
+    }
+}
+
+/// The scope the request itself describes. Passed to the gate when the
+/// supplied approval id is not in the durable store, so the gate still reports
+/// emergency stop, lease and steering labels first and then refuses
+/// `approval_invalid` without consuming the action id or dispatching.
+fn declared_shell_scope(args: &ShellArgs) -> ApprovalScope {
+    ApprovalScope {
+        project_id: args.scope.project.clone(),
+        task_id: args.scope.task.clone(),
+        tool: SHELL_TOOL.into(),
+        operation: SHELL_TOOL.into(),
+        target: args.command.clone(),
+        parameters: json!({"command": args.command, "args": args.args}),
+        credential_scope: Vec::new(),
+        risk: args.risk.tier(),
     }
 }
 
@@ -291,10 +319,11 @@ fn shell_on(
     let store = approval_store(&args.scope.db)?;
     let approval = match &args.approval_id {
         Some(id) => {
-            let Some(record) = store.get(id) else {
-                return Err(refused_label("approval_invalid"));
-            };
-            Some((id.clone(), record.scope.clone()))
+            let scope = store
+                .get(id)
+                .map(|record| record.scope.clone())
+                .unwrap_or_else(|| declared_shell_scope(args));
+            Some((id.clone(), scope))
         }
         None => None,
     };
@@ -470,6 +499,11 @@ fn loopback_http_post(
         body.len()
     );
     for (name, value) in headers {
+        // The Host and Content-Length lines are emitted once above; repeating
+        // them would send duplicate framing headers.
+        if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
@@ -478,15 +512,26 @@ fn loopback_http_post(
         .and_then(|_| stream.write_all(body))
         .and_then(|_| stream.flush())
         .map_err(|_| McpError::TransportUnavailable)?;
+    // Read a bounded response head, then exactly Content-Length bytes when the
+    // server frames the body, or read to EOF within the same byte bound.
+    const MAX_HEAD_BYTES: usize = 16 * 1024;
     let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .map_err(|_| McpError::TransportUnavailable)?;
-    control.check()?;
-    let split = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or(McpError::InvalidResponse)?;
+    let mut buf = [0u8; 4096];
+    let split = loop {
+        if let Some(position) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+            break position;
+        }
+        if response.len() >= MAX_HEAD_BYTES {
+            return Err(McpError::InvalidResponse);
+        }
+        let read = stream
+            .read(&mut buf)
+            .map_err(|_| McpError::TransportUnavailable)?;
+        if read == 0 {
+            return Err(McpError::InvalidResponse);
+        }
+        response.extend_from_slice(&buf[..read]);
+    };
     let head = std::str::from_utf8(&response[..split]).map_err(|_| McpError::InvalidResponse)?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
@@ -496,18 +541,63 @@ fn loopback_http_post(
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or(McpError::InvalidResponse)?;
     let mut content_type = String::new();
+    let mut content_length: Option<usize> = None;
     for line in lines {
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-type")
-        {
-            content_type = value.trim().to_string();
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-type") {
+                content_type = value.to_string();
+            } else if name.eq_ignore_ascii_case("content-length") {
+                let length = value
+                    .parse::<usize>()
+                    .map_err(|_| McpError::InvalidResponse)?;
+                if length > MAX_MCP_MESSAGE_BYTES {
+                    return Err(McpError::Oversize);
+                }
+                content_length = Some(length);
+            }
         }
     }
-    let body = String::from_utf8_lossy(&response[split + 4..]).into_owned();
+    let start = split + 4;
+    if let Some(length) = content_length {
+        while response.len() < start + length {
+            let read = stream
+                .read(&mut buf)
+                .map_err(|_| McpError::TransportUnavailable)?;
+            if read == 0 {
+                return Err(McpError::InvalidResponse);
+            }
+            response.extend_from_slice(&buf[..read]);
+        }
+        let body = &response[start..start + length];
+        control.check()?;
+        return Ok(HttpReply {
+            status,
+            content_type,
+            body: String::from_utf8_lossy(body).into_owned(),
+        });
+    }
+    loop {
+        if response.len() - start > MAX_MCP_MESSAGE_BYTES {
+            return Err(McpError::Oversize);
+        }
+        let read = stream
+            .read(&mut buf)
+            .map_err(|_| McpError::TransportUnavailable)?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..read]);
+    }
+    if response.len() - start > MAX_MCP_MESSAGE_BYTES {
+        return Err(McpError::Oversize);
+    }
+    control.check()?;
     Ok(HttpReply {
         status,
         content_type,
-        body,
+        body: String::from_utf8_lossy(&response[start..]).into_owned(),
     })
 }
 

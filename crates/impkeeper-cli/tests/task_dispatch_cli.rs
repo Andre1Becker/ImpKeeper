@@ -509,7 +509,9 @@ struct HttpServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     steer: Arc<AtomicBool>,
+    oversize: Arc<AtomicBool>,
     requests: Arc<std::sync::Mutex<Vec<String>>>,
+    heads: Arc<std::sync::Mutex<Vec<String>>>,
     calls: Arc<AtomicUsize>,
     handle: Option<JoinHandle<()>>,
 }
@@ -520,11 +522,15 @@ impl HttpServer {
         let addr = listener.local_addr().expect("addr");
         let stop = Arc::new(AtomicBool::new(false));
         let steer = Arc::new(AtomicBool::new(false));
+        let oversize = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let calls = Arc::new(AtomicUsize::new(0));
         let thread_stop = stop.clone();
         let thread_steer = steer.clone();
+        let thread_oversize = oversize.clone();
         let thread_requests = requests.clone();
+        let thread_heads = heads.clone();
         let thread_calls = calls.clone();
         let handle = std::thread::spawn(move || {
             loop {
@@ -532,9 +538,16 @@ impl HttpServer {
                 if thread_stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let Some(request) = read_http_json(&mut stream) else {
+                let Some((head, request)) = read_http_request(&mut stream) else {
                     break;
                 };
+                thread_heads.lock().unwrap().push(head);
+                if thread_oversize.load(Ordering::SeqCst) {
+                    let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                    continue;
+                }
                 let method = request["method"].as_str().unwrap_or_default().to_string();
                 thread_requests.lock().unwrap().push(method.clone());
                 let result = match method.as_str() {
@@ -599,7 +612,9 @@ impl HttpServer {
             addr,
             stop,
             steer,
+            oversize,
             requests,
+            heads,
             calls,
             handle: Some(handle),
         }
@@ -607,6 +622,10 @@ impl HttpServer {
 
     fn set_steer(&self, steer: bool) {
         self.steer.store(steer, Ordering::SeqCst);
+    }
+
+    fn set_oversize(&self, oversize: bool) {
+        self.oversize.store(oversize, Ordering::SeqCst);
     }
 
     fn reference(&self) -> String {
@@ -622,7 +641,7 @@ impl HttpServer {
     }
 }
 
-fn read_http_json(stream: &mut TcpStream) -> Option<Value> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, Value)> {
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .ok()?;
@@ -649,7 +668,7 @@ fn read_http_json(stream: &mut TcpStream) -> Option<Value> {
                 buffer.extend_from_slice(&chunk[..n]);
             }
             let body = buffer.get(start..start + length)?;
-            return serde_json::from_slice(body).ok();
+            return Some((head, serde_json::from_slice(body).ok()?));
         }
         let n = stream.read(&mut chunk).ok()?;
         if n == 0 {
@@ -661,6 +680,15 @@ fn read_http_json(stream: &mut TcpStream) -> Option<Value> {
 
 #[test]
 fn refusals_through_the_cli_yield_fixed_labels_and_zero_effect() {
+    // Positive sentinel control: the sentinel worker does run when the command
+    // is permitted, so an absent sentinel after a refusal is non-vacuous.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let positive = run(&f.shell_args(&script, "1", "sentinel-control", f.epoch));
+    assert_refused(&positive, "shell_failed");
+    assert!(sentinel.exists());
+
     // Stale lease on the shell path: the sentinel worker must not start.
     let f = Fixture::new();
     f.register_project("assistant");
@@ -685,15 +713,9 @@ fn refusals_through_the_cli_yield_fixed_labels_and_zero_effect() {
     let shell = run(&f.shell_args(&script, "1,2", "steer-shell", f.epoch));
     assert_refused(&shell, "steering_invalidated");
     assert!(!sentinel.exists());
-    let worker_program = PathBuf::from(env!("CARGO_BIN_EXE_impkeeper-extension-worker"));
-    let worker = run(&f.worker_args(
-        &worker_program,
-        &worker_approval,
-        "1,2",
-        "steer-worker",
-        f.epoch,
-    ));
+    let worker = run(&f.worker_args(&script, &worker_approval, "1,2", "steer-worker", f.epoch));
     assert_refused(&worker, "steering_invalidated");
+    assert!(!sentinel.exists());
     assert_eq!(f.count("extension_worker_runs"), 0);
     let mut mcp = f.mcp_args(&mcp_approval, "1,2", "steer-mcp", f.epoch);
     let log = f.dir.path().join("mcp.log");
@@ -747,6 +769,35 @@ fn refusals_through_the_cli_yield_fixed_labels_and_zero_effect() {
         .expect("stop");
     let out = run(&f.shell_args(&script, "1", "stopped", f.epoch));
     assert_refused(&out, "emergency_stop_active");
+    assert!(!sentinel.exists());
+
+    // A missing approval id refuses approval_invalid, but the gate's stop,
+    // lease and steering labels keep precedence without a start.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut missing = f.shell_args(&script, "1", "missing-approval", f.epoch);
+    missing.extend(["--approval-id".into(), "approval-000099".into()]);
+    assert_refused(&run(&missing), "approval_invalid");
+    assert!(!sentinel.exists());
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let clock = f.clock();
+    f.orch()
+        .activate_emergency_stop("owner", None, &clock)
+        .expect("stop");
+    let mut stopped_missing = f.shell_args(&script, "1", "stopped-missing", f.epoch);
+    stopped_missing.extend(["--approval-id".into(), "approval-000099".into()]);
+    assert_refused(&run(&stopped_missing), "emergency_stop_active");
+    assert!(!sentinel.exists());
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    f.steer(vec![1], Vec::new());
+    let mut steered_missing = f.shell_args(&script, "1", "steered-missing", f.epoch);
+    steered_missing.extend(["--approval-id".into(), "approval-000099".into()]);
+    assert_refused(&run(&steered_missing), "steering_invalidated");
     assert!(!sentinel.exists());
 
     // Stored autonomy governs: a stored observer level refuses the shell call
@@ -861,6 +912,16 @@ fn mcp_steering_record_after_discovery_prevents_the_tool_call() {
             "tools/list"
         ]
     );
+    // Exactly one Host header on every loopback request the client sent.
+    let heads = server.heads.lock().unwrap().clone();
+    assert!(!heads.is_empty());
+    for head in &heads {
+        let hosts = head
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with("host:"))
+            .count();
+        assert_eq!(hosts, 1, "expected one Host header in:\n{head}");
+    }
     server.stop();
     let calls = f
         .orch()
@@ -927,6 +988,58 @@ fn over_budget_parks_and_the_approved_dispatch_runs_once_then_replays() {
     replay.extend(["--impact-budget".into(), BUDGET_JSON.into()]);
     let out = run(&replay);
     assert_refused(&out, "task_dispatch_replayed");
+    assert!(!sentinel.exists());
+}
+
+#[test]
+fn loopback_oversized_reply_is_bounded_and_fails_without_a_tool_call() {
+    let f = Fixture::new();
+    let digest = f.mcp_digest();
+    let server = HttpServer::start(f.db.clone(), f.now);
+    let reference = server.reference();
+    f.register_mcp("streamable_http", &reference);
+    let approval = f.mcp_call_approval(&digest, "streamable_http", &reference);
+    let mut args = f.mcp_args(&approval, "1", "oversize", f.epoch);
+    args.extend(["--mcp-endpoint".into(), reference]);
+    server.set_oversize(true);
+    let call = json_stdout(&run(&args));
+    assert_eq!(
+        (call["outcome"].as_str(), call["reason"].as_str()),
+        (Some("failed"), Some("mcp_oversize"))
+    );
+    assert_eq!(server.calls.load(Ordering::SeqCst), 0);
+    assert!(server.requests.lock().unwrap().is_empty());
+    server.stop();
+}
+
+#[test]
+fn shell_missing_or_pending_approval_maps_to_approval_required() {
+    // An R2 command at the assistant level asks for approval; without an
+    // approval id the wait maps to `approval_required`.
+    let f = Fixture::new();
+    f.register_project("assistant");
+    let (script, sentinel) = f.sentinel_worker();
+    let mut missing = f.shell_args(&script, "1", "ask-missing", f.epoch);
+    missing.extend(["--risk".into(), "r2".into()]);
+    assert_refused(&run(&missing), "approval_required");
+    assert!(!sentinel.exists());
+
+    // A pending durable approval of the exact scope refuses the same label.
+    let store = f.store();
+    let scope = ApprovalScope {
+        project_id: PROJECT.into(),
+        task_id: TASK.into(),
+        tool: SHELL_TOOL.into(),
+        operation: SHELL_TOOL.into(),
+        target: "fixture-status".into(),
+        parameters: json!({"command": "fixture-status", "args": []}),
+        credential_scope: vec![],
+        risk: RiskTier::R2Modify,
+    };
+    let id = store.submit(scope, None, true).expect("submit");
+    let mut pending = f.shell_args(&script, "1", "ask-pending", f.epoch);
+    pending.extend(["--risk".into(), "r2".into(), "--approval-id".into(), id]);
+    assert_refused(&run(&pending), "approval_required");
     assert!(!sentinel.exists());
 }
 
