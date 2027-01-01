@@ -73,8 +73,8 @@ fn worker_payload(output: &std::process::Output) -> (String, Value) {
 fn allowed_command_returns_verified_evidence_with_sandbox_probes() {
     let out = run("allowed-command");
     assert_eq!(out["outcome"], "completed");
-    assert_eq!(out["contract_version"], 2);
-    assert_eq!(out["contract_version_expected"], 2);
+    assert_eq!(out["contract_version"], 3);
+    assert_eq!(out["contract_version_expected"], 3);
     assert_eq!(out["tool"], "run_shell_command");
     assert_eq!(out["operation"], "run_shell_command");
     assert_eq!(out["command"], "fixture-tests");

@@ -16,4 +16,5 @@
 - [Task-bound tool dispatch production caller (beta B3 continued; contract 57)](evidence/WP04/records-05.md)
 - [Steering invalidation and impact budget on remaining task-scoped dispatch paths (beta B3 continued; contract 58)](evidence/WP04/records-06.md)
 - [Worker resource limits on the remaining paths and mid-run lease expiry (beta B3 remainder; contract 59)](evidence/WP04/records-07.md)
+- [Isolated real host toolchain path (beta B3 remainder, proposed; shell contract 3)](evidence/WP04/records-08.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

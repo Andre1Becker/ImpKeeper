@@ -16,7 +16,7 @@ use crate::{
     run_process_worker,
 };
 
-pub const SHELL_CONTRACT_VERSION: u32 = 2;
+pub const SHELL_CONTRACT_VERSION: u32 = 3;
 pub const SHELL_TOOL: &str = "run_shell_command";
 pub const SHELL_ALLOWLIST: [&str; 3] = ["fixture-tests", "fixture-inspect", "fixture-status"];
 pub const MAX_SHELL_ARGS: usize = 8;
