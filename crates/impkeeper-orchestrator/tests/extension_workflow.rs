@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_core::task::TaskStatus;
 use impkeeper_extensions::{PackageSnapshot, parse_package_snapshot};
 use impkeeper_orchestrator::{
     AuthorityStores, ExtensionActivationRequest, ExtensionInstallRequest, ExtensionKey,
     ExtensionProjectDeletion, ExtensionReviewRequest, InstallScope, InstallTarget, Orchestrator,
-    OrchestratorError, RecoveryAuthority, ScopeRef, TaskAuthorityRefs,
+    OrchestratorError, RecoveryAuthority, ScopeRef, SteerUpdate, TaskAuthorityRefs,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ use impkeeper_security::approvals::{
 };
 use impkeeper_security::audit::AuditLog;
 use impkeeper_security::broker::Broker;
-use impkeeper_security::policy::RiskTier;
+use impkeeper_security::policy::{PolicyEngine, ProjectPolicy, RiskTier};
 use impkeeper_security::vault::{KdfParams, UnlockMode, Vault};
 use impkeeper_storage::extensions_hooks::{
     ExtensionAgentTemplateRequest, ExtensionHookDispatchRequest, ExtensionHookRegisterRequest,
@@ -1057,6 +1058,7 @@ fn dispatch_node(
             lease_epoch,
             expected_task_version,
             approval_cleared: false,
+            steps: &[1, 2],
         },
         authority,
         clock,
@@ -1456,7 +1458,7 @@ fn workflow_dispatch_retry_parallel_approval_checkpoint_cancel_finish_budget_and
             version1,
             None,
         )),
-        "extension_workflow_lease"
+        "stale_lease"
     );
     assert_eq!(
         label(dispatch_node(
@@ -2353,6 +2355,7 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         lease_epoch: 1,
         expected_task_version: 1,
         approval_cleared: false,
+        steps: &[1],
     };
     assert_eq!(
         storage_label(db.dispatch_extension_workflow_node(
@@ -2776,5 +2779,236 @@ fn tampered_run_parameters_plans_dependencies_and_attempts_fail_closed() {
             rusqlite::params![run.run_seq],
         )
         .is_err()
+    );
+}
+
+#[test]
+fn workflow_node_dispatch_observes_stop_lease_steering_and_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "workflow-gate.sqlite");
+    let empty = Redactor::empty();
+    ready_all(&mut orch, &clock, ALPHA);
+    register_workflow(
+        &mut orch,
+        &clock,
+        ALPHA,
+        workflow_key(),
+        &main_workflow_definition(),
+    )
+    .unwrap();
+    let run = start_run(&mut orch, &clock, "run-gate", r#"{"mode":"plain"}"#)
+        .unwrap()
+        .detail;
+    let task_id = run.run.task_id.clone();
+    let claim = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.task.task_id, task_id);
+    let epoch = claim.lease.lease_epoch;
+    let version = claim.task.version;
+
+    // Permitted control dispatches node "a" once.
+    let control = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run.run_seq,
+        "a",
+        "worker",
+        epoch,
+        version,
+        None,
+    )
+    .unwrap();
+    assert_eq!(control.outcome, "dispatched");
+
+    // Stale lease proof refuses before any attempt row is written.
+    assert_eq!(
+        label(dispatch_node(
+            &mut orch,
+            &clock,
+            run.run.run_seq,
+            "b",
+            "other-owner",
+            epoch,
+            version,
+            None,
+        )),
+        "stale_lease"
+    );
+    let used = orch
+        .get_extension_workflow_run(ALPHA, run.run.run_seq)
+        .unwrap()
+        .run
+        .budget_units_used;
+    assert_eq!(used, 1);
+
+    // Steering that invalidates the bound step refuses node "b" with no
+    // attempt or budget-unit change.
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    orch.steer(
+        ALPHA,
+        &task_id,
+        version,
+        &SteerUpdate {
+            from_step: 1,
+            invalidated_steps: vec![2],
+            invalidated_approvals: Vec::new(),
+            note: None,
+        },
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    assert_eq!(
+        label(dispatch_node(
+            &mut orch,
+            &clock,
+            run.run.run_seq,
+            "b",
+            "worker",
+            epoch,
+            version,
+            None,
+        )),
+        "steering_invalidated"
+    );
+    assert!(
+        orch.list_extension_workflow_node_attempts(ALPHA, run.run.run_seq, 8)
+            .unwrap()
+            .iter()
+            .all(|attempt| attempt.node_id != "b")
+    );
+    assert_eq!(
+        orch.get_extension_workflow_run(ALPHA, run.run.run_seq)
+            .unwrap()
+            .run
+            .budget_units_used,
+        1
+    );
+
+    // A steering-invalidated approval refuses the approval-gated node.
+    let (approvals, broker) = security(dir.path(), &clock);
+    let scope = ApprovalScope {
+        project_id: ALPHA.to_string(),
+        task_id: task_id.clone(),
+        tool: "workflow_node".to_string(),
+        operation: "approve".to_string(),
+        target: "gate".to_string(),
+        parameters: json!({}),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R2Modify,
+    };
+    let approval_id = approvals.submit(scope.clone(), None, true).unwrap();
+    approvals
+        .approve(&approval_id, &scope, "owner", None)
+        .unwrap();
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    orch.steer(
+        ALPHA,
+        &task_id,
+        version,
+        &SteerUpdate {
+            from_step: 3,
+            invalidated_steps: Vec::new(),
+            invalidated_approvals: vec![approval_id.clone()],
+            note: None,
+        },
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    let mut refs = HashMap::new();
+    refs.insert(
+        task_id.clone(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_id],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: &approvals,
+            broker: &broker,
+        },
+        refs: &refs,
+    };
+    assert_eq!(
+        label(dispatch_node(
+            &mut orch,
+            &clock,
+            run.run.run_seq,
+            "gate",
+            "worker",
+            epoch,
+            version,
+            Some(&authority),
+        )),
+        "approval_invalidated"
+    );
+    assert!(
+        orch.list_extension_workflow_node_attempts(ALPHA, run.run.run_seq, 8)
+            .unwrap()
+            .iter()
+            .all(|attempt| attempt.node_id != "gate")
+    );
+
+    // Over budget parks the task without dispatch; an unaffected step still
+    // reaches the budget check (targeted steering semantics).
+    let mut policy = PolicyEngine::new();
+    policy.set_project_policy(
+        ALPHA,
+        ProjectPolicy {
+            impact_budget: Some(ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets: 0,
+            }),
+            ..ProjectPolicy::default()
+        },
+    );
+    orch.set_host_policy(policy);
+    let version = orch.database().get_task(ALPHA, &task_id).unwrap().version;
+    let request = ExtensionWorkflowDispatchRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        run_seq: run.run.run_seq,
+        node_id: "c",
+        owner: "worker",
+        lease_epoch: epoch,
+        expected_task_version: version,
+        approval_cleared: false,
+        steps: &[1],
+    };
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request, None, &clock, &empty)),
+        "task_dispatch_impact_wait"
+    );
+    assert_eq!(
+        orch.database().get_task(ALPHA, &task_id).unwrap().status,
+        TaskStatus::Waiting
+    );
+    assert_eq!(
+        orch.get_extension_workflow_run(ALPHA, run.run.run_seq)
+            .unwrap()
+            .run
+            .budget_units_used,
+        1
+    );
+    assert!(
+        orch.list_extension_workflow_node_attempts(ALPHA, run.run.run_seq, 8)
+            .unwrap()
+            .iter()
+            .all(|attempt| attempt.node_id != "c")
+    );
+
+    orch.activate_emergency_stop("owner", None, &clock).unwrap();
+    assert_eq!(
+        label(orch.dispatch_extension_workflow_node(&request, None, &clock, &empty)),
+        "emergency_stop_active"
     );
 }

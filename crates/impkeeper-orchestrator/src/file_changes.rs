@@ -145,6 +145,30 @@ fn sync_parent(path: &Path) -> Result<(), StorageError> {
 }
 
 impl Orchestrator {
+    /// Stored steering invalidations against the host-supplied checkpoint steps
+    /// (same labels and order as the task dispatch gate): an empty binding
+    /// fails `task_dispatch_invalid`, an invalidated step fails
+    /// `steering_invalidated`. File changes consume no WP02 approval, so no
+    /// approval id is bound.
+    fn check_file_change_steering(
+        &self,
+        scope: &FileChangeScope<'_>,
+    ) -> Result<(), OrchestratorError> {
+        if scope.steps.is_empty() {
+            return Err(OrchestratorError::Authority("task_dispatch_invalid"));
+        }
+        let records = self.db.list_steering(scope.project_id, scope.task_id)?;
+        if records.iter().any(|record| {
+            record
+                .invalidated_steps
+                .iter()
+                .any(|step| scope.steps.contains(step))
+        }) {
+            return Err(OrchestratorError::Authority("steering_invalidated"));
+        }
+        Ok(())
+    }
+
     /// Only `Allow` from the host policy permits a write. `Ask` is refused:
     /// no approval flow exists for this operation. The profile is the
     /// project's stored effective autonomy level, read at each call
@@ -211,6 +235,7 @@ impl Orchestrator {
             .file_change(scope.project_id, scope.task_id, change_id)?
         {
             self.db.check_file_change_scope(scope, clock)?;
+            self.check_file_change_steering(scope)?;
             let same = change.root == root
                 && change.rel_path == rel_path
                 && change.kind == kind
@@ -252,6 +277,7 @@ impl Orchestrator {
         };
         self.db
             .check_file_change_intent(scope, &intent, clock, redactor)?;
+        self.check_file_change_steering(scope)?;
         let impact_wait = self.preview_impact_wait(scope, change_id, rel_path)?;
         Ok(FileChangePreview {
             change_id: change_id.to_string(),
@@ -347,6 +373,8 @@ impl Orchestrator {
             .file_change(scope.project_id, scope.task_id, change_id)?
             .is_some()
         {
+            self.db.check_file_change_scope(scope, clock)?;
+            self.check_file_change_steering(scope)?;
             return Ok(self
                 .db
                 .update_file_change(scope, change_id, clock, |change, _| {
@@ -382,6 +410,7 @@ impl Orchestrator {
         };
         self.db
             .check_file_change_intent(scope, &intent, clock, redactor)?;
+        self.check_file_change_steering(scope)?;
         let Some(proof) = scope.proof else {
             return Err(refused("file_change_task_inactive").into());
         };
@@ -482,6 +511,8 @@ impl Orchestrator {
         // Decided up front, applied inside the transaction: a refused revert
         // must not move the state, while settling without a write needs none.
         let permit = self.require_file_change_policy(scope.project_id);
+        self.db.check_file_change_scope(scope, clock)?;
+        self.check_file_change_steering(scope)?;
         let change =
             self.db
                 .update_file_change(scope, change_id, clock, |change, superseded| {

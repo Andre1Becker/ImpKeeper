@@ -59,6 +59,10 @@ struct ScopeArgs {
     /// Lease epoch held by the host while the task is active.
     #[arg(long)]
     lease_epoch: Option<u32>,
+    /// Comma-separated checkpoint steps the change depends on (steering that
+    /// invalidates one refuses the change).
+    #[arg(long)]
+    steps: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -109,7 +113,17 @@ fn open(db: &Path, clock: &dyn Clock) -> Result<Orchestrator, Failure> {
     Ok(Orchestrator::open(db, clock, &mut SystemRandom)?)
 }
 
-fn scope<'a>(args: &'a ScopeArgs) -> Result<FileChangeScope<'a>, Failure> {
+fn parse_steps(text: &str) -> Result<Vec<i64>, Failure> {
+    text.split(',')
+        .map(|part| {
+            part.trim().parse::<i64>().map_err(|_| {
+                "file-change: --steps must be comma-separated non-negative integers".into()
+            })
+        })
+        .collect()
+}
+
+fn scope<'a>(args: &'a ScopeArgs, steps: &'a [i64]) -> Result<FileChangeScope<'a>, Failure> {
     let proof = match (args.owner.as_deref(), args.lease_epoch) {
         (Some(owner), Some(lease_epoch)) => Some(LeaseProof { owner, lease_epoch }),
         (None, None) => None,
@@ -120,6 +134,7 @@ fn scope<'a>(args: &'a ScopeArgs) -> Result<FileChangeScope<'a>, Failure> {
         task_id: &args.task,
         expected_version: args.task_version,
         proof,
+        steps,
     })
 }
 
@@ -225,7 +240,8 @@ fn preview_on(
     clock: &dyn Clock,
     redactor: &dyn PayloadRedactor,
 ) -> Result<Value, Failure> {
-    let scope = scope(&args.scope)?;
+    let steps = parse_steps(&args.scope.steps)?;
+    let scope = scope(&args.scope, &steps)?;
     let bytes = load_content(args)?;
     let edit = edit(args.operation, bytes.as_deref());
     let preview = orch
@@ -248,7 +264,8 @@ fn apply_on(
     clock: &dyn Clock,
     redactor: &dyn PayloadRedactor,
 ) -> Result<Value, Failure> {
-    let scope = scope(&args.scope)?;
+    let steps = parse_steps(&args.scope.steps)?;
+    let scope = scope(&args.scope, &steps)?;
     let bytes = load_content(args)?;
     let edit = edit(args.operation, bytes.as_deref());
     let change = orch
@@ -270,7 +287,8 @@ fn revert_on(
     args: &RevertArgs,
     clock: &dyn Clock,
 ) -> Result<Value, Failure> {
-    let scope = scope(&args.scope)?;
+    let steps = parse_steps(&args.scope.steps)?;
+    let scope = scope(&args.scope, &steps)?;
     let change = orch
         .revert_file_change(&args.scope.root, &scope, &args.change_id, clock)
         .map_err(refused)?;
@@ -344,6 +362,7 @@ mod tests {
             task_version: claimed.task.version,
             owner: Some("worker".into()),
             lease_epoch: Some(claimed.lease.lease_epoch),
+            steps: "1".into(),
         };
         (dir, orch, clock, scope, root)
     }

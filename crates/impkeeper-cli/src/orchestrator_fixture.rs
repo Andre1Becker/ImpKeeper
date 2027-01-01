@@ -16987,6 +16987,7 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
                 lease_epoch: epoch,
                 expected_task_version: version,
                 approval_cleared: false,
+                steps: &[1, 2],
             },
             authority,
             clock,

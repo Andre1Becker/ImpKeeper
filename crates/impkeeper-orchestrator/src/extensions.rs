@@ -700,10 +700,57 @@ impl Orchestrator {
 
     /// Lazily connects the explicitly named registered MCP server through the
     /// WP04 MCP client boundary, discovers its features and records the health
-    /// outcome. No other server is contacted.
+    /// outcome. No other server is contacted. Unbound: a request whose context
+    /// names a task is refused (`task_dispatch_unbound`); use
+    /// [`Self::check_task_extension_mcp_health`] for a task-bound dispatch.
     #[allow(clippy::too_many_arguments)]
     pub fn check_extension_mcp_health(
         &mut self,
+        request: &ExtensionMcpAccessRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        transport: ExtensionMcpTransport<'_>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpHealthRecord, OrchestratorError> {
+        if request.context.task_id.is_some() {
+            return Err(OrchestratorError::Authority("task_dispatch_unbound"));
+        }
+        self.dispatch_mcp_health(
+            None, request, approval, transport, cancelled, clock, redactor,
+        )
+    }
+
+    /// `check_extension_mcp_health` for a claimed task, behind the task
+    /// dispatch gate (ADR 0198/0225). A refusal starts no server and records no
+    /// health row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_task_extension_mcp_health(
+        &mut self,
+        task: &TaskDispatch<'_>,
+        request: &ExtensionMcpAccessRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
+        transport: ExtensionMcpTransport<'_>,
+        cancelled: Option<&dyn Fn() -> bool>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpHealthRecord, OrchestratorError> {
+        require_task_scope(&request.context, task)?;
+        self.dispatch_mcp_health(
+            Some(task),
+            request,
+            approval,
+            transport,
+            cancelled,
+            clock,
+            redactor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_mcp_health(
+        &mut self,
+        task: Option<&TaskDispatch<'_>>,
         request: &ExtensionMcpAccessRequest<'_>,
         approval: &ExtensionAuthority<'_>,
         transport: ExtensionMcpTransport<'_>,
@@ -716,6 +763,21 @@ impl Orchestrator {
             .prepare_extension_mcp_health(request, approval, clock, redactor)?;
         if !transport_matches(&plan, &transport) {
             return Err(StorageError::Extension("extension_mcp_transport").into());
+        }
+        if let Some(task) = task {
+            let declaration = ImpactDeclaration {
+                targets: vec![format!("mcp_health:{}", plan.server_id)],
+                ..ImpactDeclaration::default()
+            };
+            self.admit_task_dispatch(
+                &plan.project_id,
+                task,
+                Some(&plan.approval_ref),
+                "extension_mcp_health",
+                &declaration,
+                clock,
+                redactor,
+            )?;
         }
         let is_cancelled = || cancelled.is_some_and(|check| check());
         let deadline = Some(
@@ -1016,23 +1078,31 @@ use impkeeper_storage::extensions_workflows::{
     ExtensionWorkflowWaitRequest,
 };
 
+/// Outcome of the WP02 approval state bound to a workflow run's durable task.
+enum WorkflowApproval {
+    Cleared,
+    Waiting,
+    Refused(&'static str),
+}
+
 /// Evaluates the WP02 approval state bound to the run's durable task through
-/// the shared live authority evaluation. `false` means the node must wait.
+/// the shared live authority evaluation. `Waiting` means the node must wait; a
+/// stored steering invalidation refuses (`approval_invalidated`).
 fn workflow_approval_cleared(
     db: &impkeeper_storage::Database,
     project_id: &str,
     task_id: &str,
     authority: Option<&RecoveryAuthority<'_>>,
     clock: &dyn Clock,
-) -> Result<bool, OrchestratorError> {
+) -> Result<WorkflowApproval, OrchestratorError> {
     let Some(authority) = authority else {
-        return Ok(false);
+        return Ok(WorkflowApproval::Waiting);
     };
     let Some(refs) = authority.refs.get(task_id) else {
-        return Ok(false);
+        return Ok(WorkflowApproval::Waiting);
     };
     if refs.approval_ids.is_empty() {
-        return Ok(false);
+        return Ok(WorkflowApproval::Waiting);
     }
     let blocked = evaluate_authority(
         db,
@@ -1042,7 +1112,11 @@ fn workflow_approval_cleared(
         refs,
         clock.now_unix_seconds(),
     )?;
-    Ok(blocked.is_none())
+    Ok(match blocked {
+        None => WorkflowApproval::Cleared,
+        Some("approval_invalidated") => WorkflowApproval::Refused("approval_invalidated"),
+        Some(_) => WorkflowApproval::Waiting,
+    })
 }
 
 impl Orchestrator {
@@ -1234,13 +1308,19 @@ impl Orchestrator {
                 ))
             })?;
         let cleared = if node.requires_approval {
-            workflow_approval_cleared(
+            match workflow_approval_cleared(
                 &self.db,
                 request.project_id,
                 &detail.run.task_id,
                 authority,
                 clock,
-            )?
+            )? {
+                WorkflowApproval::Cleared => true,
+                WorkflowApproval::Waiting => false,
+                WorkflowApproval::Refused(label) => {
+                    return Err(OrchestratorError::Authority(label));
+                }
+            }
         } else {
             true
         };
@@ -1337,6 +1417,38 @@ impl Orchestrator {
                 });
             }
         }
+        if node.state != "dispatched" {
+            let action_id = format!(
+                "run{}:{}",
+                request.run_seq,
+                impkeeper_extensions::content_sha256(request.node_id.as_bytes())
+            );
+            let task = TaskDispatch {
+                task_id: &detail.run.task_id,
+                proof: LeaseProof {
+                    owner: request.owner,
+                    lease_epoch: request.lease_epoch,
+                },
+                steps: request.steps,
+                action_id: &action_id,
+            };
+            let declaration = ImpactDeclaration {
+                targets: vec![format!(
+                    "extension_workflow:{}:{}",
+                    request.run_seq, request.node_id
+                )],
+                ..ImpactDeclaration::default()
+            };
+            self.admit_task_dispatch(
+                request.project_id,
+                &task,
+                None,
+                "extension_workflow_node",
+                &declaration,
+                clock,
+                redactor,
+            )?;
+        }
         let effective = ExtensionWorkflowDispatchRequest {
             project_id: request.project_id,
             actor: request.actor,
@@ -1346,6 +1458,7 @@ impl Orchestrator {
             lease_epoch: request.lease_epoch,
             expected_task_version: request.expected_task_version,
             approval_cleared: cleared,
+            steps: request.steps,
         };
         let outcome = self
             .db

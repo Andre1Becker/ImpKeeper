@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
+mod support;
+
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_extensions::{
     Manifest, PackageSnapshot, WorkerInput, parse_manifest_value, parse_package_snapshot,
@@ -23,12 +26,13 @@ use impkeeper_orchestrator::{
     ExtensionKey, ExtensionMcpAccessRequest, ExtensionMcpCallCompletion, ExtensionMcpCallRequest,
     ExtensionMcpHealthCompletion, ExtensionMcpPlan, ExtensionMcpRegisterRequest,
     ExtensionProjectDeletion, ExtensionReviewRequest, ExtensionWorkerCompletion,
-    ExtensionWorkerPlan, ExtensionWorkerRequest, InstallScope, InstallTarget, Orchestrator,
-    OrchestratorError, ScopeContext, ScopeRef,
+    ExtensionWorkerPlan, ExtensionWorkerRequest, InstallScope, InstallTarget, LeaseProof,
+    Orchestrator, OrchestratorError, ScopeContext, ScopeRef, SteerUpdate, TaskDispatch,
 };
 use impkeeper_orchestrator::{ExtensionAuthority, extension_approval_scope};
 use impkeeper_runtime::mcp::{EndpointIdentity, McpError};
 use impkeeper_security::approvals::{ApprovalStore, OwnerProof, reject_model_authority};
+use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_storage::{Database, StorageError, WorkerInput as StorageWorkerInput, migrations};
 
 const ALPHA: &str = "project-alpha";
@@ -2573,4 +2577,228 @@ fn approval_refusals_for_plan_operations_write_no_rows_or_spawn() {
         store.get(&call_pending).unwrap().status,
         impkeeper_security::approvals::ApprovalStatus::Pending
     ));
+}
+
+fn counting_http_health(
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> ExtensionMcpTransport<'static> {
+    ExtensionMcpTransport::Http {
+        endpoint: EndpointIdentity::loopback(8080, "/mcp"),
+        post: Box::new(move |_, _, _, _, _| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(McpError::TransportUnavailable)
+        }),
+    }
+}
+
+#[test]
+fn task_scoped_mcp_health_observes_stop_lease_steering_and_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "mcp-health-gate.sqlite");
+    let empty = Redactor::empty();
+    support::activate_orchestrator(&mut orch);
+    ready_worker(&mut orch, &clock);
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "streamable_http",
+        "http://127.0.0.1:8080/mcp",
+        10,
+    );
+    orch.register_extension_mcp_server(
+        &ExtensionMcpRegisterRequest {
+            project_id: ALPHA,
+            key: mcp_key(),
+            actor: "owner",
+            approval_ref: &register_approval,
+            transport_kind: "streamable_http",
+            transport_ref: "http://127.0.0.1:8080/mcp",
+            timeout_seconds: 10,
+        },
+        &extension_authority(),
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    orch.database_mut()
+        .create_task(ALPHA, "task-h", &clock, &empty)
+        .unwrap();
+    let claimed = orch
+        .database_mut()
+        .claim_next_task(ALPHA, "worker", 600, &clock, &empty)
+        .unwrap()
+        .unwrap();
+    let epoch = claimed.lease.lease_epoch;
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
+    let access = ExtensionMcpAccessRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        server_id: "alpha-mcp",
+        approval_ref: &health_approval,
+        context: ScopeContext::project(ALPHA).with_task("task-h"),
+    };
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatch = |epoch: u32, steps: &'static [i64], action: &'static str| TaskDispatch {
+        task_id: "task-h",
+        proof: LeaseProof {
+            owner: "worker",
+            lease_epoch: epoch,
+        },
+        steps,
+        action_id: action,
+    };
+
+    // Stale lease and a task-scoped context on the unbound call refuse with
+    // fixed labels and contact no server.
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch + 1, &[1, 2], "stale"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "stale_lease"
+    );
+    assert_eq!(
+        label(orch.check_extension_mcp_health(
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "task_dispatch_unbound"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Permitted control contacts the server once and records one health row.
+    let record = orch
+        .check_task_extension_mcp_health(
+            &dispatch(epoch, &[1, 2], "control"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )
+        .unwrap();
+    assert_eq!(
+        (record.outcome.as_str(), record.reason.as_str()),
+        ("unavailable", "mcp_unavailable")
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Steering invalidation refuses the bound step with zero contact or row.
+    let version = orch.database().get_task(ALPHA, "task-h").unwrap().version;
+    orch.steer(
+        ALPHA,
+        "task-h",
+        version,
+        &SteerUpdate {
+            from_step: 1,
+            invalidated_steps: vec![2],
+            invalidated_approvals: Vec::new(),
+            note: None,
+        },
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[1, 2], "steered"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "steering_invalidated"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // An unaffected step still runs once.
+    orch.check_task_extension_mcp_health(
+        &dispatch(epoch, &[1], "unaffected"),
+        &access,
+        &extension_authority(),
+        counting_http_health(calls.clone()),
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // A configured budget over budget parks the task without contacting the
+    // server or recording a health row.
+    let mut policy = PolicyEngine::new();
+    policy.set_project_policy(
+        ALPHA,
+        ProjectPolicy {
+            impact_budget: Some(ImpactBudget {
+                max_changed_files: 0,
+                max_external_effects: 0,
+                max_distinct_targets: 0,
+            }),
+            ..ProjectPolicy::default()
+        },
+    );
+    orch.set_host_policy(policy);
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[1], "parked"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "task_dispatch_impact_wait"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        orch.database().get_task(ALPHA, "task-h").unwrap().status,
+        impkeeper_core::task::TaskStatus::Waiting
+    );
+
+    orch.activate_emergency_stop("owner", None, &clock).unwrap();
+    assert_eq!(
+        label(orch.check_task_extension_mcp_health(
+            &dispatch(epoch, &[1], "stopped"),
+            &access,
+            &extension_authority(),
+            counting_http_health(calls.clone()),
+            None,
+            &clock,
+            &empty,
+        )),
+        "emergency_stop_active"
+    );
 }

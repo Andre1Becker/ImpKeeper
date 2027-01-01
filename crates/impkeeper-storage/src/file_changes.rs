@@ -23,6 +23,10 @@ pub struct FileChangeScope<'a> {
     pub task_id: &'a str,
     pub expected_version: u32,
     pub proof: Option<LeaseProof<'a>>,
+    /// Checkpoint steps this change depends on; steering that invalidates one
+    /// of them refuses the change (`steering_invalidated`). Host-supplied and
+    /// must not be empty (`task_dispatch_invalid`).
+    pub steps: &'a [i64],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +141,7 @@ fn require_scope(
         task_id,
         expected_version,
         proof,
+        ..
     } = *scope;
     require_schema(conn)?;
     crate::emergency_stop::require_emergency_not_active(conn)?;

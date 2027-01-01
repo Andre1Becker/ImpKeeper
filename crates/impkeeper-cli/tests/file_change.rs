@@ -12,6 +12,7 @@ use impkeeper_core::clock::FixedClock;
 use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_storage::Database;
+use impkeeper_storage::SteerUpdate;
 use impkeeper_storage::autonomy::AutonomyScope;
 use impkeeper_storage::registry::{AgentProfileDraft, ProjectDraft};
 use serde_json::Value;
@@ -91,6 +92,8 @@ impl Fixture {
             "worker".into(),
             "--lease-epoch".into(),
             self.epoch.to_string(),
+            "--steps".into(),
+            "1".into(),
         ]
     }
 
@@ -505,6 +508,8 @@ fn content_file_and_input_refusals() {
         f.root_str(),
         "--task-version".into(),
         f.version.to_string(),
+        "--steps".into(),
+        "1".into(),
         "--change-id".into(),
         "x".into(),
         "--path".into(),
@@ -527,4 +532,54 @@ fn help_lists_the_file_change_command() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("file-change"), "{text}");
+}
+
+#[test]
+fn steering_invalidation_refuses_the_cli_file_change() {
+    let mut f = Fixture::new();
+    f.register_project("autonomous");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_secs() as i64;
+    let clock = FixedClock::new(now);
+    let mut database = Database::open(&f.db).expect("open");
+    let (_, task) = database
+        .steer_task(
+            PROJECT,
+            TASK,
+            f.version,
+            &SteerUpdate {
+                from_step: 1,
+                invalidated_steps: vec![2],
+                invalidated_approvals: Vec::new(),
+                note: None,
+            },
+            &clock,
+            &Redactor::empty(),
+        )
+        .expect("steer");
+    drop(database);
+    f.version = task.version;
+    let mut steered = f.edit_args("apply", "c1", "src/a.txt", "replace", "two");
+    let steps = steered
+        .iter()
+        .position(|arg| arg == "--steps")
+        .expect("steps")
+        + 1;
+    steered[steps] = "1,2".into();
+    let out = run(&steered);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("steering_invalidated"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(f.get("src/a.txt"), Some(b"one".to_vec()));
+    assert_eq!(f.count("task_file_changes"), 0);
+    // Control: an unaffected step still writes through the CLI caller.
+    let out = run(&f.edit_args("apply", "c1", "src/a.txt", "replace", "two"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(f.get("src/a.txt"), Some(b"two".to_vec()));
+    assert_eq!(f.count("task_file_changes"), 1);
 }

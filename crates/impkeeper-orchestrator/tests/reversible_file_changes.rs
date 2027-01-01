@@ -14,7 +14,7 @@ use impkeeper_core::impact::ImpactBudget;
 use impkeeper_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use impkeeper_orchestrator::{
     FileChange, FileChangeKind, FileChangeScope, FileChangeState, FileEdit, LeaseProof,
-    MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError,
+    MAX_FILE_CHANGE_BYTES, NewFileChange, Orchestrator, OrchestratorError, SteerUpdate,
 };
 use impkeeper_security::policy::{PolicyEngine, ProjectPolicy};
 use impkeeper_security::product_api::{
@@ -78,6 +78,7 @@ impl Fixture {
                 owner: "worker",
                 lease_epoch: self.epoch,
             }),
+            steps: &[1, 2],
         }
     }
 
@@ -135,6 +136,7 @@ fn label<T: std::fmt::Debug>(result: Result<T, OrchestratorError>) -> &'static s
         OrchestratorError::Storage(StorageError::ProjectMismatch { .. }) => "foreign_project",
         OrchestratorError::Storage(StorageError::VersionConflict { .. }) => "version",
         OrchestratorError::Storage(StorageError::StaleLease { .. }) => "stale_lease",
+        OrchestratorError::Authority(label) => label,
         other => panic!("unexpected error: {other}"),
     }
 }
@@ -303,6 +305,7 @@ fn refusals_write_nothing() {
                 task_id: "task-b",
                 expected_version: 1,
                 proof: None,
+                steps: &[1, 2],
             },
             "file_change_unknown",
         ),
@@ -1350,5 +1353,161 @@ fn denied_or_unwritten_file_change_emits_no_event_and_reverted_has_no_preview() 
     assert_eq!(
         file_change_diff(f.orch.database(), PROJECT, TASK, "applied"),
         Err(ProductDataError::NotFound)
+    );
+}
+
+#[test]
+fn steering_invalidation_refuses_file_changes_without_side_effects() {
+    let mut f = Fixture::new();
+    f.apply("control", "a", FileEdit::Create(b"one"))
+        .expect("control apply");
+    let version = f
+        .orch
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task")
+        .version;
+    f.orch
+        .steer(
+            PROJECT,
+            TASK,
+            version,
+            &SteerUpdate {
+                from_step: 1,
+                invalidated_steps: vec![2],
+                invalidated_approvals: Vec::new(),
+                note: None,
+            },
+            None,
+            &f.clock,
+            &Redactor::empty(),
+        )
+        .expect("steer");
+    let version = f
+        .orch
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task")
+        .version;
+    let steered = FileChangeScope {
+        expected_version: version,
+        steps: &[1, 2],
+        ..f.scope()
+    };
+    let redactor = Redactor::empty();
+    // New apply, preview and revert whose steps include the invalidated step
+    // refuse with the fixed label and leave the file, rows and events untouched.
+    assert_eq!(
+        label(f.orch.apply_file_change(
+            &f.root,
+            &steered,
+            "steered",
+            "src/new",
+            FileEdit::Create(b"x"),
+            &f.clock,
+            &redactor,
+        )),
+        "steering_invalidated"
+    );
+    assert_eq!(f.get("src/new"), None);
+    assert!(
+        f.orch
+            .database()
+            .file_change(PROJECT, TASK, "steered")
+            .expect("lookup")
+            .is_none()
+    );
+    assert_eq!(
+        label(f.orch.preview_file_change(
+            &f.root,
+            &steered,
+            "steered-preview",
+            "src/new",
+            FileEdit::Create(b"x"),
+            &f.clock,
+            &redactor,
+        )),
+        "steering_invalidated"
+    );
+    assert_eq!(
+        label(
+            f.orch
+                .revert_file_change(&f.root, &steered, "control", &f.clock,)
+        ),
+        "steering_invalidated"
+    );
+    assert_eq!(f.get("a"), Some(b"one".to_vec()));
+    assert_eq!(f.state("control"), Some(FileChangeState::Applied));
+
+    // An empty step binding fails closed, and lease/stop checks still precede
+    // steering with their own labels.
+    let empty_steps = FileChangeScope {
+        expected_version: version,
+        steps: &[],
+        ..f.scope()
+    };
+    assert_eq!(
+        label(f.orch.apply_file_change(
+            &f.root,
+            &empty_steps,
+            "invalid",
+            "src/new",
+            FileEdit::Create(b"x"),
+            &f.clock,
+            &redactor,
+        )),
+        "task_dispatch_invalid"
+    );
+    let stale_lease = FileChangeScope {
+        expected_version: version,
+        steps: &[1, 2],
+        proof: None,
+        ..f.scope()
+    };
+    assert_eq!(
+        label(f.orch.apply_file_change(
+            &f.root,
+            &stale_lease,
+            "stale",
+            "src/new",
+            FileEdit::Create(b"x"),
+            &f.clock,
+            &redactor,
+        )),
+        "stale_lease"
+    );
+
+    // An unaffected step still writes (targeted steering semantics).
+    let unaffected = FileChangeScope {
+        expected_version: version,
+        steps: &[1],
+        ..f.scope()
+    };
+    f.orch
+        .apply_file_change(
+            &f.root,
+            &unaffected,
+            "ok",
+            "src/ok",
+            FileEdit::Create(b"y"),
+            &f.clock,
+            &redactor,
+        )
+        .expect("unaffected step applies");
+
+    f.orch
+        .activate_emergency_stop("owner", None, &f.clock)
+        .expect("stop");
+    assert_eq!(
+        label(f.orch.apply_file_change(
+            &f.root,
+            &unaffected,
+            "stopped",
+            "src/stopped",
+            FileEdit::Create(b"z"),
+            &f.clock,
+            &redactor,
+        )),
+        "emergency_stop_active"
     );
 }

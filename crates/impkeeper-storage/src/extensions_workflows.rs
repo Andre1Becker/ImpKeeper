@@ -148,6 +148,9 @@ pub struct ExtensionWorkflowDispatchRequest<'a> {
     /// True only when the orchestrator verified an approved, unexpired WP02
     /// approval bound to this run's durable task.
     pub approval_cleared: bool,
+    /// Checkpoint steps this node dispatch depends on; the orchestrator task
+    /// dispatch gate refuses a steered step (`steering_invalidated`).
+    pub steps: &'a [i64],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
