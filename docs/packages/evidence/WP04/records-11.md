@@ -99,7 +99,7 @@ Review: the independent review returned approve with fixes (1 BLOCKING literal s
 ### Remote CI
 
 - Implementation-head CI run [53211610496](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53211610496) on `49902304`: commit-policy, checks, ui and desktop all success.
-- Acceptance docs commit CI run recorded in the follow-up record commit.
+- Acceptance docs commit `2f14420b` (`docs(wp04): accept browser and dry-run task scope slice`) passed CI run [53214298179](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53214298179) (commit-policy, checks, ui and desktop all success); this record commit triggers a further CI run reported in the delivery report.
 
 ### Open limits and carried forward
 
