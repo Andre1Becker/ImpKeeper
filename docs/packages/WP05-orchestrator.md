@@ -5,6 +5,7 @@
 - Cross-package slice: [task-bound shell dispatch applies the effective project/profile autonomy](evidence/WP01/records-11.md) (beta S4 continued, orchestrator contract 56) is recorded in the WP01 brief.
 - Cross-package slice: [task-bound tool dispatch](evidence/WP04/records-02.md) (beta B3) is recorded in the WP04 brief.
 - Cross-package slice: [task-bound tool dispatch production caller](evidence/WP04/records-05.md) (beta B3 continued, orchestrator contract 57) is recorded in the WP04 brief.
+- Cross-package slice: [steering invalidation and impact budget on remaining task-scoped dispatch paths](evidence/WP04/records-06.md) (beta B3 continued, orchestrator contract 58) is recorded in the WP04 brief.
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 

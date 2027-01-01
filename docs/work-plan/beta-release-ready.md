@@ -1,6 +1,6 @@
 # Beta Release Ready
 
-**Linux beta: not ready.** Next action: [B3 remainder](beta-dispatch.md) remaining ungated tool paths (slice 3: file changes, MCP health check, browser, dry-run, workflow and unbound shell); the [headless task-dispatch caller](../packages/evidence/WP04/records-05.md) is accepted partial for the three task-bound calls, [S4](beta-chat-setup.md) is partial/continued with fixture evidence ([record](../packages/evidence/WP01/records-11.md)), and U2 file-change diff replay is accepted partial ([record](../packages/evidence/WP04/records-04.md)) with its limits open.
+**Linux beta: not ready.** Next action: [B3 slice 4](beta-dispatch.md) resource limits (CPU/RAM) and mid-run lease expiry; [slice 3](../packages/evidence/WP04/records-06.md) extends steering invalidation and impact admission to file changes, task-scoped MCP health checks and workflow node dispatch (fixture evidence), the [headless task-dispatch caller](../packages/evidence/WP04/records-05.md) is accepted partial for the three task-bound calls, [S4](beta-chat-setup.md) is partial/continued ([record](../packages/evidence/WP01/records-11.md)), and U2 file-change diff replay is accepted partial ([record](../packages/evidence/WP04/records-04.md)) with its limits open.
 
 | Phase | IDs | Evidence so far |
 |---|---|---|
