@@ -498,6 +498,7 @@ fn stdio(fixture: &Fixture) -> ExtensionMcpTransport<'static> {
             "--log".into(),
             root.join("mcp.log").into_os_string(),
         ],
+        project_root: root.to_path_buf(),
     }
 }
 

@@ -1230,6 +1230,7 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
             impkeeper_orchestrator::extensions::ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
+                project_root: PathBuf::from("/tmp"),
             },
             None,
             &clock,
@@ -1250,6 +1251,7 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
             impkeeper_orchestrator::extensions::ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
+                project_root: PathBuf::from("/tmp"),
             },
             None,
             &clock,
@@ -1938,6 +1940,7 @@ fn undeclared_mcp_tool_is_refused_before_connect_and_audited() {
         ExtensionMcpTransport::Stdio {
             program: PathBuf::from("/nonexistent/never-spawned"),
             args: Vec::new(),
+            project_root: PathBuf::from("/tmp"),
         },
         None,
         &clock,
@@ -2515,6 +2518,7 @@ fn approval_refusals_for_plan_operations_write_no_rows_or_spawn() {
             ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
+                project_root: PathBuf::from("/tmp"),
             },
             None,
             &clock,
@@ -2557,6 +2561,7 @@ fn approval_refusals_for_plan_operations_write_no_rows_or_spawn() {
             ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
+                project_root: PathBuf::from("/tmp"),
             },
             None,
             &clock,

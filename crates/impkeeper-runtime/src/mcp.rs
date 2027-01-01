@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use impkeeper_core::clock::Clock;
 use impkeeper_security::broker::BrokerTarget;
+use impkeeper_security::sandbox::{PreparedSandbox, SandboxProfile, prepare_sandbox};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -123,6 +125,10 @@ pub enum McpTransportSpec {
     Stdio {
         program: PathBuf,
         args: Vec<OsString>,
+        /// Absolute project root the client confines the server to: the WP02
+        /// `mcp` Landlock+seccomp profile is applied in the child before
+        /// `exec` (ADR 0228).
+        project_root: PathBuf,
     },
     StreamableHttp {
         endpoint: EndpointIdentity,
@@ -332,11 +338,16 @@ fn validate_spec(spec: &McpClientSpec) -> Result<(), McpError> {
     }
     match (&spec.transport, &spec.identity) {
         (
-            McpTransportSpec::Stdio { program, args },
+            McpTransportSpec::Stdio {
+                program,
+                args,
+                project_root,
+            },
             McpServerIdentity::StdioProcess { program: expected },
         ) => {
             if program != expected
                 || !program.is_absolute()
+                || !project_root.is_absolute()
                 || args.len() > MAX_STDIO_ARGS
                 || args.iter().any(|arg| arg.len() > 256)
             {
@@ -357,11 +368,37 @@ fn validate_spec(spec: &McpClientSpec) -> Result<(), McpError> {
     }
 }
 
+fn prepare_stdio_sandbox(program: &Path, project_root: &Path) -> Result<PreparedSandbox, McpError> {
+    if !program.is_absolute()
+        || !project_root.is_absolute()
+        || !program.is_file()
+        || !project_root.is_dir()
+    {
+        return Err(McpError::TransportUnavailable);
+    }
+    // Read+execute only: the host-supplied server executable plus the existing
+    // system runtime roots needed by its dynamic loader. Writes stay confined
+    // to the project root by the `mcp` profile.
+    let mut roots: Vec<&Path> = vec![program];
+    for runtime in ["/usr", "/lib", "/lib64", "/bin"] {
+        let path = Path::new(runtime);
+        if path.exists() {
+            roots.push(path);
+        }
+    }
+    prepare_sandbox(SandboxProfile::Mcp, project_root, &roots)
+        .map_err(|_| McpError::TransportUnavailable)
+}
+
 fn spawn_stdio(
     program: &PathBuf,
     args: &[OsString],
+    project_root: &Path,
     limits: Option<WorkerLimits>,
 ) -> Result<StdioState, McpError> {
+    // Build the isolation plan in the parent so the child `pre_exec` closure
+    // allocates nothing; any failure refuses the spawn before an exec.
+    let prepared = prepare_stdio_sandbox(program, project_root)?;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -373,6 +410,15 @@ fn spawn_stdio(
         .map(WorkerLimits::normalized)
         .unwrap_or_else(WorkerLimits::host_default)
         .apply_to(&mut command);
+    // SAFETY: the closure runs between fork and exec; `PreparedSandbox::apply`
+    // only uses pre-built C strings, stack values and raw syscalls.
+    unsafe {
+        command.pre_exec(move || {
+            prepared
+                .apply()
+                .map_err(|_| std::io::Error::from_raw_os_error(libc::EPERM))
+        });
+    }
     let mut child = command
         .spawn()
         .map_err(|_| McpError::TransportUnavailable)?;
@@ -912,11 +958,16 @@ impl<'a> McpClient<'a> {
         cancelled: &impl Fn() -> bool,
     ) -> Result<Value, RpcFailure> {
         if self.stdio.is_none() {
-            let McpTransportSpec::Stdio { program, args } = &self.spec.transport else {
+            let McpTransportSpec::Stdio {
+                program,
+                args,
+                project_root,
+            } = &self.spec.transport
+            else {
                 return Err(RpcFailure::Transport(McpError::TransportUnavailable));
             };
-            let state =
-                spawn_stdio(program, args, self.spec.limits).map_err(RpcFailure::Transport)?;
+            let state = spawn_stdio(program, args, project_root, self.spec.limits)
+                .map_err(RpcFailure::Transport)?;
             self.trace.push("stdio_spawned");
             self.stdio = Some(state);
         }

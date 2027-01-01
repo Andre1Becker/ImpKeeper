@@ -49,4 +49,57 @@ One implementation session (cap 4 agent-hours); fixtures and loopback only; one 
 
 ## Result
 
-Pending implementation (acceptance and implementation CI are recorded by the coordinator phase).
+Independent review returned approve with fixes; all findings are applied and local gates pass (proposal commit `e9062874`, `docs(wp04): propose real external stdio MCP server path`, PR #72). Acceptance status, the implementation commit SHA and remote CI runs are left to the coordinator phase.
+
+### Per-item result (implementation)
+
+| Item | Result | Evidence and limits |
+|---|---|---|
+| 1. Existing MCP stdio client and spawn | **implemented** | `McpTransportSpec::Stdio` carries `project_root`; `validate_spec` rejects a non-absolute root with `identity_mismatch`; `prepare_stdio_sandbox`/`spawn_stdio` build the plan in the parent (capability check, canonical root, absolute regular program file, read+execute roots = program file plus existing `/usr`, `/lib`, `/lib64`, `/bin`) and apply the WP02 `mcp` profile in `pre_exec` after the limits closure. Any prep/apply/spawn failure maps to `transport_unavailable` with no unsandboxed fallback. Lazy connect, bounded messages/results, deadlines, cancellation notification and kill/reap are unchanged. Limits: child is still killed as the direct process only (no process-group kill); resident memory stays open. |
+| 2. Task-bound external call path | **evidenced** | Unchanged gate, proven over the external server: stale lease, steering invalidation, emergency stop and over-budget refuse before spawn with zero `tools/call`; mid-run lease expiry cancels and stops the server (`cancelled`/`mcp_cancelled`, returned `lease_expired`) without a completed tool call; permitted live-lease control succeeds. |
+| 3. Registration / discovery | **implemented** | `ExtensionMcpTransport::Stdio` gains `project_root`; `build_mcp_client` passes it to the client; CLI `task-dispatch extension-mcp-call` gains required `--project-root` for `--mcp-program` (conflicting with `--mcp-endpoint`). Filename transport binding, approval bindings and labels are unchanged. |
+| 4. What "external" can be proven offline | **evidenced (fixture only)** | Standalone dependency-free Rust MCP stdio server compiled at test time by the host `rustc` into a host temp directory outside the project root and outside `impkeeper-mcp-fixture-server`; it applies no sandbox itself. It reports `read_denied=true write_denied=true escape_denied=true net_denied=true env_clear=true` under the client's `pre_exec` confinement. Third-party published MCP servers and network stay open. |
+| 5. Sandbox helper reuse | **implemented** | `prepare_sandbox`/`PreparedSandbox` in `impkeeper-security::sandbox`: parent-side capability/canonicalization/C-string preparation, per-root access (file roots `READ_FILE|EXECUTE`, directory roots add `READ_DIR` because Landlock rejects `READ_DIR` on a file rule), fixed stack BPF filter array and allocation-free `ApplyStatic(&'static str)` child failures (the heap `ApplyFailed(String)` is built only in the parent wrapper); `apply_sandbox` and `apply_sandbox_with_read_exec` delegate with unchanged behavior. |
+| 6. Scope the honest slice | **proposed partial (pending coordinator review)** | Items 1–5 delivered as fixture/loopback evidence only; acceptance status is left to the coordinator; the open limits below remain. |
+
+### Delivered changes
+
+- `crates/impkeeper-security/src/sandbox.rs`: `prepare_sandbox`/`PreparedSandbox`, per-root Landlock access in `apply_landlock`, stack-array `apply_seccomp`, allocation-free `SandboxError::ApplyStatic(&'static str)` on the child path with `ApplyFailed(String)` constructed only in the parent wrapper; `apply_sandbox_with_read_exec` delegates.
+- `crates/impkeeper-runtime/src/mcp.rs`: `McpTransportSpec::Stdio.project_root`, `validate_spec` root check, `prepare_stdio_sandbox`, client-applied `pre_exec` sandbox in `spawn_stdio`.
+- `crates/impkeeper-orchestrator/src/extensions.rs`: `ExtensionMcpTransport::Stdio.project_root`; `build_mcp_client` passes it.
+- `crates/impkeeper-core/src/lib.rs`: `ORCHESTRATOR_CONTRACT_VERSION = 60` (proposal contract docs committed in `e9062874`).
+- `crates/impkeeper-cli/src/task_dispatch.rs`: `McpArgs.project_root` (`--project-root`); `mcp_on` passes it and refuses stdio without it.
+- `crates/impkeeper-cli/tests/external_mcp.rs`: new 7-test target with the compiled standalone external server source (sandbox confinement, protocol/cancellation/oversize/schema/version refusals, identity/missing program/root/non-executable refusals, CPU/RAM over-limit plus control, task-bound gate refusals, over-budget parking and mid-run lease expiry).
+- Test/contract-literal ripples: `crates/impkeeper-cli/src/mcp_fixture.rs`, `crates/impkeeper-cli/src/orchestrator_fixture.rs`, `crates/impkeeper-cli/tests/{task_dispatch.rs,task_dispatch_cli.rs,extension_pinned_isolation.rs,resource_limits.rs}`, `crates/impkeeper-orchestrator/tests/{extension_worker.rs,context_benchmark.rs,extension_registry.rs,handover_continuity.rs,knowledge_index.rs}`. Fixture MCP observation logs in `extension_pinned_isolation.rs` and `orchestrator_fixture.rs` moved inside the project root because the client sandbox now confines the fixture server before its own pre-open (the fixture still opens its log before its own `apply_sandbox`).
+
+### Review fixes applied
+
+- Finding 1 (IMPORTANT): the `pre_exec` child path no longer allocates on failure. `impkeeper-security::sandbox` adds `SandboxError::ApplyStatic(&'static str)`; `add_landlock_path_rule`, `apply_landlock`, `apply_seccomp` and `PreparedSandbox::apply` return allocation-free static codes, and `apply_sandbox_with_read_exec` converts them to `ApplyFailed(String)` in the parent wrapper. Behavior is unchanged (same error texts/codes), so a sandbox syscall failure in the child cannot block on the allocator lock after fork. ADR 0228 and the runtime-contract paragraph now state allocation-free failure codes.
+- Finding 2 (MINOR): non-absolute `project_root` stays `identity_mismatch` as documented (`validate_spec`, runtime-contracts, existing external test); an extra non-identity label is deferred until the label set grows.
+- Finding 3 (MINOR): the task-bound health path (`check_task_extension_mcp_health`) shares the same `build_mcp_client` transport construction and task-bound gate; it is covered by the existing extension_worker fixture refusal tests rather than a separate external-server case.
+- Finding 4 (MINOR): result row 6 wording aligned to proposed/pending-coordinator status; acceptance status is left to the coordinator.
+
+### Tests actually run (phase 3 gates, local, after review fixes)
+
+- `cargo fmt --all --check` — exit 0; `git diff --check` — exit 0.
+- `cargo test --locked --no-fail-fast -p impkeeper-cli --test external_mcp --test task_dispatch --test task_dispatch_cli --test resource_limits --test extension_pinned_isolation --test mcp_fixture` — exit 0: extension_pinned_isolation 2, external_mcp 7, mcp_fixture 11, resource_limits 6, task_dispatch 16, task_dispatch_cli 7 (0 failed).
+- `cargo test --locked -p impkeeper-orchestrator --test extension_worker` — exit 0, 19 passed.
+- `cargo test --locked -p impkeeper-security --lib sandbox` — exit 0, 3 passed (263 filtered).
+- `cargo test --locked -p impkeeper-core --test docs_links` — exit 0, 1 passed.
+- `cargo test --locked -p impkeeper-cli --test orchestrator_fixture` — exit 0, 47 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` (contract literal moved 59 -> 60) — exit 0, 161 result lines, 2070 passed, 0 failed.
+
+### Remaining gates for implementation commit / coordinator
+
+- `scripts/check-commits.sh origin/master..HEAD`, `scripts/pre-push.sh --base origin/master`, implementation commit SHA and remote CI run id are recorded in the commit/acceptance phase.
+
+### Open limits and carried forward
+
+- Third-party published MCP servers, network/remote HTTP endpoints and TLS/OAuth stay open; the external server is a standalone host-compiled fixture, not a vendor server, and evidence is fixture/loopback only.
+- Non-absolute `project_root` remains labelled `identity_mismatch` (documented host-argument schema violation); a dedicated non-identity label is deferred until the label set grows.
+- The task-bound `check_task_extension_mcp_health` path is not exercised against the external fixture directly; it shares `build_mcp_client` with the evidenced call path and its task-bound refusals stay covered by the existing `extension_worker` fixture tests.
+- The client grants read+execute on the host-supplied program file and the existing `/usr`, `/lib`, `/lib64` and `/bin` runtime roots (reads within those roots are allowed); writes stay confined to the project root and arbitrary outside paths stay denied by the kernel.
+- Missing Landlock/seccomp capability refusal is covered by the existing sandbox capability tests and `prepare_sandbox`'s `require_isolation`, not by an external-server fixture case (the capability test hook is process-global and would race parallel tests); missing/non-absolute/non-executable program and missing project root refusals are covered by the external fixture.
+- Mid-run lease expiry cancels after `tools/call` was sent but before it completed (server killed before `tools_call_completed`), while pre-dispatch refusals have zero `tools/call`; no OS-level hard-kill guarantee beyond kill/reap and no resident-memory accounting are claimed.
+- B3 stays partial/continued: resident memory and an OS-level kill guarantee (next slice), remaining task scopes of browser/dry-run/unbound callers, live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open.

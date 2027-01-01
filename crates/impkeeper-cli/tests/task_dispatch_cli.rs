@@ -722,6 +722,8 @@ fn refusals_through_the_cli_yield_fixed_labels_and_zero_effect() {
     mcp.extend([
         "--mcp-program".into(),
         env!("CARGO_BIN_EXE_impkeeper-mcp-fixture-server").into(),
+        "--project-root".into(),
+        f.dir_str(),
         "--mcp-arg".into(),
         "--mode".into(),
         "--mcp-arg".into(),
@@ -854,6 +856,8 @@ fn permitted_controls_run_once_through_the_cli() {
     mcp.extend([
         "--mcp-program".into(),
         env!("CARGO_BIN_EXE_impkeeper-mcp-fixture-server").into(),
+        "--project-root".into(),
+        f.dir_str(),
         "--mcp-arg".into(),
         "--mode".into(),
         "--mcp-arg".into(),

@@ -599,6 +599,7 @@ fn mcp_client(
         transport: McpTransportSpec::Stdio {
             program: program.clone(),
             args,
+            project_root: root.to_path_buf(),
         },
         identity: McpServerIdentity::StdioProcess { program },
         limits,

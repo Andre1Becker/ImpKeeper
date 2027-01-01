@@ -1,3 +1,4 @@
+use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
@@ -56,6 +57,10 @@ pub enum SandboxError {
     InvalidProfile(String),
     #[error("failed to apply isolation: {0}")]
     ApplyFailed(String),
+    /// Allocation-free failure code for the forked child `pre_exec` path;
+    /// the parent wrapper converts it to `ApplyFailed`.
+    #[error("failed to apply isolation: {0}")]
+    ApplyStatic(&'static str),
     #[error("project root is invalid")]
     InvalidProjectRoot,
 }
@@ -143,15 +148,13 @@ pub fn require_isolation() -> Result<Capabilities, SandboxError> {
 
 fn add_landlock_path_rule(
     ruleset_fd: i32,
-    path: &Path,
+    path: &CStr,
     allowed_access: u64,
 ) -> Result<(), SandboxError> {
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| SandboxError::InvalidProjectRoot)?;
     // SAFETY: opening an existing path with O_PATH is read-only.
-    let path_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    let path_fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
     if path_fd < 0 {
-        return Err(SandboxError::ApplyFailed("landlock_open_root".into()));
+        return Err(SandboxError::ApplyStatic("landlock_open_root"));
     }
     let rule = LandlockPathBeneathAttr {
         allowed_access,
@@ -172,19 +175,16 @@ fn add_landlock_path_rule(
         libc::close(path_fd);
     }
     if add < 0 {
-        return Err(SandboxError::ApplyFailed("landlock_add_rule".into()));
+        return Err(SandboxError::ApplyStatic("landlock_add_rule"));
     }
     Ok(())
 }
 
 fn apply_landlock(
-    project_root: &Path,
+    c_root: &CStr,
     read_only: bool,
-    read_exec_roots: &[&Path],
+    read_exec_roots: &[(CString, u64)],
 ) -> Result<(), SandboxError> {
-    let root = std::fs::canonicalize(project_root).map_err(|_| SandboxError::InvalidProjectRoot)?;
-    let c_root = std::ffi::CString::new(root.as_os_str().as_bytes())
-        .map_err(|_| SandboxError::InvalidProjectRoot)?;
     // SAFETY: opening an existing directory path with O_PATH is read-only.
     let parent_fd = unsafe { libc::open(c_root.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
     if parent_fd < 0 {
@@ -206,7 +206,7 @@ fn apply_landlock(
         unsafe {
             libc::close(parent_fd);
         }
-        return Err(SandboxError::ApplyFailed("landlock_create_ruleset".into()));
+        return Err(SandboxError::ApplyStatic("landlock_create_ruleset"));
     }
     let ruleset_fd = ruleset_fd as i32;
     let allowed = if read_only {
@@ -234,13 +234,12 @@ fn apply_landlock(
             libc::close(ruleset_fd);
             libc::close(parent_fd);
         }
-        return Err(SandboxError::ApplyFailed("landlock_add_rule".into()));
+        return Err(SandboxError::ApplyStatic("landlock_add_rule"));
     }
-    // Read+execute-only rules for reviewed toolchain and runtime roots; any
-    // failure closes the ruleset and refuses the start (fail closed).
-    let read_exec = ACCESS_EXECUTE | ACCESS_READ_FILE | ACCESS_READ_DIR;
-    for extra in read_exec_roots {
-        if let Err(err) = add_landlock_path_rule(ruleset_fd, extra, read_exec) {
+    // Read+execute-only rules for reviewed toolchain, runtime and program
+    // roots; any failure closes the ruleset and refuses the start (fail closed).
+    for (extra, access) in read_exec_roots {
+        if let Err(err) = add_landlock_path_rule(ruleset_fd, extra, *access) {
             unsafe {
                 libc::close(ruleset_fd);
             }
@@ -257,7 +256,7 @@ fn apply_landlock(
             libc::close(ruleset_fd);
             libc::close(parent_fd);
         }
-        return Err(SandboxError::ApplyFailed("no_new_privs".into()));
+        return Err(SandboxError::ApplyStatic("no_new_privs"));
     }
     // SAFETY: ruleset_fd is valid; restrict_self enforces the ruleset on this
     // process and its future children.
@@ -267,7 +266,7 @@ fn apply_landlock(
         libc::close(parent_fd);
     }
     if restrict != 0 {
-        return Err(SandboxError::ApplyFailed("landlock_restrict_self".into()));
+        return Err(SandboxError::ApplyStatic("landlock_restrict_self"));
     }
     Ok(())
 }
@@ -297,7 +296,7 @@ fn bpf_jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
 }
 
-fn denied_syscalls() -> Vec<libc::c_long> {
+fn denied_syscalls() -> [libc::c_long; 32] {
     // Kept as raw numbers where libc lacks a constant for this target.
     const SYS_MOUNT: libc::c_long = 165;
     const SYS_UMOUNT2: libc::c_long = 166;
@@ -331,7 +330,7 @@ fn denied_syscalls() -> Vec<libc::c_long> {
     const SYS_MOUNT_SETATTR: libc::c_long = 442;
     const SYS_PROCESS_VM_READV: libc::c_long = 310;
     const SYS_PROCESS_VM_WRITEV: libc::c_long = 311;
-    vec![
+    [
         SYS_MOUNT,
         SYS_UMOUNT2,
         SYS_INIT_MODULE,
@@ -367,34 +366,50 @@ fn denied_syscalls() -> Vec<libc::c_long> {
     ]
 }
 
+const DENIED_SYSCALL_COUNT: usize = 32;
+const BPF_FILTER_LEN: usize = 4 + DENIED_SYSCALL_COUNT * 2 + 1;
+
 fn apply_seccomp() -> Result<(), SandboxError> {
     // Verify architecture is x86_64, otherwise kill the process; then load
-    // the syscall number.
-    let mut filter: Vec<libc::sock_filter> = vec![
-        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4),
-        bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
-        bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0),
-    ];
+    // the syscall number. A fixed stack array keeps this path allocation-free
+    // for use in a child `pre_exec` closure (ADR 0228).
+    let mut filter = [libc::sock_filter {
+        code: 0,
+        jt: 0,
+        jf: 0,
+        k: 0,
+    }; BPF_FILTER_LEN];
+    let mut index = 0usize;
+    let mut push = |value: libc::sock_filter| {
+        if let Some(slot) = filter.get_mut(index) {
+            *slot = value;
+        }
+        index += 1;
+    };
+    push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4));
+    push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
+    push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
+    push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
     for nr in denied_syscalls() {
-        filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
-        filter.push(bpf_stmt(
+        push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
+        push(bpf_stmt(
             BPF_RET | BPF_K,
             SECCOMP_RET_ERRNO | (libc::EPERM as u32),
         ));
     }
-    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    debug_assert_eq!(index, BPF_FILTER_LEN);
 
-    // SAFETY: BPF filter vector is immutable for the duration of the prctl
+    // SAFETY: BPF filter array is immutable for the duration of the prctl
     // call; sock_fprog points to its valid buffer.
     let prog = libc::sock_fprog {
         len: filter.len() as u16,
-        filter: filter.as_ptr() as *mut libc::sock_filter,
+        filter: filter.as_mut_ptr() as *mut libc::sock_filter,
     };
     // SAFETY: prctl sets no_new_privs (required before installing seccomp).
     let nnp = unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
     if nnp != 0 {
-        return Err(SandboxError::ApplyFailed("no_new_privs".into()));
+        return Err(SandboxError::ApplyStatic("no_new_privs"));
     }
     // SAFETY: valid seccomp BPF program pointer/length.
     let rc = unsafe {
@@ -407,9 +422,67 @@ fn apply_seccomp() -> Result<(), SandboxError> {
         )
     };
     if rc != 0 {
-        return Err(SandboxError::ApplyFailed("seccomp".into()));
+        return Err(SandboxError::ApplyStatic("seccomp"));
     }
     Ok(())
+}
+
+/// Isolation plan prepared before `fork` so a child `pre_exec` closure only
+/// issues raw syscalls on pre-built C strings and stack buffers (ADR 0228).
+pub struct PreparedSandbox {
+    root: CString,
+    read_only: bool,
+    read_exec_roots: Vec<(CString, u64)>,
+}
+
+/// Validate capabilities, canonicalize the project root and convert every
+/// path to a C string before any fork. Missing Landlock/seccomp capabilities
+/// still refuse here, before the child exists.
+pub fn prepare_sandbox(
+    profile: SandboxProfile,
+    project_root: &Path,
+    read_exec_roots: &[&Path],
+) -> Result<PreparedSandbox, SandboxError> {
+    require_isolation()?;
+    let root = std::fs::canonicalize(project_root).map_err(|_| SandboxError::InvalidProjectRoot)?;
+    let root =
+        CString::new(root.as_os_str().as_bytes()).map_err(|_| SandboxError::InvalidProjectRoot)?;
+    const READ_EXEC_FILE: u64 = ACCESS_EXECUTE | ACCESS_READ_FILE;
+    const READ_EXEC_DIR: u64 = READ_EXEC_FILE | ACCESS_READ_DIR;
+    let mut roots = Vec::with_capacity(read_exec_roots.len());
+    for path in read_exec_roots {
+        // Landlock rejects `READ_DIR` on a file rule (EINVAL), so a regular
+        // executable root gets read+execute only while a directory root also
+        // gets `READ_DIR`.
+        let metadata = std::fs::metadata(path)
+            .map_err(|_| SandboxError::ApplyFailed("landlock_open_root".into()))?;
+        let access = if metadata.is_dir() {
+            READ_EXEC_DIR
+        } else {
+            READ_EXEC_FILE
+        };
+        roots.push((
+            CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| SandboxError::InvalidProjectRoot)?,
+            access,
+        ));
+    }
+    Ok(PreparedSandbox {
+        root,
+        read_only: !profile.allows_project_write(),
+        read_exec_roots: roots,
+    })
+}
+
+impl PreparedSandbox {
+    /// Apply the prepared Landlock ruleset followed by the seccomp deny-list in
+    /// the current process. Intended for a child `pre_exec` closure: neither
+    /// the success path nor the failure path allocates (failures return
+    /// `ApplyStatic` codes, never a heap `String`).
+    pub fn apply(&self) -> Result<(), SandboxError> {
+        apply_landlock(&self.root, self.read_only, &self.read_exec_roots)?;
+        apply_seccomp()
+    }
 }
 
 /// Apply Landlock confinement followed by a seccomp deny-list. Any missing
@@ -427,14 +500,11 @@ pub fn apply_sandbox_with_read_exec(
     project_root: &Path,
     read_exec_roots: &[&Path],
 ) -> Result<(), SandboxError> {
-    require_isolation()?;
-    apply_landlock(
-        project_root,
-        !profile.allows_project_write(),
-        read_exec_roots,
-    )?;
-    apply_seccomp()?;
-    Ok(())
+    let prepared = prepare_sandbox(profile, project_root, read_exec_roots)?;
+    prepared.apply().map_err(|error| match error {
+        SandboxError::ApplyStatic(code) => SandboxError::ApplyFailed(code.to_string()),
+        other => other,
+    })
 }
 
 /// Build a worker command with a minimal, cleared environment. No credential

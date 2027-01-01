@@ -108,6 +108,7 @@ fn stdio_client(
         transport: McpTransportSpec::Stdio {
             program: program.clone(),
             args,
+            project_root: root.to_path_buf(),
         },
         identity: McpServerIdentity::StdioProcess { program },
     };
@@ -1037,6 +1038,7 @@ fn run_stdio_identity_mismatch() -> Result<Value, Box<dyn std::error::Error>> {
         transport: McpTransportSpec::Stdio {
             program: program.clone(),
             args,
+            project_root: root.path().to_path_buf(),
         },
         identity: McpServerIdentity::StdioProcess {
             program: root.path().join("different-server"),

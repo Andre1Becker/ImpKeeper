@@ -1077,6 +1077,9 @@ pub enum ExtensionMcpTransport<'a> {
     Stdio {
         program: PathBuf,
         args: Vec<OsString>,
+        /// Host-supplied absolute project root; the runtime client applies the
+        /// WP02 `mcp` sandbox to the server in the child before `exec`.
+        project_root: PathBuf,
     },
     Http {
         endpoint: EndpointIdentity,
@@ -1118,13 +1121,18 @@ fn build_mcp_client<'a>(
     transport: ExtensionMcpTransport<'a>,
 ) -> Result<McpClient<'a>, McpError> {
     match transport {
-        ExtensionMcpTransport::Stdio { program, args } => {
+        ExtensionMcpTransport::Stdio {
+            program,
+            args,
+            project_root,
+        } => {
             let spec = McpClientSpec {
                 limits: None,
                 server_id: plan.server_id.clone(),
                 transport: McpTransportSpec::Stdio {
                     program: program.clone(),
                     args,
+                    project_root,
                 },
                 identity: McpServerIdentity::StdioProcess { program },
             };

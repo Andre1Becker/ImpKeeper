@@ -343,6 +343,7 @@ fn mcp_transport(project_root: &Path, log: &Path) -> ExtensionMcpTransport<'stat
             OsString::from("--log"),
             log.as_os_str().to_os_string(),
         ],
+        project_root: project_root.to_path_buf(),
     }
 }
 
@@ -409,7 +410,7 @@ fn pinned_extension_install_grant_revoke_and_bounded_mcp_output() {
     let project_root = dir.path().join("project-root");
     std::fs::create_dir_all(project_root.join("src")).unwrap();
     std::fs::write(project_root.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
-    let mcp_log = dir.path().join("mcp-fixture.log");
+    let mcp_log = project_root.join("mcp-fixture.log");
 
     let worker = worker_snapshot();
     let mcp = mcp_snapshot();

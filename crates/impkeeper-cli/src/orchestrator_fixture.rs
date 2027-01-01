@@ -15490,7 +15490,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     let outside_probe_text = outside_probe.to_string_lossy().into_owned();
     let sentinel_path = dir.path().join("outside-sentinel.txt");
     let sentinel_text = sentinel_path.to_string_lossy().into_owned();
-    let mcp_log = dir.path().join("mcp-fixture.log");
+    let mcp_log = project_root.join("mcp-fixture.log");
     let mcp_log_text = mcp_log.to_string_lossy().into_owned();
     let project_root_text = project_root.to_string_lossy().into_owned();
 
@@ -16227,6 +16227,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             OsString::from("--log"),
             OsString::from(&mcp_log_text),
         ],
+        project_root: PathBuf::from(&project_root_text),
     };
     let health = orch.check_extension_mcp_health(
         &ExtensionMcpAccessRequest {
@@ -16345,6 +16346,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         ExtensionMcpTransport::Stdio {
             program: dir.path().join("wrong-mcp-server"),
             args: Vec::new(),
+            project_root: PathBuf::from(&project_root_text),
         },
         None,
         &clock,

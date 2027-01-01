@@ -196,6 +196,10 @@ struct McpArgs {
     /// Stdio MCP server argument (repeatable).
     #[arg(long = "mcp-arg", requires = "mcp_program", allow_hyphen_values = true)]
     mcp_args: Vec<String>,
+    /// Worktree root supplied by the host; the `mcp` sandbox root for the
+    /// stdio server.
+    #[arg(long, requires = "mcp_program", conflicts_with = "mcp_endpoint")]
+    project_root: Option<PathBuf>,
     /// Loopback streamable HTTP endpoint (`http://127.0.0.1:<port>/<path>`).
     #[arg(long)]
     mcp_endpoint: Option<String>,
@@ -637,10 +641,16 @@ fn mcp_on(
             endpoint: parse_loopback_endpoint(endpoint)?,
             post: Box::new(loopback_http_post),
         },
-        (None, Some(program)) => ExtensionMcpTransport::Stdio {
-            program: program.clone(),
-            args: args.mcp_args.iter().map(OsString::from).collect(),
-        },
+        (None, Some(program)) => {
+            let Some(project_root) = &args.project_root else {
+                return Err("task-dispatch: --mcp-program requires --project-root".into());
+            };
+            ExtensionMcpTransport::Stdio {
+                program: program.clone(),
+                args: args.mcp_args.iter().map(OsString::from).collect(),
+                project_root: project_root.clone(),
+            }
+        }
         (None, None) => {
             return Err("task-dispatch: give --mcp-program or --mcp-endpoint".into());
         }
