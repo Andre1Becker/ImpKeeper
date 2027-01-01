@@ -1,6 +1,6 @@
 # ADR 0227 — Isolated real host toolchain path
 
-- Status: proposed 2027-01-01 under the standing owner approval for beta B3 remainder (slice 1 of batch 23); recorded in [WP04 records-08](../packages/evidence/WP04/records-08.md).
+- Status: accepted partial 2027-01-01 under the standing owner approval for beta B3 remainder (slice 1 of batch 23; fixture/loopback evidence); implementation `66875f83` (CI run [53172707219](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53172707219)), recorded in [WP04 records-08](../packages/evidence/WP04/records-08.md).
 - Decision scope: WP04 beta B3; shell contract 3; runtime and security contract paragraphs. No migration, route, event type, new crate or dependency.
 
 ## Context

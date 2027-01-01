@@ -4,7 +4,7 @@
 
 ## Slice proposal — isolated real host toolchain path (beta B3 remainder, slice 5)
 
-Recorded under the standing owner approval for beta B3 (slice 1 of batch 23), before implementation. Predecessors: [records-02](records-02.md) (task-bound gate, `RLIMIT_AS`/`RLIMIT_CPU`), [records-05](records-05.md) (headless CLI caller), [records-06](records-06.md) (steering/impact gating on remaining paths) and [records-07](records-07.md) (worker limits and mid-run lease expiry; "No host toolchain was added"). Lead brief [WP04](../../WP04-runtime-tools.md). See [ADR 0227](../../../adr/0227-wp04-isolated-real-host-toolchain.md).
+Proposed under the standing owner approval for beta B3 (slice 1 of batch 23), before implementation; accepted as a partial slice with fixture evidence under that approval on 2027-01-01 (implementation `66875f83`, CI run 53172707219; see Result). Predecessors: [records-02](records-02.md) (task-bound gate, `RLIMIT_AS`/`RLIMIT_CPU`), [records-05](records-05.md) (headless CLI caller), [records-06](records-06.md) (steering/impact gating on remaining paths) and [records-07](records-07.md) (worker limits and mid-run lease expiry; "No host toolchain was added"). Lead brief [WP04](../../WP04-runtime-tools.md). See [ADR 0227](../../../adr/0227-wp04-isolated-real-host-toolchain.md).
 
 ### Gap analysis (at `f1b21ce6`; `rt` = `crates/impkeeper-runtime/src`, `sec` = `crates/impkeeper-security/src`, `cli` = `crates/impkeeper-cli`)
 
@@ -47,7 +47,11 @@ One implementation session (cap 4 agent-hours); fixtures and loopback only; one 
 
 ## Result
 
-Implementation prepared in the worktree branch (committed as the implementation commit together with this record); acceptance status, implementation commit SHA and CI run ids are left to the coordinator.
+Accepted as a partial slice (fixture/loopback evidence) under the standing owner approval 2026-12-18 for beta B3 remainder on 2027-01-01: proposal `ba153b0c` (`docs(wp04): propose isolated real host toolchain path`), implementation `66875f83` (`feat(wp04): add isolated real host toolchain path`, implementation-head CI run [53172707219](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53172707219) on `66875f83`: checks, commit-policy, desktop and ui all success), PR #71.
+
+Built: the compiled shell allowlist gains one argv-only command `toolchain-run <relative-source.rs>` that compiles a single dependency-free Rust source with the real host `rustc` and runs the resulting binary inside the project root, executed in the WP02 `build-test` Landlock+seccomp sandbox extended by the new `apply_sandbox_with_read_exec` helper that grants read+execute (never write) only beneath the resolved toolchain root plus `/usr`, `/lib`, `/lib64` and `/bin`; fixture commands keep the project-root-only ruleset. `rustc` is resolved by the worker itself (rustup `settings.toml` default, single installed toolchain or `/usr/bin/rustc`) and a missing toolchain refuses closed with `toolchain_unavailable` and no unsandboxed fallback. Compile/run wall bounds are 30 s / 10 s, stdout capture is bounded to 257 bytes with continued pipe draining and a 256-byte sanitized printable-ASCII excerpt, and fixed labels `toolchain_unavailable`/`compile_failed`/`program_failed`/`toolchain_timeout` map to `failed` with that `denial_reason`. Existing `ProcessSpec`/`WorkerLimits` supervision supplies `RLIMIT_AS`/`RLIMIT_CPU`, the injected-clock deadline, cancellation and the lease watch unchanged; no new crate, dependency, worker binary or schema change.
+
+Review: the independent review returned approve with fixes; all six findings were applied in `66875f83`, and a focused re-review over `ba153b0c..66875f83` returned approve with all six findings closed and no new findings.
 
 ### Review findings fixed
 
@@ -58,15 +62,15 @@ Implementation prepared in the worktree branch (committed as the implementation 
 - **5 (evidence bounds):** `validated_evidence` bounds `output_bytes <= 257` (`MAX_TOOLCHAIN_CAPTURE_BYTES`), requires `output.len() == min(output_bytes, 256)` and requires `output_truncated` to be true exactly when `output_bytes > 256`; unit mutations cover a `u64::MAX` claim, an over-cap claim, over- and under-length claims and `truncated: true` on a short output, plus a valid truncated capture case.
 - **6 (limits):** no toolchain-specific CPU/RAM over-limit or cancellation case was added; those refusals rely on the shared `ProcessSpec`/`WorkerLimits` supervisor and the existing `resource_limits`/shell-fixture tests, and are recorded under open limits below.
 
-### Per-item result (implementation prepared; acceptance pending)
+### Per-item result
 
 | Item | Result | Evidence and limits |
 |---|---|---|
-| 1. Sandbox capability | implemented | `apply_sandbox_with_read_exec(profile, project_root, roots)` adds read+execute-only (never write) Landlock rules beneath explicit existing roots; the default `apply_sandbox` keeps the project-root-only ruleset. Only the shell worker's `toolchain-run` path grants the resolved toolchain root plus existing `/usr`, `/lib`, `/lib64` and `/bin`; fixture commands keep project-root-only rules, and `/tmp` sentinel/outside paths stay denied by the kernel. |
-| 2. Worker/process machinery | reused | Same shell dispatcher, policy, approval, pool, lease watch and `RLIMIT_AS`/`RLIMIT_CPU` supervisor; no new worker protocol, binary, crate or dependency. |
-| 3. Host toolchain path | implemented | `toolchain-run <relative-source.rs>` in the runtime and worker allowlist; real `rustc` invoked argv-only, no shell interpreter, no `sh -c`, no metacharacters; compiled program runs inside the project root with bounded output and draining capture. |
-| 4. Toolchain resolution | implemented | `rustc` resolved from `~/.rustup/settings.toml`, a single installed toolchain, or `/usr/bin/rustc`; a missing toolchain refuses `toolchain_unavailable` after the handshake with zero effects (verified through the supervisor with a wrapper hook). |
-| 5. Scope | possible partial acceptance | Fixture/loopback evidence only; the compiled program observes kernel `PermissionDenied` for reading/writing an outside sentinel, an outside parent write and a loopback connect. Multi-command build systems, offline `cargo` dependency builds, third-party toolchains, live coding runs, a real external MCP server, resident memory and remaining task-scoping stay open. |
+| 1. Sandbox capability | **accepted partial** | `apply_sandbox_with_read_exec(profile, project_root, roots)` adds read+execute-only (never write) Landlock rules beneath explicit existing roots; the default `apply_sandbox` keeps the project-root-only ruleset. Only the shell worker's `toolchain-run` path grants the resolved toolchain root plus existing `/usr`, `/lib`, `/lib64` and `/bin`; fixture commands keep project-root-only rules, and `/tmp` sentinel/outside paths stay denied by the kernel. |
+| 2. Worker/process machinery | **accepted** | Same shell dispatcher, policy, approval, pool, lease watch and `RLIMIT_AS`/`RLIMIT_CPU` supervisor; no new worker protocol, binary, crate or dependency. |
+| 3. Host toolchain path | **accepted** | `toolchain-run <relative-source.rs>` in the runtime and worker allowlist; real `rustc` invoked argv-only, no shell interpreter, no `sh -c`, no metacharacters; compiled program runs inside the project root with bounded output and draining capture. |
+| 4. Toolchain resolution | **accepted** | `rustc` resolved from `~/.rustup/settings.toml`, a single installed toolchain, or `/usr/bin/rustc`; a missing toolchain refuses `toolchain_unavailable` after the handshake with zero effects (verified through the supervisor with a wrapper hook). |
+| 5. Scope | **accepted partial** | Fixture/loopback evidence only; the compiled program observes kernel `PermissionDenied` for reading/writing an outside sentinel, an outside parent write and a loopback connect. Multi-command build systems, offline `cargo` dependency builds, third-party toolchains, live coding runs, a real external MCP server, resident memory and remaining task-scoping stay open. |
 
 ### Delivered changes
 
@@ -88,13 +92,14 @@ Implementation prepared in the worktree branch (committed as the implementation 
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` — exit 0.
 - `scripts/pre-push.sh --base origin/master` (on the implementation commit, 2 commits in range) — passed in 721 s, exit 0: commit policy, docs links (1 passed), gitleaks secret scan, affected-package formatting/clippy/tests (`impkeeper-cli` plus reverse dependents `impkeeper-orchestrator`, `impkeeper-providers`, `impkeeper-runtime`, `impkeeper-security`).
 
-### Gates left for the coordinator / acceptance
+### Remote CI
 
-- Remote CI runs on the pushed implementation head; its run id/SHA are recorded by the acceptance commit.
+- Implementation-head CI run [53172707219](https://github.com/Andre1Becker/ImpKeeper/actions/runs/53172707219) on `66875f83`: commit-policy, checks, desktop and ui all success.
+- Acceptance docs commit CI run is recorded in the record-CI follow-up commit.
 
 ### Open limits and carried forward
 
 - One dependency-free Rust source file and the host `rustc` only; multi-file build systems, offline `cargo` dependency builds, third-party toolchains and live coding runs stay open. `rustc` needs `/usr`, `/lib`, `/lib64` and `/bin` readable/executable; writes stay confined to the project root and arbitrary outside paths stay denied.
 - Worker-side compile/run wall bounds (30 s / 10 s) are process-wall limits checked every 5 ms; the supervisor `RLIMIT_AS`/`RLIMIT_CPU`, injected-clock deadline, cancellation and lease watch apply unchanged. `toolchain-run` CPU/RAM over-limit refusal and mid-run cancellation are covered only through the shared supervisor and the existing `resource_limits`/shell-fixture tests, not by a toolchain-specific integration case; deadline stopping and child reaping are tested directly. A killed worker's direct child dies on the parent-death signal; grandchildren are not tracked individually.
 - Implementation notes: no new worker binary was added (the existing shell worker and allowlist were extended); no `shell-fixture` CLI scenario was added (integration tests drive `run_shell` and the worker directly); `apply_sandbox_with_read_exec` is the only security-crate change. These match the brief's allowed files, plus the required stale-wording update in `docs/contracts/orchestrator-contracts.md`.
-- B3 stays partial/continued: real external MCP server (slice 2), resident memory (slice 3), task-scoping of browser/dry-run/unbound callers (slice 4), live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open.
+- B3 stays partial/continued: this slice delivers the isolated real host toolchain path as accepted partial with fixture/loopback evidence only; the real external MCP server (slice 2), resident memory and an OS-level kill guarantee (slice 3), the remaining task scope of browser/dry-run/unbound callers (slice 4), live evidence (B5/C5/C7/C8/U9), WP04/WP05 closure and Gate C stay open.
