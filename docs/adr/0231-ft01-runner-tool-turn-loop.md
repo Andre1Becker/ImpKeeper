@@ -19,10 +19,10 @@ The FT-00 audit ([self-hosting-audit](../work-plan/self-hosting-audit.md)) found
 
 ## Alternatives
 
-- A sandboxed process worker for the repository read: stronger kernel confinement but would delay the path check until after the dispatch gate or need a pre-dispatch worker; the in-process bounded read keeps the pre-gate check and uses the existing project-root canonicalization, with kernel sandboxing left to the later worktree/edit/build slice (FT-04).
+- A sandboxed process worker for the repository read: stronger kernel confinement but would delay the path check until after the dispatch gate or need a pre-dispatch worker; the in-process bounded read keeps the pre-gate check and uses the existing project-root canonicalization, with kernel sandboxing left to the later worktree/edit/build slices (FT-04a/FT-04b).
 - Reusing the report worker: it reads only the bound report and verifies a citation; it cannot serve arbitrary confined repository reads.
-- A multi-tool turn loop with several dispatches: would need per-dispatch journal keys and budget plumbing; kept open for FT-03/FT-04.
+- A multi-tool turn loop with several dispatches: would need per-dispatch journal keys and budget plumbing; kept open for FT-01b and FT-04a/FT-04b.
 
 ## Consequences and limits
 
-Fixture/loopback evidence only. The read is one regular UTF-8 file at most 4096 bytes inside the project root; symlinks inside the root are followed, hard-link provenance is not checked, binary content is refused only after the gate (effect unconfirmed, no content returned), and no file edit, command, worktree or Git diff is added. Per-tool approval scope, per-tool impact declaration, budget-overrun plumbing, multi-provider routes and failover generalization remain open (FT-02 to FT-06).
+Fixture/loopback evidence only. The read is one regular UTF-8 file at most 4096 bytes inside the project root; symlinks inside the root are followed, hard-link provenance is not checked, binary content is refused only after the gate (effect unconfirmed, no content returned), and no file edit, command, worktree or Git diff is added. Per-tool approval scope, per-tool impact declaration, budget-overrun plumbing, multi-provider routes and failover generalization remain open (FT-01b onward).

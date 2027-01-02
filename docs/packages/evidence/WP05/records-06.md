@@ -20,7 +20,7 @@ Accepted partial 2027-01-02 under the standing owner approval 2026-12-18 for the
 | 8. Confirmation state passed to waiting (blocker 10) | **partial**: `finish_continuation` passes literal `true` to `finish_waiting` | `finish_continuation` (`orc/runner.rs:3190-3202`), `finish_waiting` confirmed gate (`:3223-3229`) | Pass a real `confirmed: bool` computed from the durable journal state (not a literal) into `finish_continuation` and `finish_waiting` so failover-after-confirmed-effect stays sound for both read tools. |
 | 9. Loopback fixtures and tests | **present** report loopback fixtures | `cli/tests/provider_tool_loop.rs:20-81` (DeepSeek/Mistral TLS), `cli/tests/support/loopback_provider.rs`, orchestrator `FixtureServer` tests (`tests/runner_failover.rs:790-930`, `tests/headless_runner.rs:199-313`) | New orchestrator test target with scripted loopback `FixtureServer` turns for the repository read tool: replay, one confirmed journal entry, restart without a repeated dispatch or read, confinement/path refusals, denial/stop/steering/stale-lease zero-effect scenarios; runtime unit tests for the path confinement and loop bounds; one real-process CLI loopback test. |
 | 10. Contract version | **present** runner contract 40 | `RUNNER_CONTRACT_VERSION` (`orc/runner.rs:74`), runner contract (`docs/contracts/runner-contracts.md:5`, `changelog/runner-contracts.md:49`), runtime contract (no version constant) | Bump the owning runner contract 40 to 41 for the new offered tool, bounded loop, fixed refusal labels, receipt/checkpoint evidence and resume phase; update the runner contract and runtime contract current-state text and the changelog row; sweep current-state runner contract-version literals. `ORCHESTRATOR_CONTRACT_VERSION` stays 62 (no Orchestrator lifecycle, storage or task-dispatch surface change). |
-| 11. Scope the honest slice | **partial** | Items 1-10 | Deliver the loop, the one bounded in-process read tool, fixed refusals before effects and restart resume, fixture/loopback only. Out of scope: Anthropic/Codex route selection (FT-02); budget-overrun tool-loop plumbing and failover generalization (FT-03); file edits, commands, isolated worktree and Git diff (FT-04); restart/revocation/ambiguous-effect generalisation (FT-05); chat path (FT-06); live evidence (FT-07/FT-08). |
+| 11. Scope the honest slice | **partial** | Items 1-10 | Deliver the loop, the one bounded in-process read tool, fixed refusals before effects and restart resume, fixture/loopback only. Out of scope: Anthropic/Codex route selection (FT-02a/FT-02b); budget-overrun tool-loop plumbing (FT-01b) and failover generalization (FT-03); file edits, commands, isolated worktree and Git diff (FT-04a/FT-04b); restart/revocation/ambiguous-effect generalisation (FT-05); chat path (FT-06); live evidence (FT-07a/FT-07b/FT-08). |
 
 ### Objective
 
@@ -28,7 +28,7 @@ Turn the headless runner's single fixed report exchange into a bounded, policy-b
 
 ### Non-goals
 
-Anthropic/Codex route selection and four-route priority (FT-02); over-budget tool-loop refusal plumbing and budget fields (FT-03; no budget plumbing exists inside the loop); failover generalization across the new tool beyond the existing confirmed-receipt handover path (FT-03); file edits, shell commands, isolated worktrees or Git diff (FT-04); general restart/revocation/ambiguous-effect handling (FT-05); chat tool-result continuation (FT-06); live provider calls, credentials, network or paid services (FT-07/FT-08); a new crate, dependency, storage migration, route file, provider adapter or UI change; per-tool approval scope or per-tool impact declaration (the fresh attempt keeps its existing one-time read approval scope and `read_test_report` impact admission).
+Anthropic/Codex route selection and four-route priority (FT-02a/FT-02b); over-budget tool-loop refusal plumbing and budget fields (FT-01b; no budget plumbing exists inside the loop); failover generalization across the new tool beyond the existing confirmed-receipt handover path (FT-03); file edits, shell commands, isolated worktrees or Git diff (FT-04a/FT-04b); general restart/revocation/ambiguous-effect handling (FT-05); chat tool-result continuation (FT-06); live provider calls, credentials, network or paid services (FT-07a/FT-07b/FT-08); a new crate, dependency, storage migration, route file, provider adapter or UI change; per-tool approval scope or per-tool impact declaration (the fresh attempt keeps its existing one-time read approval scope and `read_test_report` impact admission).
 
 ### Contracts
 
@@ -71,7 +71,7 @@ Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) a
 | 8. Confirmation state passed to waiting (blocker 10) | **implemented (accepted partial)** | `finish_continuation` now takes a real `confirmed: bool` computed by `journal_confirmed` (not a literal `true`) and passes it to `finish_waiting`; report and repository continuations both use it. `journal_confirmed` is true when this attempt's own journal row is `confirmed` or `reconciled`, or when `fork_family_receipt` resolves a confirmed/reconciled family receipt for the same payload; the fork-family continuation failover test covers the second case. |
 | 9. Loopback fixtures and tests | **implemented (accepted partial)** | New runtime unit tests in `runtime/src/lib.rs`; new orchestrator target `tests/runner_repository_tool.rs` (scripted loopback `FixtureServer`, replay, restart, path/confinement refusals, binary, mid-turn stop/steering, denied approval, stale lease, loop bound, fork-family confirmed report continuation quota failover) and one real-process CLI loopback test in `cli/tests/provider_tool_loop.rs`; existing report tool-loop, failover and safe-point tests stay green. |
 | 10. Contract version | **implemented (accepted partial)** | `RUNNER_CONTRACT_VERSION` 40 to 41; runner contract field table/latest change, execution topic file and changelog row 41 updated; runtime contract paragraph added; orchestrator/conversation runner-version references swept to 41; `ORCHESTRATOR_CONTRACT_VERSION` stays 62 (no Orchestrator surface change). Current-state runner contract literal pins swept in tests. |
-| 11. Scope the honest slice | **accepted partial** | Items 1-10 delivered as fixture/loopback evidence in `7851717e`; no FT-02 to FT-08 scope is included. |
+| 11. Scope the honest slice | **accepted partial** | Items 1-10 delivered as fixture/loopback evidence in `7851717e`; no later slice scope (FT-01b onward) is included. |
 
 ### Delivered changes (commit `7851717e`)
 
@@ -99,7 +99,7 @@ Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) a
 - Binary content refusal (`read_file_binary`) is detected only after the dispatch gate because the bytes must be read; the dispatched effect is left unconfirmed and the runner marks it uncertain (`reconciling`, `reconciliation_required`) with fixed reason `read_file_binary`, no content returned and no continuation turn. Path grammar, symlink escape, missing file, non-file and metadata oversize refusals all run before the dispatch gate with no journal row and no bytes read.
 - The fresh attempt keeps its existing single one-time read approval scope and `read_test_report` impact admission; the runtime evaluates policy with operation `read_repository_file` and uses the same gates. Per-tool approval scope and per-tool impact declaration stay open.
 - Restart resume from a repository receipt at step 2 or step 3 replays the retained read with one plain-text continuation provider turn (`synread01`) and performs no new dispatch or read; report `Finalize` keeps its no-provider behavior. Fork-family resolution handles a repository receipt and a fork-family confirmation receipt is tested for the report continuation failover entry: a fork child with quota exhaustion and failover configured records one failover decision and handover instead of a quota wait. The pre-existing handover resume path then reads the child's own journal row, which a fork-family member does not have, and returns `resume_binding_mismatch` before a route-B call; generalizing fork-family handover resume stays open (FT-03).
-- One regular UTF-8 file at most 4096 bytes inside the canonical project root; in-root symlinks are followed and hard-link provenance is not checked; no file edit, command, isolated worktree or Git diff; no budget-overrun plumbing, route selection or chat path; fixture/loopback evidence only; live evidence (FT-07/FT-08) stays owner-run.
+- One regular UTF-8 file at most 4096 bytes inside the canonical project root; in-root symlinks are followed and hard-link provenance is not checked; no file edit, command, isolated worktree or Git diff; no budget-overrun plumbing (FT-01b), route selection or chat path; fixture/loopback evidence only; live evidence (FT-07a/FT-07b/FT-08) stays owner-run.
 
 ### Review fixes and final-tree local gates (Phase 3)
 
@@ -129,17 +129,17 @@ Accepted partial 2027-01-02 under the standing owner approval 2026-12-18; fixtur
 
 | Item | Status | Open remainder |
 |---|---|---|
-| 1. Runner model loop | accepted partial | one tool dispatch and one continuation turn only; provider routes open (FT-02) |
+| 1. Runner model loop | accepted partial | one tool dispatch and one continuation turn only; provider routes open (FT-02a/FT-02b) |
 | 2. Tool offering and receive | accepted partial | two fixed tools only; no multi-tool list |
 | 3. Repository-confined read tool | accepted partial | one regular UTF-8 file at most 4096 bytes; in-root symlinks followed, hard-link provenance unchecked |
 | 4. Gate order and dispatch journal | accepted partial | binary refusal stays post-dispatch (uncertain/reconciling) |
 | 5. Tool result replay and next turn | accepted partial | plain-text continuation only; no chat path (FT-06) |
-| 6. Checkpoints | accepted partial | repository step-2/step-3 evidence only; no edit or command evidence (FT-04) |
+| 6. Checkpoints | accepted partial | repository step-2/step-3 evidence only; no edit or command evidence (FT-04a/FT-04b) |
 | 7. Restart and resume phase | accepted partial | `ContinueRepository` replays a retained read only; fork-family handover resume open (FT-03) |
 | 8. Confirmation state passed to waiting | accepted partial | own or family journal row only; failover generalization open (FT-03) |
-| 9. Loopback fixtures and tests | accepted partial | fixture/loopback only; live evidence (FT-07/FT-08) owner-run |
+| 9. Loopback fixtures and tests | accepted partial | fixture/loopback only; live evidence (FT-07a/FT-07b/FT-08) owner-run |
 | 10. Contract version | accepted partial | runner contract 41; `ORCHESTRATOR_CONTRACT_VERSION` 62 unchanged |
-| 11. Scope the honest slice | accepted partial | FT-02 to FT-08, WP closures, Gate exits and live evidence not claimed |
+| 11. Scope the honest slice | accepted partial | FT-01b onward, WP closures, Gate exits and live evidence not claimed |
 
 ### Acceptance gates on the final tree (docs-only)
 
@@ -155,5 +155,5 @@ Accepted partial 2027-01-02 under the standing owner approval 2026-12-18; fixtur
 - One in-process read-only tool (`read_repository_file`), one regular UTF-8 file at most 4096 bytes inside the canonical project root, at most one dispatch and one continuation provider turn; in-root symlinks are followed, hard-link provenance is not checked, and the binary refusal is post-dispatch (uncertain/reconciling, no content returned, no continuation).
 - Per-tool approval scope and per-tool impact declaration stay open: the fresh attempt keeps its single one-time read approval scope and `read_test_report` impact admission.
 - Fork-family handover resume stays open for FT-03: a fork-family member has no own journal row and returns `resume_binding_mismatch` before a route-B call.
-- No route selection (FT-02), no budget-overrun plumbing or failover generalization (FT-03), no file edits, commands, worktree or Git diff (FT-04), no restart/revocation/ambiguous-effect generalisation (FT-05), no chat path (FT-06).
-- Fixture/loopback evidence only; live provider and live handover evidence (FT-07/FT-08) stay owner-run; no WP closure, Gate C/D exit or beta exit is claimed.
+- No multi-read tool loop or budget-overrun plumbing (FT-01b), no route selection (FT-02a/FT-02b), no failover generalization (FT-03), no file edits, commands, worktree or Git diff (FT-04a/FT-04b), no restart/revocation/ambiguous-effect generalisation (FT-05), no chat path (FT-06).
+- Fixture/loopback evidence only; live provider and live handover evidence (FT-07a/FT-07b/FT-08) stay owner-run; no WP closure, Gate C/D exit or beta exit is claimed.
