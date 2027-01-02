@@ -24,4 +24,5 @@
 - [ETA history, wait separation and restart suppression (beta C2)](evidence/WP05/records-05.md)
 - [FT-01 bounded runner tool-turn loop with one repository-confined read tool (accepted partial with fixture/loopback evidence; runner contract 41; implementation `7851717e`, CI run 53265516557)](evidence/WP05/records-06.md)
 - [FT-01b multi-read runner tool loop with a fixed turn cap and token/cost budget (accepted partial with fixture/loopback evidence; runner contract 42; implementation `a53ee9f5`, CI run 53277478123)](evidence/WP05/records-07.md)
+- [FT-04a isolated Git worktree, reversible multi-file patch and bounded Git diff (proposed; runner contract 43)](evidence/WP04/records-12.md)
 - [Evidence by topic](evidence/WP05-orchestrator-slices.md)
