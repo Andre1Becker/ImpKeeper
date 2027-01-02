@@ -1,6 +1,6 @@
 # ADR 0235 — Successive provider limits, multi-handover, first-turn limit and handover context (FT-03)
 
-**Status:** proposed 2027-01-02 under the standing owner approval 2026-12-18 for the self-hosting fast track FT-03, batch 24 slice 5 (runner contract 45, provider contract 9; [WP06 records-03](../packages/evidence/WP06/records-03.md))
+**Status:** accepted partial with fixture/loopback evidence for FT-03, batch 24 slice 5 (standing owner approval 2026-12-18; implementation `50ac50e6`, CI run 53330203313; runner contract 45, provider contract 9; [WP06 records-03](../packages/evidence/WP06/records-03.md))
 **Date:** 2027-01-02
 **Owners:** WP06 quota/failover (lead), WP05 orchestrator, WP04 runtime
 **Related:** [ADR 0231](0231-ft01-runner-tool-turn-loop.md), [ADR 0232](0232-ft01b-multi-read-tool-loop-budget.md), [ADR 0233](0233-ft04a-worktree-patch-diff.md), [ADR 0234](0234-ft04b-offline-cargo-build.md), [self-hosting plan](../work-plan/self-hosting.md#routing-acceptance) (FT-03).

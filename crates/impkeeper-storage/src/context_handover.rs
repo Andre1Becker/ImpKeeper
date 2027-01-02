@@ -220,7 +220,6 @@ fn append_durable_context_entries(
     tx: &rusqlite::Connection,
     entries: &mut Vec<ContextEntry>,
     input: &SnapshotBuildInput<'_>,
-    _checkpoint_state: &Value,
 ) -> Result<(), StorageError> {
     // Prefer the most recent referenced-or-earlier checkpoint that carries
     // progress or pending work: a fresh handover attempt saves an empty step-1
@@ -430,18 +429,16 @@ fn build_snapshot_entries(
             task.version
         ),
     });
-    let (checkpoint_step, checkpoint_state_json): (i64, String) = tx.query_row(
-        "SELECT step, state_json FROM checkpoint_history
+    let checkpoint_step: i64 = tx.query_row(
+        "SELECT step FROM checkpoint_history
          WHERE project_id = ?1 AND task_id = ?2 AND version = ?3",
         params![
             input.project_id,
             input.task_id,
             i64::from(input.checkpoint_version)
         ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
-    let checkpoint_state: Value = serde_json::from_str(&checkpoint_state_json)
-        .map_err(|_| StorageError::Handover("handover_context"))?;
     entries.push(ContextEntry {
         kind: "checkpoint".into(),
         content: format!(
@@ -493,7 +490,7 @@ fn build_snapshot_entries(
             content,
         });
     }
-    append_durable_context_entries(tx, &mut entries, input, &checkpoint_state)?;
+    append_durable_context_entries(tx, &mut entries, input)?;
     for entry in input.semantic_entries {
         push_caller_entry(&mut entries, &mut caller_kinds, entry, true)?;
     }
