@@ -4,7 +4,7 @@
 
 ## Slice proposal — FT-01 bounded runner tool-turn loop with one repository-confined read tool (self-hosting fast track, batch 24 slice 1 of 6)
 
-Proposed under the standing owner approval 2026-12-18 for the self-hosting fast track FT-01 on 2027-01-02 (Phase 1: proposal and implementation awaiting independent review). The implementation commit, review verdict and CI run are recorded at acceptance. Lead brief [WP05](../../WP05-orchestrator.md), cross-linked from [WP04](../../WP04-runtime-tools.md). Source: [FT-00 audit](../../../work-plan/self-hosting-audit.md#ft-01-next-slice) and [self-hosting plan](../../../work-plan/self-hosting.md#delivery-sequence-after-audit) (FT-01 minimum proof: a scoped tool result drives another model turn; denial stops effects). See [ADR 0231](../../../adr/0231-ft01-runner-tool-turn-loop.md).
+Accepted partial 2027-01-02 under the standing owner approval 2026-12-18 for the self-hosting fast track FT-01 (batch 24 slice 1 of 6), fixture/loopback evidence only: implemented in `7851717e` (`feat(wp05): implement FT-01 runner tool-turn loop`), implementation CI run `53265516557` green on all four jobs (commit-policy, checks, ui, desktop); independent review `approve with fixes` (four findings), all four fixed in `7851717e`, focused re-review `approve` with all four findings closed. Lead brief [WP05](../../WP05-orchestrator.md), cross-linked from [WP04](../../WP04-runtime-tools.md). Source: [FT-00 audit](../../../work-plan/self-hosting-audit.md#ft-01-next-slice) and [self-hosting plan](../../../work-plan/self-hosting.md#delivery-sequence-after-audit) (FT-01 minimum proof: a scoped tool result drives another model turn; denial stops effects). See [ADR 0231](../../../adr/0231-ft01-runner-tool-turn-loop.md).
 
 ### Gap analysis (at `29a6aa86`; `rt` = `crates/impkeeper-runtime/src`, `orc` = `crates/impkeeper-orchestrator/src`, `cli` = `crates/impkeeper-cli`)
 
@@ -53,32 +53,32 @@ Anthropic/Codex route selection and four-route priority (FT-02); over-budget too
 
 One implementation session (cap 4 agent-hours); fixtures/loopback only; one independent review; no live calls, credentials, network or paid services, EUR 0 external spend.
 
-## Phase 1 implementation (uncommitted, awaiting independent review)
+## Phase 1 implementation (committed in `7851717e`, reviewed)
 
-Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) pushed on branch `ft/01-runner-tool-loop` with PR #75; the implementation below is left uncommitted in the worktree for independent review. Acceptance wording, implementation commit SHA, review verdict and remote CI run id are recorded by the later phases.
+Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) and implementation commit `7851717e` (`feat(wp05): implement FT-01 runner tool-turn loop`) are pushed on branch `ft/01-runner-tool-loop` with PR #75. This section was written during Phase 1 while the implementation was uncommitted for independent review and is kept as the phase record. Review rounds: independent review `approve with fixes` (four findings), all four fixed in `7851717e`, focused re-review `approve` with all four findings closed (one minor docs-residue note fixed by the acceptance commit). Acceptance status, implementation CI run and final tree gates are recorded under Result below.
 
 ### Per-item result (Phase 1)
 
 | Item | Result | Evidence and limits |
 |---|---|---|
-| 1. Runner model loop | **implemented (proposed)** | `run_tool_loop` in `crates/impkeeper-runtime/src/lib.rs` with `run_tool_turn_loop` offering the additive tool; at most one tool dispatch and one continuation provider turn; a further tool call refuses fixed `tool_turn_limit` before any path check or dispatch. `run_report` delegates with no repository hook and keeps its tool list, instructions, event order and behavior. |
-| 2. Tool offering and receive | **implemented (proposed)** | `READ_REPOSITORY_FILE_TOOL = "read_repository_file"` beside the unchanged `read_test_report` (first); `receive` accepts the new tool only when the repository hook is enabled; `FileTarget {"path"}` argument; existing report argument parsing and `InvalidStream` behavior unchanged. |
-| 3. Repository-confined read tool | **implemented (proposed)** | In-process bounded runtime read: relative path grammar (ASCII alphanumerics `_ . -`, `/` segments, no `.`/`..`/absolute/backslash, at most 160 bytes), canonical root containment after symlink resolution, regular file, metadata size at most `MAX_REPOSITORY_READ_BYTES = 4096`; UTF-8/NUL refused `read_file_binary`. Fixed labels implemented and tested: `read_path_invalid`, `read_path_outside_root`, `read_file_missing`, `read_file_unavailable`, `read_not_a_file`, `read_file_too_large`, `read_file_binary`. |
-| 4. Gate order and dispatch journal (blocker 9) | **implemented (proposed)** | Path grammar, canonical containment and metadata check run immediately before the dispatch gate (never opening or reading the file); path refusals return `ToolDenied` with the fixed label, no journal row and no bytes read. Only a valid path reaches the dispatch gate; policy, approval and credential gates keep their existing order before the path check; bytes are read and the repository hook (heartbeat, receipt redaction, step-2 checkpoint, `confirm_effect`) runs after the gate. A post-dispatch content refusal keeps its fixed label and, with the dispatched effect unconfirmed, the runner marks it uncertain (`reconciling`) with no content or continuation. |
-| 5. Tool result replay and next turn | **implemented (proposed)** | Assistant `read_repository_file` call and matching `tool_call_id` `Role::Tool` result `{"path","content"}` replayed to one continuation turn with no tools and plain-text output; `run_repository_read_continuation` replays a retained read with fixed id `synread01`. Report continuation keeps its tool list and answer format; its confirmation state is the durable journal row and, for a fork-family child without its own row, the confirmed family receipt (ADR 0179), so quota exhaustion with failover configured still enters failover. |
-| 6. Checkpoints | **implemented (proposed)** | Repository step-2/step-3 evidence `progress ["repository_read","path_confined"]`, `verification ["path_confined"]`, `external_effects ["read_repository_file"]`; `finish_completed` selects completion evidence by `ConfirmedRead` so the report path stays byte-identical. |
-| 7. Restart and resume phase | **implemented (proposed)** | Receipt `{"repository_read":{"path","content"}}`; `resume_phase`/`fork_phase` validate the retained read and checkpoint progress/goal and resolve to new `ContinueRepository` phase; `run_continuation_phase`/`run_continue` replay the retained read with `synread01` and make no new dispatch or read. Fixture restart test proves one confirmed journal row and no repeated read/dispatch. |
-| 8. Confirmation state passed to waiting (blocker 10) | **implemented (proposed)** | `finish_continuation` now takes a real `confirmed: bool` computed by `journal_confirmed` (not a literal `true`) and passes it to `finish_waiting`; report and repository continuations both use it. `journal_confirmed` is true when this attempt's own journal row is `confirmed` or `reconciled`, or when `fork_family_receipt` resolves a confirmed/reconciled family receipt for the same payload; the fork-family continuation failover test covers the second case. |
-| 9. Loopback fixtures and tests | **implemented (proposed)** | New runtime unit tests in `runtime/src/lib.rs`; new orchestrator target `tests/runner_repository_tool.rs` (scripted loopback `FixtureServer`, replay, restart, path/confinement refusals, binary, mid-turn stop/steering, denied approval, stale lease, loop bound, fork-family confirmed report continuation quota failover) and one real-process CLI loopback test in `cli/tests/provider_tool_loop.rs`; existing report tool-loop, failover and safe-point tests stay green. |
-| 10. Contract version | **implemented (proposed)** | `RUNNER_CONTRACT_VERSION` 40 to 41; runner contract field table/latest change, execution topic file and changelog row 41 updated; runtime contract paragraph added; orchestrator/conversation runner-version references swept to 41; `ORCHESTRATOR_CONTRACT_VERSION` stays 62 (no Orchestrator surface change). Current-state runner contract literal pins swept in tests. |
-| 11. Scope the honest slice | **accepted partial / proposed** | Items 1-10 delivered as fixture/loopback evidence in the uncommitted worktree; no FT-02 to FT-08 scope is included. |
+| 1. Runner model loop | **implemented (accepted partial)** | `run_tool_loop` in `crates/impkeeper-runtime/src/lib.rs` with `run_tool_turn_loop` offering the additive tool; at most one tool dispatch and one continuation provider turn; a further tool call refuses fixed `tool_turn_limit` before any path check or dispatch. `run_report` delegates with no repository hook and keeps its tool list, instructions, event order and behavior. |
+| 2. Tool offering and receive | **implemented (accepted partial)** | `READ_REPOSITORY_FILE_TOOL = "read_repository_file"` beside the unchanged `read_test_report` (first); `receive` accepts the new tool only when the repository hook is enabled; `FileTarget {"path"}` argument; existing report argument parsing and `InvalidStream` behavior unchanged. |
+| 3. Repository-confined read tool | **implemented (accepted partial)** | In-process bounded runtime read: relative path grammar (ASCII alphanumerics `_ . -`, `/` segments, no `.`/`..`/absolute/backslash, at most 160 bytes), canonical root containment after symlink resolution, regular file, metadata size at most `MAX_REPOSITORY_READ_BYTES = 4096`; UTF-8/NUL refused `read_file_binary`. Fixed labels implemented and tested: `read_path_invalid`, `read_path_outside_root`, `read_file_missing`, `read_file_unavailable`, `read_not_a_file`, `read_file_too_large`, `read_file_binary`. |
+| 4. Gate order and dispatch journal (blocker 9) | **implemented (accepted partial)** | Path grammar, canonical containment and metadata check run immediately before the dispatch gate (never opening or reading the file); path refusals return `ToolDenied` with the fixed label, no journal row and no bytes read. Only a valid path reaches the dispatch gate; policy, approval and credential gates keep their existing order before the path check; bytes are read and the repository hook (heartbeat, receipt redaction, step-2 checkpoint, `confirm_effect`) runs after the gate. A post-dispatch content refusal keeps its fixed label and, with the dispatched effect unconfirmed, the runner marks it uncertain (`reconciling`) with no content or continuation. |
+| 5. Tool result replay and next turn | **implemented (accepted partial)** | Assistant `read_repository_file` call and matching `tool_call_id` `Role::Tool` result `{"path","content"}` replayed to one continuation turn with no tools and plain-text output; `run_repository_read_continuation` replays a retained read with fixed id `synread01`. Report continuation keeps its tool list and answer format; its confirmation state is the durable journal row and, for a fork-family child without its own row, the confirmed family receipt (ADR 0179), so quota exhaustion with failover configured still enters failover. |
+| 6. Checkpoints | **implemented (accepted partial)** | Repository step-2/step-3 evidence `progress ["repository_read","path_confined"]`, `verification ["path_confined"]`, `external_effects ["read_repository_file"]`; `finish_completed` selects completion evidence by `ConfirmedRead` so the report path stays byte-identical. |
+| 7. Restart and resume phase | **implemented (accepted partial)** | Receipt `{"repository_read":{"path","content"}}`; `resume_phase`/`fork_phase` validate the retained read and checkpoint progress/goal and resolve to new `ContinueRepository` phase; `run_continuation_phase`/`run_continue` replay the retained read with `synread01` and make no new dispatch or read. Fixture restart test proves one confirmed journal row and no repeated read/dispatch. |
+| 8. Confirmation state passed to waiting (blocker 10) | **implemented (accepted partial)** | `finish_continuation` now takes a real `confirmed: bool` computed by `journal_confirmed` (not a literal `true`) and passes it to `finish_waiting`; report and repository continuations both use it. `journal_confirmed` is true when this attempt's own journal row is `confirmed` or `reconciled`, or when `fork_family_receipt` resolves a confirmed/reconciled family receipt for the same payload; the fork-family continuation failover test covers the second case. |
+| 9. Loopback fixtures and tests | **implemented (accepted partial)** | New runtime unit tests in `runtime/src/lib.rs`; new orchestrator target `tests/runner_repository_tool.rs` (scripted loopback `FixtureServer`, replay, restart, path/confinement refusals, binary, mid-turn stop/steering, denied approval, stale lease, loop bound, fork-family confirmed report continuation quota failover) and one real-process CLI loopback test in `cli/tests/provider_tool_loop.rs`; existing report tool-loop, failover and safe-point tests stay green. |
+| 10. Contract version | **implemented (accepted partial)** | `RUNNER_CONTRACT_VERSION` 40 to 41; runner contract field table/latest change, execution topic file and changelog row 41 updated; runtime contract paragraph added; orchestrator/conversation runner-version references swept to 41; `ORCHESTRATOR_CONTRACT_VERSION` stays 62 (no Orchestrator surface change). Current-state runner contract literal pins swept in tests. |
+| 11. Scope the honest slice | **accepted partial** | Items 1-10 delivered as fixture/loopback evidence in `7851717e`; no FT-02 to FT-08 scope is included. |
 
-### Delivered changes (uncommitted)
+### Delivered changes (commit `7851717e`)
 
 - `crates/impkeeper-runtime/src/lib.rs`: `READ_REPOSITORY_FILE_TOOL`, `MAX_REPOSITORY_READ_BYTES`, `MAX_REPOSITORY_PATH_CHARS`, `TOOL_TURN_LIMIT`, fixed read labels, `RepositoryRead`, `RepositoryReadHook`, path/metadata confinement and bounded read helpers, `run_tool_turn_loop`, `run_repository_read_continuation`, generalized `receive` (repository tool only when enabled), `run_report` delegating with unchanged behavior and repository unit tests.
 - `crates/impkeeper-orchestrator/src/runner.rs`: `RUNNER_CONTRACT_VERSION = 41`; `ConfirmedRead`, `Continuation`, `Phase::ContinueRepository`, `journal_confirmed` (own confirmed/reconciled row or confirmed/reconciled fork-family receipt), `run_continuation_phase`; repository receipt validation in `resume_phase`/`fork_phase`; repository hook, hook wiring, `finish_completed` evidence selection, tool-denied-dispatched-uncertain and real confirmation state passed to `finish_waiting`.
 - Tests: `crates/impkeeper-orchestrator/tests/runner_repository_tool.rs` (new, 10 tests), `crates/impkeeper-cli/tests/provider_tool_loop.rs` (new real-process loopback repository read test), runtime repository unit tests, and current-state runner contract literal sweep in `crates/impkeeper-cli/tests/{certificate,enrollment,extension_command,headless_runner,operator_seeding,provider_route,provider_route_failover,service_loop,service_product_api}.rs` and `crates/impkeeper-orchestrator/tests/runner_broker.rs`.
-- Docs: the proposed contract/ADR/hub/beta/mvp updates in commit `27a5def5` plus this evidence update.
+- Docs: the contract/ADR/hub/beta/mvp updates in commit `27a5def5` plus this evidence update.
 
 ### Local gates (measured in the worktree)
 
@@ -90,7 +90,7 @@ Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) p
 - `cargo test --locked -p impkeeper-cli --test provider_tool_loop` — 10 passed, 0 failed, exit 0 (DeepSeek, Mistral, failover, restart and new repository read loopback process test).
 - `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0.
 - `cargo test --locked --workspace --no-fail-fast` — 162 result lines, 2106 passed, 1 failed, 0 ignored; the single failure was a missed current-state pin `assert_eq!(RUNNER_CONTRACT_VERSION, 40)` in `crates/impkeeper-orchestrator/tests/runner_broker.rs:698`, fixed to 41 and `cargo test --locked -p impkeeper-orchestrator --test runner_broker` re-ran 27 passed, 0 failed, exit 0 (test-only literal fix; no production code changed).
-- `scripts/check-commits.sh origin/master..HEAD` — exit 0 (proposal commit only). `scripts/pre-push.sh --base origin/master` — exit 0 in 2 s (commit policy, docs links 1 passed, secret scan no leaks); in Phase 1 it covers only the committed proposal docs because the implementation is uncommitted.
+- `scripts/check-commits.sh origin/master..HEAD` — exit 0 (proposal commit only). `scripts/pre-push.sh --base origin/master` — exit 0 in 2 s (commit policy, docs links 1 passed, secret scan no leaks); in Phase 1 it covered only the committed proposal docs because the implementation was uncommitted then.
 - Sizes: `docs/work-plan/beta-release-ready.md` 2013 bytes (< 2048); WP05 hub 3546 and WP04 hub 3109 bytes (<= 4096).
 
 ### Open limits and deviations (Phase 1)
@@ -113,8 +113,47 @@ Proposal commit `27a5def5` (`docs(wp05): propose FT-01 runner tool-turn loop`) p
 - `cargo test --locked -p impkeeper-orchestrator --test runner_repository_tool --test runner_failover --test headless_runner --test dispatch_authority` — 10, 41, 45 and 14 passed, 0 failed, exit 0 (runner_repository_tool now 10 tests with the fork-family failover test).
 - `cargo test --locked -p impkeeper-cli --test provider_tool_loop` — 10 passed, 0 failed, exit 0.
 - `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0.
-- `scripts/pre-push.sh --base origin/master` runs on the committed implementation range before push; the remote CI run id and the acceptance commit record the final gate state.
+- `scripts/pre-push.sh --base origin/master` ran on the committed implementation range before push; remote CI run `53265516557` is green on `7851717e` (four jobs) and the acceptance gates are recorded under Result below.
 
-## Planned result and gates (acceptance to follow)
+## Result (accepted partial 2027-01-02)
 
-Acceptance wording, implementation commit SHA, review verdict and remote CI run record are added by the later phases.
+Accepted partial 2027-01-02 under the standing owner approval 2026-12-18; fixture/loopback evidence only; batch 24 slice 1 of the self-hosting fast track; implementation `7851717e`, implementation CI run `53265516557` (commit-policy, checks, ui, desktop all success). No live evidence, package closure, Gate exit or beta exit is claimed.
+
+### Review rounds
+
+- Independent review: `approve with fixes` (four findings: fork-family confirmation for blocker 10, gate-order wording, report citation requirement scope, binary-refusal consistency).
+- All four findings fixed in `7851717e` (see "Review fixes and final-tree local gates (Phase 3)" above).
+- Focused read-only re-review: **VERDICT: approve**, all four findings closed; one minor docs-residue note (stale Phase 1 wording) fixed by the acceptance commit.
+
+### Per-item result (accepted partial)
+
+| Item | Status | Open remainder |
+|---|---|---|
+| 1. Runner model loop | accepted partial | one tool dispatch and one continuation turn only; provider routes open (FT-02) |
+| 2. Tool offering and receive | accepted partial | two fixed tools only; no multi-tool list |
+| 3. Repository-confined read tool | accepted partial | one regular UTF-8 file at most 4096 bytes; in-root symlinks followed, hard-link provenance unchecked |
+| 4. Gate order and dispatch journal | accepted partial | binary refusal stays post-dispatch (uncertain/reconciling) |
+| 5. Tool result replay and next turn | accepted partial | plain-text continuation only; no chat path (FT-06) |
+| 6. Checkpoints | accepted partial | repository step-2/step-3 evidence only; no edit or command evidence (FT-04) |
+| 7. Restart and resume phase | accepted partial | `ContinueRepository` replays a retained read only; fork-family handover resume open (FT-03) |
+| 8. Confirmation state passed to waiting | accepted partial | own or family journal row only; failover generalization open (FT-03) |
+| 9. Loopback fixtures and tests | accepted partial | fixture/loopback only; live evidence (FT-07/FT-08) owner-run |
+| 10. Contract version | accepted partial | runner contract 41; `ORCHESTRATOR_CONTRACT_VERSION` 62 unchanged |
+| 11. Scope the honest slice | accepted partial | FT-02 to FT-08, WP closures, Gate exits and live evidence not claimed |
+
+### Acceptance gates on the final tree (docs-only)
+
+- `cargo test --locked -p impkeeper-core --test docs_links` — 1 passed, 0 failed, exit 0.
+- `git diff --check` — exit 0.
+- `scripts/check-commits.sh origin/master..HEAD` — exit 0.
+- Sizes: `docs/work-plan/beta-release-ready.md` 2046 bytes (< 2048); WP05 hub 3652 and WP04 hub 3215 bytes (<= 4096).
+- Implementation gates already recorded above (local gates and Phase 3 gates): fmt, strict clippy, focused tests (runtime 36, `runner_repository_tool` 10, `runner_failover` 41, `headless_runner` 45, `dispatch_authority` 14, `provider_tool_loop` 10, `docs_links` 1), workspace 2106 passed plus `runner_broker` 27 passed after the literal fix, `scripts/pre-push.sh --base origin/master` exit 0.
+- Remote CI: implementation run `53265516557` all four jobs success on `7851717e`.
+
+### Open limits (accepted partial)
+
+- One in-process read-only tool (`read_repository_file`), one regular UTF-8 file at most 4096 bytes inside the canonical project root, at most one dispatch and one continuation provider turn; in-root symlinks are followed, hard-link provenance is not checked, and the binary refusal is post-dispatch (uncertain/reconciling, no content returned, no continuation).
+- Per-tool approval scope and per-tool impact declaration stay open: the fresh attempt keeps its single one-time read approval scope and `read_test_report` impact admission.
+- Fork-family handover resume stays open for FT-03: a fork-family member has no own journal row and returns `resume_binding_mismatch` before a route-B call.
+- No route selection (FT-02), no budget-overrun plumbing or failover generalization (FT-03), no file edits, commands, worktree or Git diff (FT-04), no restart/revocation/ambiguous-effect generalisation (FT-05), no chat path (FT-06).
+- Fixture/loopback evidence only; live provider and live handover evidence (FT-07/FT-08) stay owner-run; no WP closure, Gate C/D exit or beta exit is claimed.

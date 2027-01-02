@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed 2027-01-02 under the standing owner approval for the self-hosting fast track (FT-01, batch 24 slice 1 of 6). Implementation evidence is in the WP05 [records-06](../packages/evidence/WP05/records-06.md) record; acceptance waits for the independent review and CI.
+Accepted partial 2027-01-02 under the standing owner approval for the self-hosting fast track (FT-01, batch 24 slice 1 of 6), fixture/loopback evidence only: implementation `7851717e`, implementation CI run 53265516557 green on all four jobs (commit-policy, checks, ui, desktop); first review `approve with fixes` (four findings), all fixed in `7851717e`, focused re-review approved with all four closed. Evidence: WP05 [records-06](../packages/evidence/WP05/records-06.md).
 
 ## Context
 

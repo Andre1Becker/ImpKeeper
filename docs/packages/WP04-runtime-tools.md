@@ -20,5 +20,5 @@
 - [Real external stdio MCP server path (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 60)](evidence/WP04/records-09.md)
 - [Resident-memory accounting and the OS kill bound (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 61)](evidence/WP04/records-10.md)
 - [Task scope and dispatch gate for browser, dry-run and unbound callers (beta B3 remainder, accepted partial with fixture evidence; orchestrator contract 62)](evidence/WP04/records-11.md)
-- [FT-01 bounded runtime repository read tool loop for the runner (proposed)](evidence/WP05/records-06.md)
+- [FT-01 bounded runtime repository read tool loop for the runner (accepted partial with fixture/loopback evidence; runner contract 41; implementation `7851717e`, CI run 53265516557)](evidence/WP05/records-06.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)
