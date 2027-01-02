@@ -9,7 +9,7 @@ pub mod pool;
 pub mod shell;
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -34,13 +34,40 @@ const TOOL: &str = "read_test_report";
 pub const READ_REPOSITORY_FILE_TOOL: &str = "read_repository_file";
 /// Maximum bytes of one bounded repository-confined read.
 pub const MAX_REPOSITORY_READ_BYTES: usize = 4096;
+/// Largest repository file readable through bounded byte ranges.
+pub const MAX_REPOSITORY_FILE_BYTES: u64 = 262_144;
 /// Maximum length in bytes of one requested relative repository path.
 pub const MAX_REPOSITORY_PATH_CHARS: usize = 160;
+/// Fixed maximum number of repository read calls dispatched in one attempt.
+pub const MAX_REPOSITORY_READ_CALLS: usize = 4;
 /// Maximum tool dispatches and continuation provider turns of one fresh
 /// runner exchange (`run_tool_turn_loop`).
 const MAX_TOOL_TURNS: usize = 1;
 /// Fixed refusal label for a tool call beyond the loop bound.
 pub const TOOL_TURN_LIMIT: &str = "tool_turn_limit";
+/// Fixed refusal of a multi-read loop turn whose accumulated reported usage
+/// reached the fixed token or cost budget before any read or dispatch.
+pub const TOOL_LOOP_BUDGET: &str = "tool_loop_budget";
+/// Fixed refusal of a multi-read loop model turn that carries more than one
+/// tool call. The single-call `run_report`/`run_tool_turn_loop` keep their
+/// `InvalidStream` refusal of a second tool call in one turn.
+pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
+/// Fixed refusal of a `read_test_report` call after a repository read of the
+/// same multi-read attempt was dispatched.
+pub const REPORT_AFTER_READ: &str = "report_after_read";
+/// Fixed fallback refusal when even empty repository content cannot fit the
+/// model-facing tool result bound.
+pub const TOOL_RESULT_TOO_LARGE: &str = "tool_result_too_large";
+/// Fixed per-attempt token budget of the multi-read loop (sum of reported
+/// provider token usage; unreported usage counts zero).
+pub const MAX_TOOL_LOOP_TOKENS: u64 = 16_384;
+/// Fixed per-attempt cost budget of the multi-read loop in micro-units of the
+/// provider-reported cost estimate (unreported cost counts zero).
+pub const MAX_TOOL_LOOP_COST_MICROS: u64 = 50_000;
+/// Largest assistant text per model turn.
+pub const MAX_MODEL_TEXT_BYTES: usize = 4096;
+/// Largest model-facing tool result text of one repository read.
+pub const MAX_TOOL_RESULT_BYTES: usize = 8192;
 /// Fixed refusal labels of the repository-confined read tool.
 pub const READ_PATH_INVALID: &str = "read_path_invalid";
 pub const READ_PATH_OUTSIDE_ROOT: &str = "read_path_outside_root";
@@ -49,6 +76,9 @@ pub const READ_FILE_UNAVAILABLE: &str = "read_file_unavailable";
 pub const READ_NOT_A_FILE: &str = "read_not_a_file";
 pub const READ_FILE_TOO_LARGE: &str = "read_file_too_large";
 pub const READ_FILE_BINARY: &str = "read_file_binary";
+/// Fixed refusal label of a byte range that is out of bounds, too long or
+/// would split a UTF-8 character.
+pub const READ_RANGE_INVALID: &str = "read_range_invalid";
 pub const MAX_REPORT_BYTES: usize = 4096;
 /// Fixed refusal label for a worker that exceeded its CPU or address-space limit.
 pub const RESOURCE_LIMIT_LABEL: &str = "resource_limit_exceeded";
@@ -169,11 +199,32 @@ pub type ContinuationGate<'a> = Box<dyn FnMut() -> Result<(), &'static str> + 'a
 
 /// Result of one bounded repository-confined read: the validated relative
 /// request path and at most `MAX_REPOSITORY_READ_BYTES` bytes of UTF-8 text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `offset` and `truncated` serialize only when non-default, so a full read
+/// keeps the exact `{"path","content"}` shape.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryRead {
     pub path: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// One retained confirmed repository read under its durable per-call ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedRepositoryRead {
+    pub call_id: String,
+    pub read: RepositoryRead,
 }
 
 impl RepositoryRead {
@@ -874,6 +925,10 @@ struct ToolTurn {
 #[serde(deny_unknown_fields)]
 struct FileTarget {
     path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    length: Option<u64>,
 }
 
 enum AcceptedTool {
@@ -919,16 +974,37 @@ impl From<Outcome> for Failure {
     }
 }
 
+/// Accumulated provider-reported usage of one attempt's loop turns.
+#[derive(Debug, Clone, Copy, Default)]
+struct LoopUsage {
+    tokens: u64,
+    cost_micros: u64,
+}
+
+impl LoopUsage {
+    fn add(&mut self, other: LoopUsage) {
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.cost_micros = self.cost_micros.saturating_add(other.cost_micros);
+    }
+
+    /// True once the reported usage reaches either fixed loop budget.
+    fn exhausted(&self) -> bool {
+        self.tokens >= MAX_TOOL_LOOP_TOKENS || self.cost_micros >= MAX_TOOL_LOOP_COST_MICROS
+    }
+}
+
 fn receive(
     stream: impl IntoIterator<Item = NormalizedEvent>,
     cancelled: &impl Fn() -> bool,
     repository_enabled: bool,
-) -> Result<Turn, Failure> {
+    parallel_refusal: bool,
+) -> Result<(Turn, LoopUsage), Failure> {
     let mut text = String::new();
     let mut tool: Option<(AcceptedTool, MessageToolCall)> = None;
     let mut terminal = None;
     let mut fragment_bytes = 0usize;
     let mut structural_events = 0usize;
+    let mut usage = LoopUsage::default();
     for event in stream {
         if cancelled() {
             return Err(Outcome::Cancelled.into());
@@ -948,7 +1024,7 @@ fn receive(
         }
         match event {
             NormalizedEvent::TextDelta { text: part } => {
-                if part.len() > MAX_REPORT_BYTES - text.len() {
+                if part.len() > MAX_MODEL_TEXT_BYTES - text.len() {
                     return Err(Outcome::InvalidStream.into());
                 }
                 text.push_str(&part);
@@ -958,7 +1034,17 @@ fn receive(
                 name,
                 arguments_json,
             } => {
-                if id.is_empty() || id.len() > 128 || tool.is_some() {
+                // In the multi-read loop a model turn with more than one tool
+                // call is refused whole as a fixed parallel-call denial before
+                // any path, gate or read. The single-call loops keep their
+                // existing invalid-stream refusal of a second tool call.
+                if tool.is_some() {
+                    if parallel_refusal {
+                        return Err(Failure::deny(PARALLEL_TOOL_CALLS));
+                    }
+                    return Err(Outcome::InvalidStream.into());
+                }
+                if id.is_empty() || id.len() > 128 {
                     return Err(Outcome::InvalidStream.into());
                 }
                 if name == TOOL {
@@ -1006,27 +1092,53 @@ fn receive(
                     reset_at,
                 }));
             }
-            NormalizedEvent::ReasoningDelta { .. } | NormalizedEvent::Usage { .. } => {}
+            NormalizedEvent::Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens,
+                cost,
+                ..
+            } => {
+                let tokens = total_tokens.unwrap_or_else(|| {
+                    input_tokens
+                        .unwrap_or(0)
+                        .saturating_add(output_tokens.unwrap_or(0))
+                });
+                usage.tokens = usage.tokens.saturating_add(tokens);
+                if let Some(cost) = cost
+                    && cost.amount.is_finite()
+                    && cost.amount > 0.0
+                {
+                    let micros = (cost.amount * 1_000_000.0).ceil();
+                    if micros >= u64::MAX as f64 {
+                        usage.cost_micros = u64::MAX;
+                    } else {
+                        usage.cost_micros = usage.cost_micros.saturating_add(micros as u64);
+                    }
+                }
+            }
+            NormalizedEvent::ReasoningDelta { .. } => {}
         }
     }
     if cancelled() {
         return Err(Outcome::Cancelled.into());
     }
     let reason = terminal.ok_or(Outcome::InvalidStream)??;
-    match (reason.as_str(), tool, text.is_empty()) {
+    let turn = match (reason.as_str(), tool, text.is_empty()) {
         ("tool_use", Some((AcceptedTool::Report(target_project), call)), _) => {
-            Ok(Turn::Tool(ToolCallTurn::Report(ToolTurn {
+            Turn::Tool(ToolCallTurn::Report(ToolTurn {
                 target_project,
                 call,
                 text,
-            })))
+            }))
         }
         ("tool_use", Some((AcceptedTool::Repository, call)), _) => {
-            Ok(Turn::Tool(ToolCallTurn::Repository { call, text }))
+            Turn::Tool(ToolCallTurn::Repository { call, text })
         }
-        ("stop", None, false) => Ok(Turn::Text(text)),
-        _ => Err(Outcome::InvalidStream.into()),
-    }
+        ("stop", None, false) => Turn::Text(text),
+        _ => return Err(Outcome::InvalidStream.into()),
+    };
+    Ok((turn, usage))
 }
 
 /// The instructions of the report loop. The model cannot guess the tool
@@ -1057,6 +1169,24 @@ fn tool_instructions(project_id: &str, repository_enabled: bool) -> Message {
         ));
     }
     message
+}
+
+/// Instructions of the multi-read runner exchange (FT-01b): several bounded
+/// repository reads per attempt while the fixed turn cap is not reached.
+fn multi_read_instructions(project_id: &str) -> Message {
+    Message::new(
+        Role::System,
+        format!(
+            "You answer questions about project \"{project_id}\". You may call the {TOOL} tool \
+             once with the argument \"project\" set to \"{project_id}\" and then answer with only \
+             one JSON object with exactly the keys \"test\", \"file\" and \"line\"; or you may \
+             call the {READ_REPOSITORY_FILE_TOOL} tool up to {MAX_REPOSITORY_READ_CALLS} times, \
+             one call per turn, with the argument \"path\" set to a relative file path inside the \
+             project root and optional \"offset\" and \"length\" byte range arguments (length at \
+             most {MAX_REPOSITORY_READ_BYTES}). After the final tool result arrives, answer in \
+             plain text and call no tool."
+        ),
+    )
 }
 
 /// Instructions of a resumed repository-read continuation turn.
@@ -1093,13 +1223,26 @@ fn report_tool_spec(project_id: &str) -> ToolSpec {
 fn repository_tool_spec() -> ToolSpec {
     ToolSpec {
         name: READ_REPOSITORY_FILE_TOOL.into(),
-        description: "Read one bounded UTF-8 text file inside the project root. Set \"path\" to a relative file path inside the project root.".into(),
+        description: "Read one bounded UTF-8 text file inside the project root, or one bounded byte range of it. Set \"path\" to a relative file path inside the project root and optionally byte \"offset\" (default 0) and \"length\" (default 4096, maximum 4096).".into(),
         schema: json!({
             "type": "object",
-            "properties": {"path": {
-                "type": "string",
-                "description": "A relative file path inside the project root"
-            }},
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "A relative file path inside the project root"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Byte offset of a bounded range read"
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_REPOSITORY_READ_BYTES,
+                    "description": "Byte length of a bounded range read"
+                }
+            },
             "required": ["path"], "additionalProperties": false
         }),
     }
@@ -1123,11 +1266,28 @@ fn valid_repository_path(path: &str) -> bool {
         })
 }
 
+/// One confined regular file with its metadata size.
+struct ConfinedRepositoryFile {
+    path: PathBuf,
+    size: u64,
+}
+
+/// One bounded repository read plan: whether the request asked for a byte
+/// range, and the validated `[offset, offset + length)` bounds.
+struct RepositoryRange {
+    offset: u64,
+    length: u64,
+    ranged: bool,
+}
+
 /// Resolves one requested relative path inside the canonical repository root
 /// without opening or reading the file. Refusals are the fixed labels
 /// `read_path_invalid`, `read_path_outside_root`, `read_file_missing`,
-/// `read_file_unavailable`, `read_not_a_file` and `read_file_too_large`.
-fn confined_repository_path(root: &Path, requested: &str) -> Result<PathBuf, &'static str> {
+/// `read_file_unavailable` and `read_not_a_file`.
+fn confined_repository_path(
+    root: &Path,
+    requested: &str,
+) -> Result<ConfinedRepositoryFile, &'static str> {
     if !valid_repository_path(requested) {
         return Err(READ_PATH_INVALID);
     }
@@ -1152,35 +1312,125 @@ fn confined_repository_path(root: &Path, requested: &str) -> Result<PathBuf, &'s
     if !metadata.is_file() {
         return Err(READ_NOT_A_FILE);
     }
-    if metadata.len() > MAX_REPOSITORY_READ_BYTES as u64 {
-        return Err(READ_FILE_TOO_LARGE);
-    }
-    Ok(canonical)
+    Ok(ConfinedRepositoryFile {
+        path: canonical,
+        size: metadata.len(),
+    })
 }
 
-/// Reads the already confined regular file, bounded to
-/// `MAX_REPOSITORY_READ_BYTES`; NUL or non-UTF-8 content is refused
-/// `read_file_binary`.
+/// Validates the size and byte-range bounds of one confined file before the
+/// dispatch gate without opening it. A plain full read keeps the FT-01 bound
+/// `MAX_REPOSITORY_READ_BYTES` (`read_file_too_large`); a range read accepts
+/// files up to `MAX_REPOSITORY_FILE_BYTES` and refuses an invalid range
+/// `read_range_invalid`.
+fn repository_range(target: &FileTarget, size: u64) -> Result<RepositoryRange, &'static str> {
+    let ranged = target.offset.is_some() || target.length.is_some();
+    if !ranged {
+        if size > MAX_REPOSITORY_READ_BYTES as u64 {
+            return Err(READ_FILE_TOO_LARGE);
+        }
+        return Ok(RepositoryRange {
+            offset: 0,
+            length: size,
+            ranged: false,
+        });
+    }
+    if size > MAX_REPOSITORY_FILE_BYTES {
+        return Err(READ_FILE_TOO_LARGE);
+    }
+    let offset = target.offset.unwrap_or(0);
+    let length = target.length.unwrap_or(MAX_REPOSITORY_READ_BYTES as u64);
+    if length == 0
+        || length > MAX_REPOSITORY_READ_BYTES as u64
+        || offset >= size
+        || offset.checked_add(length).is_none()
+    {
+        return Err(READ_RANGE_INVALID);
+    }
+    Ok(RepositoryRange {
+        offset,
+        length,
+        ranged: true,
+    })
+}
+
+/// Reads the already confined regular file or its bounded byte range and
+/// reports honest `offset`/`truncated` flags; NUL, non-UTF-8 content or a
+/// range splitting a UTF-8 character is refused `read_file_binary`.
 fn read_confined_repository_file(
     canonical: &Path,
     requested: &str,
+    range: &RepositoryRange,
 ) -> Result<RepositoryRead, &'static str> {
-    let file = std::fs::File::open(canonical).map_err(|_| READ_FILE_UNAVAILABLE)?;
+    let mut file = std::fs::File::open(canonical).map_err(|_| READ_FILE_UNAVAILABLE)?;
+    let size = file.metadata().map_err(|_| READ_FILE_UNAVAILABLE)?.len();
     let mut bytes = Vec::new();
-    file.take((MAX_REPOSITORY_READ_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| READ_FILE_UNAVAILABLE)?;
-    if bytes.len() > MAX_REPOSITORY_READ_BYTES {
-        return Err(READ_FILE_TOO_LARGE);
+    if range.ranged {
+        if range.offset >= size {
+            return Err(READ_RANGE_INVALID);
+        }
+        file.seek(SeekFrom::Start(range.offset))
+            .map_err(|_| READ_FILE_UNAVAILABLE)?;
+        file.take(range.length)
+            .read_to_end(&mut bytes)
+            .map_err(|_| READ_FILE_UNAVAILABLE)?;
+    } else {
+        file.take((MAX_REPOSITORY_READ_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| READ_FILE_UNAVAILABLE)?;
+        if bytes.len() > MAX_REPOSITORY_READ_BYTES {
+            return Err(READ_FILE_TOO_LARGE);
+        }
     }
     if bytes.contains(&0) {
         return Err(READ_FILE_BINARY);
     }
     let content = String::from_utf8(bytes).map_err(|_| READ_FILE_BINARY)?;
+    let truncated = range.ranged
+        && (range.offset > 0 || range.offset.saturating_add(content.len() as u64) < size);
     Ok(RepositoryRead {
         path: requested.to_string(),
         content,
+        offset: if range.ranged { range.offset } else { 0 },
+        truncated,
     })
+}
+
+/// Bounds the model-facing tool result text of one repository read to
+/// `MAX_TOOL_RESULT_BYTES`: content that would exceed the bound is shortened
+/// deterministically at a UTF-8 character boundary and marked `truncated`.
+fn fit_tool_result(mut read: RepositoryRead) -> Result<RepositoryRead, &'static str> {
+    let serialized_len = |candidate: &RepositoryRead| {
+        serde_json::to_string(candidate)
+            .map(|text| text.len())
+            .unwrap_or(usize::MAX)
+    };
+    if serialized_len(&read) <= MAX_TOOL_RESULT_BYTES {
+        return Ok(read);
+    }
+    read.truncated = true;
+    let chars: Vec<char> = read.content.chars().collect();
+    let mut empty = read.clone();
+    empty.content.clear();
+    if serialized_len(&empty) > MAX_TOOL_RESULT_BYTES {
+        return Err(TOOL_RESULT_TOO_LARGE);
+    }
+    let mut good = 0usize;
+    let mut bad = chars.len() + 1;
+    while good + 1 < bad {
+        let mid = good + (bad - good) / 2;
+        let candidate = RepositoryRead {
+            content: chars[..mid].iter().collect(),
+            ..read.clone()
+        };
+        if serialized_len(&candidate) <= MAX_TOOL_RESULT_BYTES {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    read.content = chars[..good].iter().collect();
+    Ok(read)
 }
 
 /// The assistant tool call and its `tool` result, in the order providers require.
@@ -1235,7 +1485,16 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
     job: ToolJob,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
-    run_tool_loop(request, policy, controls, None, provider, job, cancelled)
+    run_tool_loop(
+        request,
+        policy,
+        controls,
+        None,
+        MAX_TOOL_TURNS,
+        provider,
+        job,
+        cancelled,
+    )
 }
 
 /// Bounded tool-turn loop of the runner with the additive repository-confined
@@ -1261,47 +1520,104 @@ pub fn run_tool_turn_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         policy,
         controls,
         Some((repository_root, repository_read)),
+        MAX_TOOL_TURNS,
         provider,
         job,
         cancelled,
     )
 }
 
+/// Bounded multi-read tool-turn loop of the runner (FT-01b): the unchanged
+/// `read_test_report` exchange plus up to `MAX_REPOSITORY_READ_CALLS` bounded
+/// repository-confined reads inside `repository_root` under the fixed loop
+/// token/cost budget. Each loop turn refuses `tool_loop_budget` before any
+/// path check, gate, journal row or read once the accumulated reported usage
+/// reaches the budget, and refuses `tool_turn_limit` at the fixed cap. A model
+/// turn with two or more tool calls is refused whole `parallel_tool_calls`,
+/// and a `read_test_report` call after a repository read of the same attempt
+/// is refused `report_after_read`; both before any path check, gate, journal
+/// row or read.
+#[allow(clippy::too_many_arguments)]
+pub fn run_repository_read_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
+    request: ProviderRequest,
+    policy: &PolicyEngine,
+    controls: DispatchControls<'a>,
+    repository_root: &Path,
+    repository_read: RepositoryReadHook<'a>,
+    provider: impl FnMut(&ProviderRequest) -> I,
+    job: ToolJob,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    run_tool_loop(
+        request,
+        policy,
+        controls,
+        Some((repository_root, repository_read)),
+        MAX_REPOSITORY_READ_CALLS,
+        provider,
+        job,
+        cancelled,
+    )
+}
+
+fn offered_tools(project_id: &str, repository_enabled: bool) -> Vec<ToolSpec> {
+    let mut tools = vec![report_tool_spec(project_id)];
+    if repository_enabled {
+        tools.push(repository_tool_spec());
+    }
+    tools
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
     mut request: ProviderRequest,
     policy: &PolicyEngine,
     mut controls: DispatchControls<'a>,
     mut repository: Option<(&Path, RepositoryReadHook<'a>)>,
+    max_turns: usize,
     mut provider: impl FnMut(&ProviderRequest) -> I,
     job: ToolJob,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
     let repository_enabled = repository.is_some();
+    // Only the multi-read loop (turn cap above the single-call cap) refuses a
+    // model turn with two tool calls as a fixed `parallel_tool_calls` denial;
+    // the single-call `run_report`/`run_tool_turn_loop` keep their
+    // `InvalidStream` refusal of a second tool call.
+    let parallel_refusal = max_turns > MAX_TOOL_TURNS;
     let mut events = Vec::new();
     let mut process_lifecycle: Option<(bool, bool)> = None;
     let work = (|| {
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        request.tools = vec![report_tool_spec(&request.project_id)];
-        if repository_enabled {
-            request.tools.push(repository_tool_spec());
-        }
-        request.messages.insert(
-            0,
-            tool_instructions(&request.project_id, repository_enabled),
-        );
+        request.tools = offered_tools(&request.project_id, repository_enabled);
+        let instructions = if repository_enabled && max_turns > 1 {
+            multi_read_instructions(&request.project_id)
+        } else {
+            tool_instructions(&request.project_id, repository_enabled)
+        };
+        request.messages.insert(0, instructions);
         request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
         events.push("provider_started");
-        let mut turn = match receive(provider(&request), &cancelled, repository_enabled)? {
+        let (first_turn, mut used) = receive(
+            provider(&request),
+            &cancelled,
+            repository_enabled,
+            parallel_refusal,
+        )?;
+        let mut turn = match first_turn {
             Turn::Tool(tool) => tool,
             Turn::Text(_) => return Err(Outcome::MissingEvidence.into()),
         };
         let mut dispatches = 0usize;
         loop {
-            if dispatches >= MAX_TOOL_TURNS {
+            if used.exhausted() {
+                return Err(Failure::deny(TOOL_LOOP_BUDGET));
+            }
+            if dispatches >= max_turns {
                 return Err(Failure::deny(TOOL_TURN_LIMIT));
             }
             match turn {
@@ -1310,6 +1626,13 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                     call,
                     text,
                 }) => {
+                    // The one-shot report read keeps slot 1 of the attempt: once
+                    // a repository read of this multi-read attempt was
+                    // dispatched, a report call is refused whole before policy,
+                    // approval, gate, journal row or read.
+                    if dispatches > 0 {
+                        return Err(Failure::deny(REPORT_AFTER_READ));
+                    }
                     let decision = policy.evaluate(&PolicyRequest {
                         profile: Profile::Observer,
                         risk: RiskTier::R0Observe,
@@ -1442,9 +1765,8 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                     let Some((root, hook)) = repository.as_mut() else {
                         return Err(Outcome::InvalidStream.into());
                     };
-                    let path = serde_json::from_value::<FileTarget>(call.arguments.clone())
-                        .map_err(|_| Failure::deny(READ_PATH_INVALID))?
-                        .path;
+                    let target = serde_json::from_value::<FileTarget>(call.arguments.clone())
+                        .map_err(|_| Failure::deny(READ_PATH_INVALID))?;
                     let decision = policy.evaluate(&PolicyRequest {
                         profile: Profile::Observer,
                         risk: RiskTier::R0Observe,
@@ -1463,7 +1785,14 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         }
                         Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
                     }
-                    if let Some(check) = controls.approval.as_ref() {
+                    // The one-time fresh read approval is revalidated and
+                    // consumed on the first dispatch of the attempt; further
+                    // calls of the same bounded attempt loop keep the policy,
+                    // credential, cancellation and dispatch gates without
+                    // re-presenting the consumed approval.
+                    if dispatches == 0
+                        && let Some(check) = controls.approval.as_ref()
+                    {
                         match check
                             .store
                             .revalidate(check.approval_id, check.presented_scope)
@@ -1497,15 +1826,18 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                     if cancelled() {
                         return Err(Outcome::Cancelled.into());
                     }
-                    let canonical = confined_repository_path(root, &path).map_err(Failure::deny)?;
+                    let confined =
+                        confined_repository_path(root, &target.path).map_err(Failure::deny)?;
+                    let range = repository_range(&target, confined.size).map_err(Failure::deny)?;
                     if let Some(gate) = controls.dispatch_gate.as_mut() {
                         match gate() {
                             Ok(()) => events.push("dispatch_gate_allowed"),
                             Err(label) => return Err(Failure::deny(label)),
                         }
                     }
-                    let read =
-                        read_confined_repository_file(&canonical, &path).map_err(Failure::deny)?;
+                    let read = read_confined_repository_file(&confined.path, &target.path, &range)
+                        .map_err(Failure::deny)?;
+                    let read = fit_tool_result(read).map_err(Failure::deny)?;
                     events.push("repository_read");
                     if cancelled() {
                         return Err(Outcome::Cancelled.into());
@@ -1530,11 +1862,22 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                             }
                         }
                     }
-                    request.tools.clear();
-                    push_repository_exchange(&mut request, call, text, &read)?;
                     dispatches += 1;
+                    request.tools = if dispatches < max_turns {
+                        offered_tools(&request.project_id, repository_enabled)
+                    } else {
+                        Vec::new()
+                    };
+                    push_repository_exchange(&mut request, call, text, &read)?;
                     events.push("provider_started");
-                    match receive(provider(&request), &cancelled, repository_enabled)? {
+                    let (next_turn, turn_usage) = receive(
+                        provider(&request),
+                        &cancelled,
+                        repository_enabled,
+                        parallel_refusal,
+                    )?;
+                    used.add(turn_usage);
+                    match next_turn {
                         Turn::Text(answer) => return Ok(answer),
                         Turn::Tool(next) => turn = next,
                     }
@@ -1579,14 +1922,37 @@ pub fn run_report_continuation<I: IntoIterator<Item = NormalizedEvent>>(
     finish_result(work, events, None)
 }
 
-/// Continuation provider turn after a confirmed repository-confined read. It
+/// Continuation provider turn after one confirmed repository-confined read. It
 /// resumes from the retained read result without dispatching or reading
 /// anything: the caller supplies the provider request with the goal only; the
 /// runtime adds the repository instructions and the tool exchange under the
 /// fixed call id `synread01`. The answer must be one non-empty plain-text turn.
 pub fn run_repository_read_continuation<I: IntoIterator<Item = NormalizedEvent>>(
-    mut request: ProviderRequest,
+    request: ProviderRequest,
     read: &RepositoryRead,
+    provider: impl FnMut(&ProviderRequest) -> I,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    run_repository_reads_continuation(
+        request,
+        &[RetainedRepositoryRead {
+            call_id: RESUMED_TOOL_CALL_ID.into(),
+            read: read.clone(),
+        }],
+        provider,
+        cancelled,
+    )
+}
+
+/// Continuation provider turn after confirmed repository-confined reads
+/// (FT-01b). It resumes from the retained reads without dispatching or reading
+/// anything: each read is replayed under its durable call ID as an assistant
+/// `read_repository_file` call and matching `tool_call_id` `Role::Tool`
+/// result in call order, with no tools and a required non-empty plain-text
+/// answer.
+pub fn run_repository_reads_continuation<I: IntoIterator<Item = NormalizedEvent>>(
+    mut request: ProviderRequest,
+    reads: &[RetainedRepositoryRead],
     mut provider: impl FnMut(&ProviderRequest) -> I,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
@@ -1595,21 +1961,40 @@ pub fn run_repository_read_continuation<I: IntoIterator<Item = NormalizedEvent>>
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
+        if reads.is_empty() {
+            return Err(Outcome::InvalidStream.into());
+        }
+        for retained in reads {
+            if retained.call_id.is_empty()
+                || retained.call_id.len() > 128
+                || !retained.call_id.bytes().all(|b| b.is_ascii_alphanumeric())
+                || !retained.read.is_valid()
+            {
+                return Err(Outcome::InvalidStream.into());
+            }
+        }
         request.tools.clear();
         request
             .messages
             .insert(0, repository_instructions(&request.project_id));
-        let call = MessageToolCall {
-            id: RESUMED_TOOL_CALL_ID.into(),
-            name: READ_REPOSITORY_FILE_TOOL.into(),
-            arguments: json!({"path": read.path}),
-        };
-        push_repository_exchange(&mut request, call, String::new(), read)?;
+        for retained in reads {
+            let mut arguments = json!({"path": retained.read.path});
+            if retained.read.offset > 0 {
+                arguments["offset"] = json!(retained.read.offset);
+            }
+            let call = MessageToolCall {
+                id: retained.call_id.clone(),
+                name: READ_REPOSITORY_FILE_TOOL.into(),
+                arguments,
+            };
+            push_repository_exchange(&mut request, call, String::new(), &retained.read)?;
+        }
         request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
         events.push("provider_started");
-        let Turn::Text(text) = receive(provider(&request), &cancelled, false)? else {
+        let (turn, _) = receive(provider(&request), &cancelled, false, false)?;
+        let Turn::Text(text) = turn else {
             return Err(Outcome::InvalidStream.into());
         };
         Ok(text)
@@ -1627,7 +2012,8 @@ fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
     events.push("provider_started");
     // JSON output mode keeps the answer free of code fences and prose.
     request.response_format = ResponseFormat::JsonObject;
-    let Turn::Text(text) = receive(provider(&request), cancelled, false)? else {
+    let (turn, _) = receive(provider(&request), cancelled, false, false)?;
+    let Turn::Text(text) = turn else {
         return Err(Outcome::InvalidStream.into());
     };
     if Citation::parse(text.as_bytes()).as_ref() != Some(report) {
@@ -1785,7 +2171,7 @@ mod turn_bound_tests {
     }
 
     fn outcome(events: Vec<NormalizedEvent>) -> Option<Outcome> {
-        match receive(events, &|| false, false) {
+        match receive(events, &|| false, false, false) {
             Ok(_) => None,
             Err(Failure::Runtime { outcome, .. }) => Some(outcome),
             Err(Failure::Provider { .. }) => Some(Outcome::ProviderFailed),
@@ -2076,6 +2462,7 @@ mod repository_tool_tests {
             Some(RepositoryRead {
                 path: "src/validation.rs".into(),
                 content: "fn rejects_empty_name() {\n}\n".into(),
+                ..Default::default()
             })
         );
         let seen = seen.lock().expect("seen");
@@ -2418,6 +2805,7 @@ mod repository_tool_tests {
         let read = RepositoryRead {
             path: "src/validation.rs".into(),
             content: "fn rejects_empty_name() {}\n".into(),
+            ..Default::default()
         };
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_ref = seen.clone();
@@ -2472,5 +2860,740 @@ mod repository_tool_tests {
         );
         assert_eq!(tool_turn_result.outcome, Outcome::InvalidStream);
         assert!(tool_turn_result.answer.is_none());
+    }
+}
+
+#[cfg(test)]
+mod multi_read_tool_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
+
+    struct TempProject {
+        root: PathBuf,
+    }
+
+    impl TempProject {
+        fn new() -> Self {
+            let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
+            let root =
+                std::env::temp_dir().join(format!("impkeeper-ft01b-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project root");
+            Self { root }
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp parent");
+            }
+            std::fs::write(&path, bytes).expect("temp file");
+            path
+        }
+    }
+
+    impl Drop for TempProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            project_id: "project-a".into(),
+            task_id: "task-1".into(),
+            model_id: "fixture-model".into(),
+            model_version: "1".into(),
+            messages: vec![Message::new(Role::User, "Read repository files")],
+            tools: Vec::new(),
+            response_format: ResponseFormat::Text,
+            modalities: Vec::new(),
+            max_output_tokens: Some(64),
+            stream: true,
+            effort: None,
+            metadata: Default::default(),
+        }
+    }
+
+    fn done(reason: &str) -> NormalizedEvent {
+        NormalizedEvent::Done {
+            stop_reason: reason.into(),
+            provider_request_id: None,
+        }
+    }
+
+    fn usage_event(total: Option<u64>, cost: Option<f64>) -> NormalizedEvent {
+        NormalizedEvent::Usage {
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: total,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            source: impkeeper_providers::contract::UsageSource::Reported,
+            cost: cost.map(|amount| impkeeper_providers::contract::CostEstimate {
+                amount,
+                currency: "USD".into(),
+                source: impkeeper_providers::contract::UsageSource::Reported,
+            }),
+        }
+    }
+
+    fn tool_turn(
+        id: &str,
+        arguments: Value,
+        usage: Option<NormalizedEvent>,
+    ) -> Vec<NormalizedEvent> {
+        let mut events = vec![
+            NormalizedEvent::TextDelta {
+                text: "Reading.".into(),
+            },
+            NormalizedEvent::ToolCall {
+                id: id.into(),
+                name: READ_REPOSITORY_FILE_TOOL.into(),
+                arguments_json: arguments,
+            },
+        ];
+        if let Some(usage) = usage {
+            events.push(usage);
+        }
+        events.push(done("tool_use"));
+        events
+    }
+
+    fn text_turn(text: &str) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::TextDelta { text: text.into() },
+            done("stop"),
+        ]
+    }
+
+    fn controls() -> DispatchControls<'static> {
+        DispatchControls {
+            isolation_required: false,
+            isolation_satisfied: true,
+            approval: None,
+            credential: None,
+            dispatch_gate: None,
+            report_read: None,
+            continuation_gate: None,
+            deadline: None,
+            clock: None,
+        }
+    }
+
+    type ScriptedTurns = Arc<Mutex<VecDeque<Vec<NormalizedEvent>>>>;
+    type SeenRequests = Arc<Mutex<Vec<ProviderRequest>>>;
+
+    fn scripted(turns: Vec<Vec<NormalizedEvent>>) -> (ScriptedTurns, SeenRequests) {
+        (
+            Arc::new(Mutex::new(VecDeque::from(turns))),
+            Arc::new(Mutex::new(Vec::new())),
+        )
+    }
+
+    fn provider(
+        turns: ScriptedTurns,
+        seen: SeenRequests,
+    ) -> impl FnMut(&ProviderRequest) -> Vec<NormalizedEvent> {
+        move |request| {
+            seen.lock().expect("seen").push(request.clone());
+            turns.lock().expect("turns").pop_front().unwrap_or_default()
+        }
+    }
+
+    fn empty_job() -> ToolJob {
+        ToolJob::InProcess(Box::new(|ctx| {
+            ctx.started();
+            None
+        }))
+    }
+
+    #[test]
+    fn multi_read_loop_replays_several_reads_with_matching_call_ids() {
+        let project = TempProject::new();
+        project.write("a.txt", b"alpha\n");
+        project.write("b.txt", b"beta-content\n");
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", json!({"path": "a.txt"}), None),
+            tool_turn("c2", json!({"path": "b.txt"}), None),
+            text_turn("Both files were read."),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let read_record = reads.clone();
+        let mut controls = controls();
+        controls.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |read: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                read_record.lock().expect("reads").push(read.clone());
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(result.answer.as_deref(), Some("Both files were read."));
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
+        let reads = reads.lock().expect("reads");
+        assert_eq!(reads.len(), 2);
+        assert_eq!(reads[0].path, "a.txt");
+        assert_eq!(reads[0].content, "alpha\n");
+        assert_eq!(reads[1].path, "b.txt");
+        assert_eq!(reads[1].content, "beta-content\n");
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 3);
+        for request in seen.iter() {
+            let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, vec![TOOL, READ_REPOSITORY_FILE_TOOL]);
+        }
+        let second = &seen[1];
+        let roles: Vec<Role> = second.messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::Tool]
+        );
+        assert_eq!(second.messages[2].tool_calls[0].id, "c1");
+        assert_eq!(second.messages[3].tool_call_id.as_deref(), Some("c1"));
+        let third = &seen[2];
+        let roles: Vec<Role> = third.messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                Role::System,
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool
+            ]
+        );
+        assert_eq!(third.messages[2].tool_calls[0].id, "c1");
+        assert_eq!(third.messages[3].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(third.messages[4].tool_calls[0].id, "c2");
+        assert_eq!(third.messages[5].tool_call_id.as_deref(), Some("c2"));
+        let payload: RepositoryRead =
+            serde_json::from_str(&third.messages[5].content).expect("second read payload");
+        assert_eq!(payload.content, "beta-content\n");
+        assert!(!payload.truncated);
+    }
+
+    #[test]
+    fn multi_read_loop_turn_cap_refuses_fifth_call_before_dispatch() {
+        let project = TempProject::new();
+        project.write("a.txt", b"alpha\n");
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", json!({"path": "a.txt"}), None),
+            tool_turn("c2", json!({"path": "a.txt"}), None),
+            tool_turn("c3", json!({"path": "a.txt"}), None),
+            tool_turn("c4", json!({"path": "a.txt"}), None),
+            tool_turn("c5", json!({"path": "/etc/passwd"}), None),
+            text_turn("unused"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let mut controls = controls();
+        controls.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(TOOL_TURN_LIMIT));
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(seen.lock().expect("seen").len(), 5);
+        let rendered = serde_json::to_string(&result).expect("result json");
+        assert!(!rendered.contains("alpha"));
+    }
+
+    #[test]
+    fn multi_read_loop_budget_exhaustion_refuses_before_read_with_positive_control() {
+        let project = TempProject::new();
+        project.write("a.txt", b"BUDGET_CANARY_CONTENT");
+        for (label, first_usage) in [
+            ("tokens", usage_event(Some(MAX_TOOL_LOOP_TOKENS), None)),
+            (
+                "cost",
+                usage_event(None, Some(MAX_TOOL_LOOP_COST_MICROS as f64 / 1_000_000.0)),
+            ),
+        ] {
+            let (turns, seen) = scripted(vec![
+                tool_turn("c1", json!({"path": "a.txt"}), Some(first_usage)),
+                tool_turn("c2", json!({"path": "a.txt"}), None),
+                text_turn("unused"),
+            ]);
+            let gate_calls = Arc::new(AtomicU32::new(0));
+            let gate_counter = gate_calls.clone();
+            let hook_calls = Arc::new(AtomicU32::new(0));
+            let hook_counter = hook_calls.clone();
+            let mut controls = controls();
+            controls.dispatch_gate = Some(Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }));
+            let result = run_repository_read_loop(
+                request(),
+                &PolicyEngine::new(),
+                controls,
+                &project.root,
+                Box::new(move |_: &RepositoryRead| {
+                    hook_counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                provider(turns, seen.clone()),
+                empty_job(),
+                || false,
+            );
+            assert_eq!(result.outcome, Outcome::ToolDenied, "{label}");
+            assert_eq!(result.denial_reason, Some(TOOL_LOOP_BUDGET), "{label}");
+            assert_eq!(gate_calls.load(Ordering::SeqCst), 0, "{label}");
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 0, "{label}");
+            assert_eq!(seen.lock().expect("seen").len(), 1, "{label}");
+            assert!(result.answer.is_none(), "{label}");
+            let rendered = serde_json::to_string(&result).expect("result json");
+            assert!(!rendered.contains("BUDGET_CANARY_CONTENT"), "{label}");
+        }
+        // Positive control: usage strictly below both budgets dispatches.
+        let (turns, seen) = scripted(vec![
+            tool_turn(
+                "c1",
+                json!({"path": "a.txt"}),
+                Some(usage_event(Some(MAX_TOOL_LOOP_TOKENS - 1), Some(0.04))),
+            ),
+            text_turn("Read under budget."),
+        ]);
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls(),
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(result.answer.as_deref(), Some("Read under budget."));
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+
+    #[test]
+    fn parallel_tool_calls_refuse_whole_turn_with_zero_effects() {
+        let project = TempProject::new();
+        project.write("a.txt", b"PARALLEL_CANARY_CONTENT");
+        let (turns, seen) = scripted(vec![
+            vec![
+                NormalizedEvent::ToolCall {
+                    id: "c1".into(),
+                    name: READ_REPOSITORY_FILE_TOOL.into(),
+                    arguments_json: json!({"path": "a.txt"}),
+                },
+                NormalizedEvent::ToolCall {
+                    id: "c2".into(),
+                    name: READ_REPOSITORY_FILE_TOOL.into(),
+                    arguments_json: json!({"path": "a.txt"}),
+                },
+                done("tool_use"),
+            ],
+            text_turn("unused"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let mut controls = controls();
+        controls.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(PARALLEL_TOOL_CALLS));
+        assert_eq!(result.events, vec!["provider_started", "tool_denied"]);
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        let rendered = serde_json::to_string(&result).expect("result json");
+        assert!(!rendered.contains("PARALLEL_CANARY_CONTENT"));
+    }
+
+    fn run_one_read(
+        project: &TempProject,
+        arguments: Value,
+    ) -> (
+        RunResult,
+        u32,
+        u32,
+        Option<RepositoryRead>,
+        Vec<ProviderRequest>,
+    ) {
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", arguments, None),
+            text_turn("should not be reached"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let read_slot = Arc::new(Mutex::new(None::<RepositoryRead>));
+        let read_record = read_slot.clone();
+        let mut controls = controls();
+        controls.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |read: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                *read_record.lock().expect("read") = Some(read.clone());
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        let seen = seen.lock().expect("seen").clone();
+        (
+            result,
+            gate_calls.load(Ordering::SeqCst),
+            hook_calls.load(Ordering::SeqCst),
+            read_slot.lock().expect("read").clone(),
+            seen,
+        )
+    }
+
+    #[test]
+    fn bounded_range_reads_respect_bounds_and_honest_flags() {
+        let project = TempProject::new();
+        project.write("big.txt", &vec![b'a'; 5002]);
+        project.write("tiny.txt", b"hello");
+        project.write("multi.txt", "éé".as_bytes());
+        project.write(
+            "huge.txt",
+            &vec![b'a'; (MAX_REPOSITORY_FILE_BYTES + 1) as usize],
+        );
+        // Full read of a file over 4096 bytes stays refused.
+        let (result, gate, hook, _, seen) = run_one_read(&project, json!({"path": "big.txt"}));
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(READ_FILE_TOO_LARGE));
+        assert_eq!(gate, 0);
+        assert_eq!(hook, 0);
+        assert_eq!(seen.len(), 1);
+        // Range of exactly MAX bytes from the start of a 5002-byte file.
+        let (result, gate, hook, read, _) = run_one_read(
+            &project,
+            json!({"path": "big.txt", "offset": 0, "length": MAX_REPOSITORY_READ_BYTES}),
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(gate, 1);
+        assert_eq!(hook, 1);
+        let read = read.expect("read");
+        assert_eq!(read.content.len(), MAX_REPOSITORY_READ_BYTES);
+        assert_eq!(read.offset, 0);
+        assert!(read.truncated);
+        // Tail range from offset 4096 clipped at end of file (5002 bytes).
+        let (_, _, _, read, _) = run_one_read(
+            &project,
+            json!({"path": "big.txt", "offset": 4096, "length": 4096}),
+        );
+        let read = read.expect("tail read");
+        assert_eq!(read.content.len(), 906);
+        assert_eq!(read.offset, 4096);
+        assert!(read.truncated);
+        let payload: Value = serde_json::to_value(&read).expect("payload");
+        assert_eq!(payload["offset"], json!(4096));
+        assert_eq!(payload["truncated"], json!(true));
+        // A range covering the whole small file has no offset or truncation.
+        let (_, _, _, read, _) = run_one_read(
+            &project,
+            json!({"path": "tiny.txt", "offset": 0, "length": 5}),
+        );
+        let read = read.expect("whole range");
+        assert_eq!(read.content, "hello");
+        assert!(!read.truncated);
+        assert_eq!(read.offset, 0);
+        assert_eq!(
+            serde_json::to_string(&read).expect("payload"),
+            r#"{"path":"tiny.txt","content":"hello"}"#
+        );
+        // Invalid ranges refuse before the gate with fixed labels.
+        for (arguments, label) in [
+            (
+                json!({"path": "big.txt", "offset": 0, "length": 0}),
+                READ_RANGE_INVALID,
+            ),
+            (
+                json!({"path": "big.txt", "offset": 0, "length": MAX_REPOSITORY_READ_BYTES + 1}),
+                READ_RANGE_INVALID,
+            ),
+            (
+                json!({"path": "big.txt", "offset": 5002, "length": 1}),
+                READ_RANGE_INVALID,
+            ),
+            (
+                json!({"path": "big.txt", "offset": u64::MAX, "length": 1}),
+                READ_RANGE_INVALID,
+            ),
+            (
+                json!({"path": "huge.txt", "offset": 0, "length": 10}),
+                READ_FILE_TOO_LARGE,
+            ),
+        ] {
+            let (result, gate, hook, _, seen) = run_one_read(&project, arguments.clone());
+            assert_eq!(result.outcome, Outcome::ToolDenied, "{arguments}");
+            assert_eq!(result.denial_reason, Some(label), "{arguments}");
+            assert_eq!(gate, 0, "{arguments}");
+            assert_eq!(hook, 0, "{arguments}");
+            assert_eq!(seen.len(), 1, "{arguments}");
+        }
+        // A range splitting a multi-byte character is refused after the gate.
+        let (result, gate, hook, _, _) = run_one_read(
+            &project,
+            json!({"path": "multi.txt", "offset": 1, "length": 2}),
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(READ_FILE_BINARY));
+        assert_eq!(gate, 1);
+        assert_eq!(hook, 0);
+    }
+
+    #[test]
+    fn tool_result_bound_truncates_at_character_boundary() {
+        let project = TempProject::new();
+        let overhead = serde_json::to_string(&RepositoryRead {
+            path: "n.txt".into(),
+            ..Default::default()
+        })
+        .expect("overhead")
+        .len();
+        let target = MAX_TOOL_RESULT_BYTES - overhead;
+        let mut content = "\n".repeat(target / 2);
+        content.push_str(&"a".repeat(target % 2));
+        assert!(content.len() <= MAX_REPOSITORY_READ_BYTES);
+        let built = RepositoryRead {
+            path: "n.txt".into(),
+            content: content.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&built).expect("built").len(),
+            MAX_TOOL_RESULT_BYTES
+        );
+        project.write("n.txt", content.as_bytes());
+        let (result, gate, hook, read, seen) = run_one_read(&project, json!({"path": "n.txt"}));
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(gate, 1);
+        assert_eq!(hook, 1);
+        let read = read.expect("read at bound");
+        assert_eq!(read.content, content);
+        assert!(!read.truncated);
+        let second = &seen[1];
+        let tool_content = &second.messages[3].content;
+        assert_eq!(tool_content.len(), MAX_TOOL_RESULT_BYTES);
+        // One byte over the bound truncates at a character boundary with the
+        // honest flag, never sending over-bound text to the model.
+        let mut over_content = content.clone();
+        over_content.push('b');
+        project.write("n.txt", over_content.as_bytes());
+        let (result, _, hook, read, seen) = run_one_read(&project, json!({"path": "n.txt"}));
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(hook, 1);
+        let read = read.expect("truncated read");
+        assert!(read.truncated);
+        assert!(read.content.len() < over_content.len());
+        assert!(!read.content.ends_with('b'));
+        let second = &seen[1];
+        let tool_content = &second.messages[3].content;
+        assert!(tool_content.len() <= MAX_TOOL_RESULT_BYTES);
+        let payload: RepositoryRead = serde_json::from_str(tool_content).expect("payload");
+        assert!(payload.truncated);
+        assert_eq!(payload.content, read.content);
+    }
+
+    #[test]
+    fn model_text_bound_accepts_the_bound_and_refuses_bound_plus_one() {
+        let bound = MAX_MODEL_TEXT_BYTES;
+        let ok = vec![
+            NormalizedEvent::TextDelta {
+                text: "a".repeat(bound),
+            },
+            done("stop"),
+        ];
+        match receive(ok, &|| false, false, false) {
+            Ok((Turn::Text(text), _)) => assert_eq!(text.len(), bound),
+            _ => panic!("bound must be accepted"),
+        }
+        let over = vec![
+            NormalizedEvent::TextDelta {
+                text: "a".repeat(bound + 1),
+            },
+            done("stop"),
+        ];
+        match receive(over, &|| false, false, false) {
+            Err(Failure::Runtime {
+                outcome: Outcome::InvalidStream,
+                ..
+            }) => {}
+            _ => panic!("bound+1 must be refused"),
+        }
+    }
+
+    #[test]
+    fn report_call_after_repository_read_refuses_before_policy_or_dispatch() {
+        let project = TempProject::new();
+        project.write("a.txt", b"REPORT_AFTER_READ_CANARY");
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", json!({"path": "a.txt"}), None),
+            vec![
+                NormalizedEvent::ToolCall {
+                    id: "report-1".into(),
+                    name: TOOL.into(),
+                    arguments_json: json!({"project": "project-a"}),
+                },
+                done("tool_use"),
+            ],
+            text_turn("unused"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let report_hook_calls = Arc::new(AtomicU32::new(0));
+        let report_hook_counter = report_hook_calls.clone();
+        let mut controls = controls();
+        controls.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        controls.report_read = Some(Box::new(move |_: &Citation| {
+            report_hook_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(REPORT_AFTER_READ));
+        assert_eq!(
+            result.events,
+            vec![
+                "provider_started",
+                "dispatch_gate_allowed",
+                "repository_read",
+                "repository_read_recorded",
+                "provider_started",
+                "tool_denied",
+            ]
+        );
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(report_hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+        let rendered = serde_json::to_string(&result).expect("result json");
+        assert!(!rendered.contains("REPORT_AFTER_READ_CANARY"));
+    }
+
+    #[test]
+    fn single_call_run_report_keeps_invalid_stream_for_two_tool_calls() {
+        let (turns, seen) = scripted(vec![vec![
+            NormalizedEvent::ToolCall {
+                id: "report-1".into(),
+                name: TOOL.into(),
+                arguments_json: json!({"project": "project-a"}),
+            },
+            NormalizedEvent::ToolCall {
+                id: "report-2".into(),
+                name: TOOL.into(),
+                arguments_json: json!({"project": "project-a"}),
+            },
+            done("tool_use"),
+        ]]);
+        let job_calls = Arc::new(AtomicU32::new(0));
+        let job_counter = job_calls.clone();
+        let result = run_report(
+            request(),
+            &PolicyEngine::new(),
+            controls(),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(move |ctx| {
+                ctx.started();
+                job_counter.fetch_add(1, Ordering::SeqCst);
+                Some(
+                    br#"{"test":"rejects_empty_name","file":"src/validation.rs","line":27}"#
+                        .to_vec(),
+                )
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::InvalidStream);
+        assert!(result.denial_reason.is_none());
+        assert_eq!(result.events, vec!["provider_started", "failed"]);
+        assert_eq!(job_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
     }
 }

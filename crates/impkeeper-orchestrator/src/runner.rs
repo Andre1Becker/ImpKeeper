@@ -42,9 +42,9 @@ use impkeeper_providers::live_transport::LiveHttpsTransport;
 use impkeeper_providers::quota_failover::{RouteCandidate, RouteRequirements};
 use impkeeper_providers::transport::{FixtureHttpTransport, Transport};
 use impkeeper_runtime::{
-    ApprovalCheck, Citation, DispatchControls, Outcome, READ_REPOSITORY_FILE_TOOL, RepositoryRead,
-    RunResult, ToolJob, run_report_continuation, run_repository_read_continuation,
-    run_tool_turn_loop,
+    ApprovalCheck, Citation, DispatchControls, MAX_REPOSITORY_READ_CALLS, Outcome,
+    READ_REPOSITORY_FILE_TOOL, RepositoryRead, RetainedRepositoryRead, RunResult, ToolJob,
+    run_report_continuation, run_repository_read_loop, run_repository_reads_continuation,
 };
 use impkeeper_security::approvals::{
     ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
@@ -74,7 +74,11 @@ mod claim_cancel;
 use claim_cancel::{ClaimCancel, finish_cancelled};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 41;
+pub const RUNNER_CONTRACT_VERSION: u32 = 42;
+/// Fixed number of durable per-call journal slots of one attempt (the fixed
+/// multi-read turn cap): slot 1 uses the attempt read key and durable call ID
+/// `synread01`, slot k uses the key suffix and durable call ID `synreadNN`.
+const MAX_DURABLE_CALLS: u32 = MAX_REPOSITORY_READ_CALLS as u32;
 /// Fixed runner action token for the retained handover context delivered to
 /// the target model (Round 26 compression compatibility, ADR 0200).
 pub const RUNNER_HANDOVER_CONTEXT_ACTION: &str = "handover_context";
@@ -103,12 +107,13 @@ const MAX_IDEM_KEY_CHARS: usize = 256;
 const MAX_PROJECT_ROOT_CHARS: usize = 1024;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 256;
 const TOOL_NAME: &str = "read_test_report";
-/// Which read exchange confirmed the attempt's single durable effect; selects
-/// the step-3 completion checkpoint evidence (report vs repository read).
+/// Which read exchange confirmed the attempt's durable effect; selects the
+/// step-3 completion checkpoint evidence (report vs repository read) and, for
+/// a repository read, the highest confirmed call's durable ID.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfirmedRead {
     Report,
-    Repository,
+    Repository { last_call: u32 },
 }
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
@@ -1004,8 +1009,8 @@ fn outcome_journal_state(
     request: &RunnerRequest<'_>,
     task: &Task,
 ) -> Option<&'static str> {
-    let own = read_idem_key(request, task.attempt);
-    if let Some(state) = journal_state(orch, request.project_id, request.task_id, &own) {
+    let own = attempt_journal_states(orch, request, task.attempt);
+    if let Some(state) = settled_journal_state(&own) {
         return Some(state);
     }
     if task.attempt > 1
@@ -1014,8 +1019,8 @@ fn outcome_journal_state(
             .flatten()
             .is_some()
     {
-        let source = read_idem_key(request, task.attempt - 1);
-        return journal_state(orch, request.project_id, request.task_id, &source);
+        let source = attempt_journal_states(orch, request, task.attempt - 1);
+        return settled_journal_state(&source);
     }
     None
 }
@@ -1034,6 +1039,84 @@ fn read_idem_key(request: &RunnerRequest<'_>, attempt: u32) -> String {
     )
 }
 
+/// Durable per-call ID of the 1-based read call `index` of one attempt:
+/// `synread01`, `synread02`, ... Nine ASCII alphanumerics, the strictest
+/// provider tool-call id format.
+fn durable_call_id(index: u32) -> String {
+    format!("synread{index:02}")
+}
+
+/// 1-based call index of a durable call ID (`synreadNN`); any non-matching ID
+/// falls back to call 1.
+fn durable_call_index(call_id: &str) -> u32 {
+    call_id
+        .strip_prefix("synread")
+        .and_then(|suffix| suffix.parse::<u32>().ok())
+        .filter(|index| *index >= 1)
+        .unwrap_or(1)
+}
+
+/// Per-call journal key of read call `index` of one attempt. Slot 1 keeps the
+/// FT-01 attempt read key; each further call gets its own key suffix so two
+/// calls to the same tool never collide.
+fn read_call_idem_key(request: &RunnerRequest<'_>, attempt: u32, index: u32) -> String {
+    let base = read_idem_key(request, attempt);
+    if index <= 1 {
+        base
+    } else {
+        format!("{base}:{}", durable_call_id(index))
+    }
+}
+
+/// Per-call journal payload of read call `index`: the FT-01 payload for slot 1
+/// and an additive durable `call` field for each further call.
+fn read_call_payload(request: &RunnerRequest<'_>, index: u32) -> Value {
+    if index <= 1 {
+        read_payload(request)
+    } else {
+        json!({
+            "project": request.project_id,
+            "report": request.report,
+            "call": durable_call_id(index),
+        })
+    }
+}
+
+/// Journal states of the existing call slots of one attempt, in call order.
+fn attempt_journal_states(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Vec<&'static str> {
+    let mut states = Vec::new();
+    for index in 1..=MAX_DURABLE_CALLS {
+        let key = read_call_idem_key(request, attempt, index);
+        match orch.database().get_journal(&key) {
+            Ok(entry)
+                if entry.project_id == request.project_id && entry.task_id == request.task_id =>
+            {
+                states.push(entry.state.as_str());
+            }
+            Ok(_) => break,
+            Err(_) => break,
+        }
+    }
+    states
+}
+
+fn settled_journal_state(states: &[&'static str]) -> Option<&'static str> {
+    if states.is_empty() {
+        return None;
+    }
+    if let Some(pending) = states
+        .iter()
+        .find(|state| !matches!(**state, "confirmed" | "reconciled"))
+    {
+        return Some(*pending);
+    }
+    Some(states[0])
+}
+
 /// Durable phase of one claimed task. `Continue` resumes the continuation
 /// provider turn from a confirmed read receipt and its step-2 checkpoint;
 /// `Finalize` only finishes a task whose step-3 completion checkpoint was
@@ -1048,10 +1131,11 @@ enum Phase {
     Continue {
         citation: Citation,
     },
-    /// A confirmed or reconciled repository-confined read receipt resumes the
-    /// continuation provider turn from the retained read only.
+    /// Confirmed or reconciled repository-confined read receipts resume the
+    /// continuation provider turn from the retained reads only, replaying each
+    /// under its durable call ID.
     ContinueRepository {
-        read: RepositoryRead,
+        reads: Vec<RetainedRepositoryRead>,
     },
     Finalize {
         citation: Citation,
@@ -1064,7 +1148,7 @@ enum Phase {
 /// (`ContinueRepository`).
 enum Continuation {
     Report(Citation),
-    Repository(RepositoryRead),
+    Repository(Vec<RetainedRepositoryRead>),
 }
 
 enum ResumeCheck {
@@ -1444,18 +1528,16 @@ fn resume_check(
             .attempt
             .checked_sub(1)
             .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
-        let source_key = read_idem_key(request, source_attempt);
-        let entry = match orch.database().get_journal(&source_key) {
-            Ok(entry) => entry,
-            Err(_) => return Err(RunnerError::InvalidInput("resume_binding_mismatch")),
-        };
-        if entry.project_id != request.project_id || entry.task_id != request.task_id {
-            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
-        }
-        if !matches!(
-            entry.state,
-            JournalState::Confirmed | JournalState::Reconciled
-        ) {
+        let entries = attempt_entries(orch, request, source_attempt)
+            .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+        if entries.is_empty()
+            || entries.iter().any(|(_, _, entry)| {
+                !matches!(
+                    entry.state,
+                    JournalState::Confirmed | JournalState::Reconciled
+                )
+            })
+        {
             return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
         }
         let latest = orch
@@ -1468,67 +1550,103 @@ fn resume_check(
         if latest.version < handover.checkpoint_version {
             return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
         }
-        let phase = resume_phase(&entry, request, orch)?;
+        let phase = resume_phase(&entries, request, orch)?;
         return Ok(ResumeCheck::Phase(phase));
     }
-    let idem_key = read_idem_key(request, task.attempt);
-    let entry = match orch.database().get_journal(&idem_key) {
-        Ok(entry) => entry,
-        Err(StorageError::JournalNotFound { .. }) => {
-            return Ok(ResumeCheck::Phase(fork_phase(request, orch)?));
-        }
-        Err(err) => return Err(RunnerError::Storage(err)),
-    };
-    if entry.project_id != request.project_id || entry.task_id != request.task_id {
-        return Err(RunnerError::Storage(StorageError::JournalConflict {
-            idem_key,
+    let entries = attempt_entries(orch, request, task.attempt)?;
+    if entries.is_empty() {
+        return Ok(ResumeCheck::Phase(fork_phase(request, orch)?));
+    }
+    if let Some((_, key, _)) = entries
+        .iter()
+        .find(|(_, _, entry)| matches!(entry.state, JournalState::Dispatched))
+    {
+        return Ok(ResumeCheck::Phase(Phase::ReconcileUnconfirmed {
+            idem_key: key.clone(),
         }));
     }
-    match entry.state {
-        JournalState::Confirmed | JournalState::Reconciled => {
-            let phase = resume_phase(&entry, request, orch)?;
-            Ok(ResumeCheck::Phase(phase))
-        }
-        JournalState::Dispatched => {
-            Ok(ResumeCheck::Phase(Phase::ReconcileUnconfirmed { idem_key }))
-        }
-        JournalState::Uncertain => {
-            let task = if task.status != TaskStatus::Reconciling {
-                orch.database_mut().require_reconciliation(
-                    request.project_id,
-                    request.task_id,
-                    task.version,
-                    "reconciliation_required",
-                    clock,
-                    redactor,
-                )?
-            } else {
-                task.clone()
-            };
-            Ok(ResumeCheck::Outcome(reconciliation_outcome(
-                request,
-                &task,
-                "uncertain",
-            )))
-        }
-        JournalState::Prepared => {
+    if entries
+        .iter()
+        .any(|(_, _, entry)| matches!(entry.state, JournalState::Uncertain))
+    {
+        let task = if task.status != TaskStatus::Reconciling {
+            orch.database_mut().require_reconciliation(
+                request.project_id,
+                request.task_id,
+                task.version,
+                "reconciliation_required",
+                clock,
+                redactor,
+            )?
+        } else {
+            task.clone()
+        };
+        return Ok(ResumeCheck::Outcome(reconciliation_outcome(
+            request,
+            &task,
+            "uncertain",
+        )));
+    }
+    if let Some((_, _, entry)) = entries.iter().find(|(_, _, entry)| {
+        matches!(
+            entry.state,
+            JournalState::Rejected | JournalState::Compensated
+        )
+    }) {
+        let mut out = RunnerOutcome::base(request);
+        out.outcome = "failed";
+        out.reason = Some("journal_conflict".to_string());
+        out.status = Some(task.status.as_str().to_string());
+        out.task_version = Some(task.version);
+        out.journal_state = Some(entry.state.as_str());
+        return Ok(ResumeCheck::Outcome(out));
+    }
+    if entries
+        .iter()
+        .any(|(_, _, entry)| matches!(entry.state, JournalState::Prepared))
+    {
+        for (index, _, entry) in &entries {
             if entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
                 || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+                || (*index >= 2
+                    && entry.payload.get("call").and_then(Value::as_str)
+                        != Some(durable_call_id(*index).as_str()))
             {
                 return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
             }
-            Ok(ResumeCheck::Phase(Phase::Fresh))
         }
-        JournalState::Rejected | JournalState::Compensated => {
-            let mut out = RunnerOutcome::base(request);
-            out.outcome = "failed";
-            out.reason = Some("journal_conflict".to_string());
-            out.status = Some(task.status.as_str().to_string());
-            out.task_version = Some(task.version);
-            out.journal_state = Some(entry.state.as_str());
-            Ok(ResumeCheck::Outcome(out))
+        return Ok(ResumeCheck::Phase(Phase::Fresh));
+    }
+    let phase = resume_phase(&entries, request, orch)?;
+    Ok(ResumeCheck::Phase(phase))
+}
+
+type AttemptEntries = Vec<(u32, String, JournalEntry)>;
+
+/// Existing per-call journal rows of one attempt in call order; stops at the
+/// first missing call slot of the contiguous call sequence.
+fn attempt_entries(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Result<AttemptEntries, RunnerError> {
+    let mut entries = Vec::new();
+    for index in 1..=MAX_DURABLE_CALLS {
+        let key = read_call_idem_key(request, attempt, index);
+        match orch.database().get_journal(&key) {
+            Ok(entry) => {
+                if entry.project_id != request.project_id || entry.task_id != request.task_id {
+                    return Err(RunnerError::Storage(StorageError::JournalConflict {
+                        idem_key: key,
+                    }));
+                }
+                entries.push((index, key, entry));
+            }
+            Err(StorageError::JournalNotFound { .. }) => break,
+            Err(err) => return Err(RunnerError::Storage(err)),
         }
     }
+    Ok(entries)
 }
 
 fn reconciliation_outcome(
@@ -1575,6 +1693,9 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
             .is_some_and(|items| {
                 items.iter().any(|item| item == "repository_read")
                     && items.iter().any(|item| item == "path_confined")
+                    && items
+                        .iter()
+                        .any(|item| item == &Value::String(durable_call_id(1)))
             });
         if !progress_ok {
             return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
@@ -1582,7 +1703,12 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
         if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
             return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
         }
-        return Ok(Phase::ContinueRepository { read });
+        return Ok(Phase::ContinueRepository {
+            reads: vec![RetainedRepositoryRead {
+                call_id: durable_call_id(1),
+                read,
+            }],
+        });
     }
     let citation = receipt
         .get("report")
@@ -1606,18 +1732,18 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
     })
 }
 
-/// Durable confirmation state of this attempt's read effect. A fork-family
-/// member has no own journal row: its read effect was confirmed or reconciled
-/// by another family member and resolved through the family receipt
-/// (ADR 0179), so that receipt is an equally durable confirmation.
-fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, idem_key: &str) -> bool {
-    let own = orch.database().get_journal(idem_key).is_ok_and(|entry| {
-        entry.project_id == request.project_id
-            && entry.task_id == request.task_id
-            && matches!(
-                entry.state,
-                JournalState::Confirmed | JournalState::Reconciled
-            )
+/// Durable confirmation state of this attempt's read effects: any confirmed or
+/// reconciled call row of the attempt counts. A fork-family member has no own
+/// journal rows: its read effect was confirmed or reconciled by another family
+/// member and resolved through the family receipt (ADR 0179), so that receipt
+/// is an equally durable confirmation.
+fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, attempt: u32) -> bool {
+    let entries = attempt_entries(orch, request, attempt).unwrap_or_default();
+    let own = entries.iter().any(|(_, _, entry)| {
+        matches!(
+            entry.state,
+            JournalState::Confirmed | JournalState::Reconciled
+        )
     });
     own || orch
         .database()
@@ -1629,81 +1755,105 @@ fn read_payload(request: &RunnerRequest<'_>) -> Value {
     json!({"project": request.project_id, "report": request.report})
 }
 
-/// Validates a confirmed read receipt and the retained checkpoint against the
-/// request. Any mismatch fails closed before a claim.
+/// Validates the confirmed read receipts of one attempt (or handover source
+/// attempt) and the retained checkpoint against the request. Any mismatch
+/// fails closed before a claim.
 fn resume_phase(
-    entry: &JournalEntry,
+    entries: &AttemptEntries,
     request: &RunnerRequest<'_>,
     orch: &Orchestrator,
 ) -> Result<Phase, RunnerError> {
-    if entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
-        || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
-    {
+    if entries.is_empty() {
         return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
     }
-    let Some(receipt) = entry.receipt.as_ref() else {
-        return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
-    };
-    if let Some(read_value) = receipt.get("repository_read") {
-        let read: RepositoryRead = serde_json::from_value(read_value.clone())
-            .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
-        if !read.is_valid() {
+    let mut reads = Vec::new();
+    let mut report_citation = None;
+    for (index, _, entry) in entries {
+        if entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
+            || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+            || (*index >= 2
+                && entry.payload.get("call").and_then(Value::as_str)
+                    != Some(durable_call_id(*index).as_str()))
+        {
             return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
         }
-        let checkpoint = orch
-            .database()
-            .latest_checkpoint_version(request.project_id, request.task_id)?
-            .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+        let Some(receipt) = entry.receipt.as_ref() else {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        };
+        if let Some(read_value) = receipt.get("repository_read") {
+            let read: RepositoryRead = serde_json::from_value(read_value.clone())
+                .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+            if !read.is_valid() {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            reads.push(RetainedRepositoryRead {
+                call_id: durable_call_id(*index),
+                read,
+            });
+        } else if let Some(receipt_report) = receipt.get("report") {
+            if *index != 1 || report_citation.is_some() {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            let bytes = serde_json::to_vec(receipt_report)
+                .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+            report_citation = Some(
+                Citation::parse(&bytes)
+                    .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?,
+            );
+        } else {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+    }
+    let checkpoint = orch
+        .database()
+        .latest_checkpoint_version(request.project_id, request.task_id)?
+        .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+    if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+        return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+    }
+    if let Some(citation) = report_citation {
+        if !reads.is_empty() {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
         let progress_ok = checkpoint
             .state
             .get("progress")
             .and_then(Value::as_array)
             .is_some_and(|items| {
-                items.iter().any(|item| item == "repository_read")
-                    && items.iter().any(|item| item == "path_confined")
+                items.iter().any(|item| item == "report_read")
+                    && items.iter().any(|item| item == "citation_verified")
             });
         if !progress_ok {
             return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
         }
-        if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
-            return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
-        }
         return match checkpoint.step {
-            2 | 3 => Ok(Phase::ContinueRepository { read }),
+            2 => Ok(Phase::Continue { citation }),
+            3 => Ok(Phase::Finalize {
+                citation,
+                checkpoint_version: checkpoint.version,
+            }),
             _ => Err(RunnerError::InvalidInput("resume_checkpoint_missing")),
         };
     }
-    let Some(receipt_report) = receipt.get("report") else {
+    let Some(last_index) = entries.last().map(|(index, _, _)| *index) else {
         return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
     };
-    let bytes = serde_json::to_vec(receipt_report)
-        .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
-    let citation =
-        Citation::parse(&bytes).ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
-    let checkpoint = orch
-        .database()
-        .latest_checkpoint_version(request.project_id, request.task_id)?
-        .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
     let progress_ok = checkpoint
         .state
         .get("progress")
         .and_then(Value::as_array)
         .is_some_and(|items| {
-            items.iter().any(|item| item == "report_read")
-                && items.iter().any(|item| item == "citation_verified")
+            items.iter().any(|item| item == "repository_read")
+                && items.iter().any(|item| item == "path_confined")
+                && items
+                    .iter()
+                    .any(|item| item == &Value::String(durable_call_id(last_index)))
         });
     if !progress_ok {
         return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
     }
-    if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
-        return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
-    }
     match checkpoint.step {
-        2 => Ok(Phase::Continue { citation }),
-        3 => Ok(Phase::Finalize {
-            citation,
-            checkpoint_version: checkpoint.version,
-        }),
+        2 | 3 => Ok(Phase::ContinueRepository { reads }),
         _ => Err(RunnerError::InvalidInput("resume_checkpoint_missing")),
     }
 }
@@ -2054,14 +2204,14 @@ fn run_claimed(
             failover_scheduled,
             claimed,
         ),
-        Phase::ContinueRepository { read } => run_continuation_phase(
+        Phase::ContinueRepository { reads } => run_continuation_phase(
             orch,
             request,
             clock,
             redactor,
             proof,
             idem_key,
-            Continuation::Repository(read),
+            Continuation::Repository(reads),
             out,
             failover_scheduled,
             claimed,
@@ -2201,7 +2351,6 @@ fn run_fresh(
     shared_approvals: Option<&ApprovalStore>,
     claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
-    let effect_id = idem_key.clone();
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_FRESH_STEPS, None)? {
         return block_at_safe_point(
             orch,
@@ -2396,13 +2545,15 @@ fn run_fresh(
     let dispatched = Cell::new(false);
     let confirmed = Cell::new(false);
     let repository_confirmed = Cell::new(false);
+    let calls = Cell::new(0u32);
+    let current_call = Cell::new(0u32);
+    let dispatched_unconfirmed = Cell::new(false);
     let gate_failure: Cell<Option<&'static str>> = Cell::new(None);
     let route_refusal: Cell<Option<&'static str>> = Cell::new(None);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
     let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
-    let payload = read_payload(request);
     let deadline = request
         .tool_deadline_seconds
         .map(|seconds| clock.now_unix_seconds() + i64::from(seconds));
@@ -2412,9 +2563,8 @@ fn run_fresh(
     let task_id = request.task_id;
     let goal = request.goal;
     let lease_seconds = request.lease_seconds;
+    let attempt_number = claimed.attempt.attempt_number;
     let idem_key_ref = idem_key.as_str();
-    let effect_id_ref = effect_id.as_str();
-    let payload_ref = &payload;
     let approval_id_ref = approval_id.as_str();
     let gate_clock = clock.clone();
     let orch_cell = RefCell::new(&mut *orch);
@@ -2471,6 +2621,9 @@ fn run_fresh(
     let dispatched_ref = &dispatched;
     let confirmed_ref = &confirmed;
     let repository_confirmed_ref = &repository_confirmed;
+    let calls_ref = &calls;
+    let current_call_ref = &current_call;
+    let dispatched_unconfirmed_ref = &dispatched_unconfirmed;
     let gate_failure_ref = &gate_failure;
     let saved_checkpoints_ref = &saved_checkpoints;
     let saved_checkpoint_version_ref = &saved_checkpoint_version;
@@ -2508,16 +2661,19 @@ fn run_fresh(
                 gate_failure_ref.set(Some("lease_lost"));
                 return Err("lease_lost");
             }
-            if redaction_would_change(redactor, payload_ref) {
+            let call_index = calls_ref.get() + 1;
+            let call_payload = read_call_payload(request, call_index);
+            if redaction_would_change(redactor, &call_payload) {
                 gate_failure_ref.set(Some("redaction_failed"));
                 return Err("redaction_failed");
             }
+            let call_key = read_call_idem_key(request, attempt_number, call_index);
             let effect = NewEffect {
                 project_id,
                 task_id,
-                idem_key: idem_key_ref,
-                effect_id: effect_id_ref,
-                payload: payload_ref,
+                idem_key: &call_key,
+                effect_id: &call_key,
+                payload: &call_payload,
             };
             if orch
                 .database_mut()
@@ -2527,13 +2683,17 @@ fn run_fresh(
                 gate_failure_ref.set(Some("journal_prepare_failed"));
                 return Err("journal_prepare_failed");
             }
-            match orch.database_mut().try_mark_dispatched(
-                idem_key_ref,
-                gate_clock.as_ref(),
-                redactor,
-            ) {
+            match orch
+                .database_mut()
+                .try_mark_dispatched(&call_key, gate_clock.as_ref(), redactor)
+            {
                 Ok(Some(_)) => {
                     dispatched_ref.set(true);
+                    dispatched_unconfirmed_ref.set(true);
+                    calls_ref.set(call_index);
+                    // The current call index only advances once dispatch is
+                    // claimed, so an outcome key never names an absent slot.
+                    current_call_ref.set(call_index);
                     Ok(())
                 }
                 Ok(None) => {
@@ -2616,9 +2776,12 @@ fn run_fresh(
             if redaction_would_change(redactor, &receipt) {
                 return Err("redaction_failed");
             }
+            let call_index = current_call_ref.get().max(1);
+            let call_key = read_call_idem_key(request, attempt_number, call_index);
+            let call_id = durable_call_id(call_index);
             let mut draft =
                 CheckpointDraft::minimal(2, goal, "answer from the confined repository read");
-            draft.progress = vec!["repository_read".into(), "path_confined".into()];
+            draft.progress = vec!["repository_read".into(), "path_confined".into(), call_id];
             draft.verification = vec!["path_confined".into()];
             draft.external_effects = vec![READ_REPOSITORY_FILE_TOOL.into()];
             match orch.checkpoint(project_id, task_id, &draft, gate_clock.as_ref(), redactor) {
@@ -2629,7 +2792,7 @@ fn run_fresh(
                 Err(_) => return Err("checkpoint_failed"),
             }
             match orch.database_mut().confirm_effect(
-                idem_key_ref,
+                &call_key,
                 &receipt,
                 gate_clock.as_ref(),
                 redactor,
@@ -2637,6 +2800,7 @@ fn run_fresh(
                 Ok(_) => {
                     confirmed_ref.set(true);
                     repository_confirmed_ref.set(true);
+                    dispatched_unconfirmed_ref.set(false);
                     Ok(())
                 }
                 Err(_) => Err("journal_confirm_failed"),
@@ -2690,7 +2854,7 @@ fn run_fresh(
         active,
         vec![Message::new(Role::User, request.goal)],
     );
-    let result = run_tool_turn_loop(
+    let result = run_repository_read_loop(
         initial_request,
         &policy,
         controls,
@@ -2701,6 +2865,7 @@ fn run_fresh(
         || false,
     );
 
+    let outcome_key = read_call_idem_key(request, attempt_number, current_call.get().max(1));
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
     out.usage_unrecorded_label = usage_unrecorded_label.get();
@@ -2710,11 +2875,27 @@ fn run_fresh(
 
     if let Some(stop) = cancel.stop() {
         return finish_cancelled(
-            orch, request, stop, claimed, clock, redactor, &idem_key, out,
+            orch,
+            request,
+            stop,
+            claimed,
+            clock,
+            redactor,
+            &outcome_key,
+            out,
         );
     }
     if let Some(label) = route_refusal.get() {
-        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
+        return finish_failed(
+            orch,
+            request,
+            label,
+            proof,
+            out,
+            clock,
+            redactor,
+            &outcome_key,
+        );
     }
 
     if result.outcome == Outcome::HookFailed {
@@ -2727,7 +2908,7 @@ fn run_fresh(
                 Some(claimed),
                 clock,
                 redactor,
-                &idem_key,
+                &outcome_key,
                 out,
             );
         }
@@ -2735,7 +2916,7 @@ fn run_fresh(
         out.reason = Some(label.to_string());
         out.status = outcome_status(orch, request.project_id, request.task_id);
         out.task_version = Some(task_version(orch, request)?);
-        out.journal_state = journal_state(orch, request.project_id, request.task_id, &idem_key);
+        out.journal_state = journal_state(orch, request.project_id, request.task_id, &outcome_key);
         return Ok(out);
     }
 
@@ -2748,7 +2929,7 @@ fn run_fresh(
             out,
             clock.as_ref(),
             redactor,
-            &idem_key,
+            &outcome_key,
         );
     }
 
@@ -2762,7 +2943,7 @@ fn run_fresh(
                 out,
                 clock,
                 redactor,
-                &idem_key,
+                &outcome_key,
             );
         };
         if redaction_would_change(redactor, &json!({"answer": answer})) {
@@ -2774,11 +2955,13 @@ fn run_fresh(
                 out,
                 clock,
                 redactor,
-                &idem_key,
+                &outcome_key,
             );
         }
         let confirmed_read = if repository_confirmed.get() {
-            ConfirmedRead::Repository
+            ConfirmedRead::Repository {
+                last_call: current_call.get().max(1),
+            }
         } else {
             ConfirmedRead::Report
         };
@@ -2786,7 +2969,7 @@ fn run_fresh(
             orch,
             request,
             answer,
-            &idem_key,
+            &outcome_key,
             proof,
             out,
             clock,
@@ -2802,7 +2985,7 @@ fn run_fresh(
                 .provider_error
                 .map(ErrorKind::as_str)
                 .unwrap_or("provider");
-            return finish_uncertain(orch, request, detail, out, clock, redactor, &idem_key);
+            return finish_uncertain(orch, request, detail, out, clock, redactor, &outcome_key);
         }
         return finish_waiting(
             orch,
@@ -2810,7 +2993,7 @@ fn run_fresh(
             clock,
             redactor,
             &result,
-            &idem_key,
+            &outcome_key,
             out,
             proof,
             active,
@@ -2833,7 +3016,7 @@ fn run_fresh(
                 .emergency_start_block(request.project_id, request.task_id)?
                 .unwrap_or("approval_invalidated");
         }
-        if is_safe_point_refusal(label) && !dispatched.get() {
+        if is_safe_point_refusal(label) && !dispatched_unconfirmed.get() {
             return block_at_safe_point(
                 orch,
                 request,
@@ -2841,12 +3024,12 @@ fn run_fresh(
                 Some(claimed),
                 clock,
                 redactor,
-                &idem_key,
+                &outcome_key,
                 out,
             );
         }
         if label == "journal_conflict"
-            && let Ok(entry) = orch.database().get_journal(&idem_key)
+            && let Ok(entry) = orch.database().get_journal(&outcome_key)
             && entry.project_id == request.project_id
             && entry.task_id == request.task_id
             && matches!(
@@ -2854,12 +3037,21 @@ fn run_fresh(
                 JournalState::Dispatched | JournalState::Uncertain
             )
         {
-            return finish_uncertain(orch, request, label, out, clock, redactor, &idem_key);
+            return finish_uncertain(orch, request, label, out, clock, redactor, &outcome_key);
         }
-        if dispatched.get() && !confirmed.get() {
-            return finish_uncertain(orch, request, label, out, clock, redactor, &idem_key);
+        if dispatched_unconfirmed.get() {
+            return finish_uncertain(orch, request, label, out, clock, redactor, &outcome_key);
         }
-        return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
+        return finish_failed(
+            orch,
+            request,
+            label,
+            proof,
+            out,
+            clock,
+            redactor,
+            &outcome_key,
+        );
     }
 
     let failure_label = failure_label(&result, provider_failure_label.get());
@@ -2872,10 +3064,10 @@ fn run_fresh(
             out,
             clock,
             redactor,
-            &idem_key,
+            &outcome_key,
         );
     }
-    if dispatched.get() {
+    if dispatched_unconfirmed.get() {
         return finish_uncertain(
             orch,
             request,
@@ -2883,7 +3075,7 @@ fn run_fresh(
             out,
             clock,
             redactor,
-            &idem_key,
+            &outcome_key,
         );
     }
     finish_failed(
@@ -2894,7 +3086,7 @@ fn run_fresh(
         out,
         clock,
         redactor,
-        &idem_key,
+        &outcome_key,
     )
 }
 
@@ -3045,10 +3237,15 @@ fn run_continue(
     failover_scheduled: &Cell<bool>,
     claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
-    let confirmed = journal_confirmed(orch, request, &idem_key);
+    let confirmed = journal_confirmed(orch, request, claimed.task.attempt);
     let confirmed_read = match &continuation {
         Continuation::Report(_) => ConfirmedRead::Report,
-        Continuation::Repository(_) => ConfirmedRead::Repository,
+        Continuation::Repository(reads) => ConfirmedRead::Repository {
+            last_call: reads
+                .last()
+                .map(|retained| durable_call_index(&retained.call_id))
+                .unwrap_or(1),
+        },
     };
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_CONTINUE_STEPS, None)? {
         return block_at_safe_point(
@@ -3174,8 +3371,8 @@ fn run_continue(
         Continuation::Report(citation) => {
             run_report_continuation(request_message, citation, provider, || false)
         }
-        Continuation::Repository(read) => {
-            run_repository_read_continuation(request_message, read, provider, || false)
+        Continuation::Repository(reads) => {
+            run_repository_reads_continuation(request_message, reads, provider, || false)
         }
     };
     out.provider_turns = provider_turns.get();
@@ -3981,8 +4178,12 @@ fn finish_completed(
             draft.verification = vec!["citation_verified".into()];
             draft.external_effects = vec![TOOL_NAME.into()];
         }
-        ConfirmedRead::Repository => {
-            draft.progress = vec!["repository_read".into(), "path_confined".into()];
+        ConfirmedRead::Repository { last_call } => {
+            draft.progress = vec![
+                "repository_read".into(),
+                "path_confined".into(),
+                durable_call_id(last_call),
+            ];
             draft.verification = vec!["path_confined".into()];
             draft.external_effects = vec![READ_REPOSITORY_FILE_TOOL.into()];
         }

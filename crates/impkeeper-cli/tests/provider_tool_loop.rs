@@ -420,7 +420,16 @@ fn run_cli_repository_read_tool_turn_completes_over_loopback_fixture() {
         .collect();
     assert_eq!(tools, vec!["read_test_report", "read_repository_file"]);
     let second = requests[1].body_json().expect("second request body");
-    assert!(second.get("tools").is_none());
+    let second_tools: Vec<&str> = second["tools"]
+        .as_array()
+        .expect("re-offered tools")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(
+        second_tools,
+        vec!["read_test_report", "read_repository_file"]
+    );
     let messages = second["messages"].as_array().expect("messages");
     let last = messages.last().expect("last message");
     assert_eq!(last["role"], "tool");
@@ -428,4 +437,108 @@ fn run_cli_repository_read_tool_turn_completes_over_loopback_fixture() {
     let content = last["content"].as_str().expect("tool content");
     assert!(content.contains("rejects_empty_name"));
     assert!(content.contains("src/validation.rs"));
+}
+
+fn cli_repository_tool_turn_json(id: &str, arguments: Value) -> Vec<u8> {
+    let text = json!({
+        "id": "ft01b-tool-turn",
+        "choices": [{"delta": {"content": "I will read the file."}}]
+    });
+    let call = json!({
+        "id": "ft01b-tool-turn",
+        "choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "id": id,
+            "function": {
+                "name": "read_repository_file",
+                "arguments": arguments.to_string(),
+            }
+        }]}}]
+    });
+    let finish = json!({"choices": [{"finish_reason": "tool_calls"}]});
+    format!("data: {text}\n\ndata: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n").into_bytes()
+}
+
+/// Real `impkeeper run` process over the plain loopback fixture route: two
+/// repository-confined reads in one attempt (the same tool twice, the second a
+/// bounded byte range) drive later provider turns to the final answer
+/// (FT-01b fixture evidence).
+#[test]
+fn run_cli_multi_read_tool_turn_completes_over_loopback_fixture() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join(PROJECT);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mvp/project-a");
+    for file in ["reports/test-report.json", "src/validation.rs"] {
+        let target = root.join(file);
+        fs::create_dir_all(target.parent().expect("parent")).expect("project dir");
+        fs::copy(fixture.join(file), target).expect("project file");
+    }
+    let source = fs::read_to_string(root.join("src/validation.rs")).expect("source file");
+    let head: String = source.chars().take(10).collect();
+    let head_bytes = head.len();
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(cli_repository_tool_turn_json(
+            "ft01read1",
+            json!({"path": "src/validation.rs"}),
+        )),
+        FixtureResponse::sse(cli_repository_tool_turn_json(
+            "ft01read2",
+            json!({"path": "src/validation.rs", "offset": 0, "length": head_bytes}),
+        )),
+        FixtureResponse::sse(cli_text_turn(CLI_REPOSITORY_ANSWER)),
+    ]);
+    let db = dir.path().join("orchestrator.sqlite");
+    support::activation::activate_db(&db);
+    let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .args(["run", "--project", PROJECT, "--task", TASK, "--goal", GOAL])
+        .args(["--report", "reports/test-report.json", "--approve-read"])
+        .args(["--max-output-tokens", "1024"])
+        .arg("--db")
+        .arg(&db)
+        .arg("--project-root")
+        .arg(&root)
+        .arg("--base-url")
+        .arg(server.base_url())
+        .args(["--model", "fixture-model", "--model-version", "1"])
+        .output()
+        .expect("launch impkeeper");
+    assert!(
+        output.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let outcome: Value = serde_json::from_slice(&output.stdout).expect("outcome JSON");
+    assert_eq!(outcome["outcome"], "completed");
+    assert_eq!(outcome["answer"], CLI_REPOSITORY_ANSWER);
+    assert_eq!(outcome["tool_dispatched"], true);
+    assert_eq!(outcome["provider_turns"], 3);
+    assert_eq!(outcome["journal_state"], "confirmed");
+    assert_eq!(server.request_count(), 3);
+    let requests = server.requests();
+    let third = requests[2].body_json().expect("third request body");
+    let tools: Vec<&str> = third["tools"]
+        .as_array()
+        .expect("re-offered tools")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(tools, vec!["read_test_report", "read_repository_file"]);
+    let messages = third["messages"].as_array().expect("messages");
+    let roles: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .collect();
+    assert_eq!(
+        roles,
+        vec!["system", "user", "assistant", "tool", "assistant", "tool"]
+    );
+    assert_eq!(messages[2]["tool_calls"][0]["id"], "ft01read1");
+    assert_eq!(messages[3]["tool_call_id"], "ft01read1");
+    assert_eq!(messages[4]["tool_calls"][0]["id"], "ft01read2");
+    assert_eq!(messages[5]["tool_call_id"], "ft01read2");
+    let second_read: Value =
+        serde_json::from_str(messages[5]["content"].as_str().expect("tool content"))
+            .expect("second read payload");
+    assert_eq!(second_read["content"], head.as_str());
+    assert_eq!(second_read["truncated"], true);
 }

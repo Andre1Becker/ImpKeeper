@@ -258,9 +258,15 @@ fn repository_read_tool_turn_replays_result_and_completes_with_one_confirmed_eff
     assert!(system.contains(READ_REPOSITORY_FILE_TOOL));
     assert!(system.contains("plain text"));
     let second = requests[1].body_json().expect("second request body");
-    assert!(
-        second.get("tools").is_none(),
-        "continuation declares no tools"
+    let second_tools: Vec<&str> = second["tools"]
+        .as_array()
+        .expect("re-offered tools")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(
+        second_tools,
+        vec!["read_test_report", READ_REPOSITORY_FILE_TOOL]
     );
     let messages = second["messages"].as_array().expect("messages");
     let roles: Vec<&str> = messages
@@ -544,7 +550,7 @@ fn repository_binary_content_refusal_returns_fixed_label_without_content_exposur
 }
 
 #[test]
-fn second_tool_call_after_repository_read_refuses_tool_turn_limit() {
+fn fifth_tool_call_after_four_reads_refuses_tool_turn_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner-limit.sqlite");
     let root = project_root(dir.path(), Some(SOURCE_CONTENT));
@@ -554,6 +560,10 @@ fn second_tool_call_after_repository_read_refuses_tool_turn_limit() {
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(sse_tool_turn("ft01read1", SOURCE_PATH)),
         FixtureResponse::sse(sse_tool_turn("ft01read2", SOURCE_PATH)),
+        FixtureResponse::sse(sse_tool_turn("ft01read3", SOURCE_PATH)),
+        FixtureResponse::sse(sse_tool_turn("ft01read4", SOURCE_PATH)),
+        FixtureResponse::sse(sse_tool_turn("ft01read5", SOURCE_PATH)),
+        FixtureResponse::sse(sse_text_turn("unused")),
     ]);
     let base_url = server.base_url();
     let req = request(&root, TASK, &base_url, true);
@@ -564,19 +574,28 @@ fn second_tool_call_after_repository_read_refuses_tool_turn_limit() {
     assert_eq!(outcome.status.as_deref(), Some("failed"));
     assert_eq!(outcome.journal_state, Some("confirmed"));
     assert!(outcome.tool_dispatched);
-    assert_eq!(outcome.provider_turns, 2);
-    assert_eq!(outcome.checkpoints, 2);
-    assert_eq!(server.request_count(), 2);
-    // Only the first call was dispatched and confirmed.
-    assert_eq!(journal_count(&db_path), 1);
-    let journal = orch
-        .database()
-        .get_journal(&format!("{PROJECT}:{TASK}:attempt1:read_test_report"))
-        .expect("journal");
-    assert_eq!(journal.state, JournalState::Confirmed);
+    assert_eq!(outcome.provider_turns, 5);
+    assert_eq!(outcome.checkpoints, 5);
+    assert_eq!(server.request_count(), 5);
+    // The four capped calls were dispatched and confirmed under distinct keys;
+    // the fifth was refused before any path check or dispatch.
+    assert_eq!(journal_count(&db_path), 4);
+    for key in [
+        format!("{PROJECT}:{TASK}:attempt1:read_test_report"),
+        format!("{PROJECT}:{TASK}:attempt1:read_test_report:synread02"),
+        format!("{PROJECT}:{TASK}:attempt1:read_test_report:synread03"),
+        format!("{PROJECT}:{TASK}:attempt1:read_test_report:synread04"),
+    ] {
+        let journal = orch.database().get_journal(&key).expect("journal");
+        assert_eq!(journal.state, JournalState::Confirmed, "{key}");
+    }
     let requests = server.requests();
-    let second = requests[1].body_json().expect("second request");
-    assert!(second.get("tools").is_none());
+    for request in &requests[1..4] {
+        let body = request.body_json().expect("continuation request");
+        assert!(body.get("tools").is_some(), "tools re-offered below cap");
+    }
+    let fifth = requests[4].body_json().expect("fifth request");
+    assert!(fifth.get("tools").is_none(), "tools cleared at the cap");
 }
 
 #[test]
