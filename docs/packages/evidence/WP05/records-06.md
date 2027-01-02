@@ -148,7 +148,7 @@ Accepted partial 2027-01-02 under the standing owner approval 2026-12-18; fixtur
 - `scripts/check-commits.sh origin/master..HEAD` — exit 0.
 - Sizes: `docs/work-plan/beta-release-ready.md` 2046 bytes (< 2048); WP05 hub 3652 and WP04 hub 3215 bytes (<= 4096).
 - Implementation gates already recorded above (local gates and Phase 3 gates): fmt, strict clippy, focused tests (runtime 36, `runner_repository_tool` 10, `runner_failover` 41, `headless_runner` 45, `dispatch_authority` 14, `provider_tool_loop` 10, `docs_links` 1), workspace 2106 passed plus `runner_broker` 27 passed after the literal fix, `scripts/pre-push.sh --base origin/master` exit 0.
-- Remote CI: implementation run `53265516557` all four jobs success on `7851717e`.
+- Remote CI: implementation run `53265516557` all four jobs success on `7851717e`; acceptance commit `11ed1123` CI run `53267707782` all four jobs success (commit-policy, checks, ui, desktop).
 
 ### Open limits (accepted partial)
 
