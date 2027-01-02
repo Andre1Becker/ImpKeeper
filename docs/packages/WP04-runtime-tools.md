@@ -23,5 +23,5 @@
 - [FT-01 bounded runtime repository read tool loop for the runner (accepted partial with fixture/loopback evidence; runner contract 41; implementation `7851717e`, CI run 53265516557)](evidence/WP05/records-06.md)
 - [FT-01b multi-read runtime tool loop, bounded ranges and loop budget (accepted partial with fixture/loopback evidence; runner contract 42; implementation `a53ee9f5`, CI run 53277478123)](evidence/WP05/records-07.md)
 - [FT-04a isolated Git worktree, reversible multi-file patch and bounded Git diff (accepted partial with fixture/loopback evidence; runner contract 43; implementation `ef1eec1b`, CI run 53293536225)](evidence/WP04/records-12.md)
-- [FT-04b offline multi-file Cargo build/test in the sandbox (proposed; implementation committed on `ft/04b-offline-cargo-build`, fixture/loopback evidence; shell contract 5, runner contract 44)](evidence/WP04/records-13.md)
+- [FT-04b offline multi-file Cargo build/test in the sandbox (accepted partial with fixture/loopback evidence; shell contract 5, runner contract 44; implementation `5f535bc3`, CI run 53310299047)](evidence/WP04/records-13.md)
 - [Evidence by topic](evidence/WP04-runtime-tools-slices.md)

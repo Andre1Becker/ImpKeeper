@@ -279,7 +279,7 @@ fn runner_cargo_offline_build_corrects_failing_build_and_keeps_socket_denial() {
     assert_eq!(server.request_count(), 4);
 
     // The first tool result carries real bounded compiler diagnostics large
-    // enough to correct the build; the second reports compile_failed.
+    // enough to correct the build; the second reports passed after the patch.
     let requests: Vec<Value> = server
         .requests()
         .iter()
