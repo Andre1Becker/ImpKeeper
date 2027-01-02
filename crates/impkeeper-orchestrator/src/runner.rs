@@ -42,8 +42,9 @@ use impkeeper_providers::live_transport::LiveHttpsTransport;
 use impkeeper_providers::quota_failover::{RouteCandidate, RouteRequirements};
 use impkeeper_providers::transport::{FixtureHttpTransport, Transport};
 use impkeeper_runtime::{
-    ApprovalCheck, Citation, DispatchControls, Outcome, RunResult, ToolJob, run_report,
-    run_report_continuation,
+    ApprovalCheck, Citation, DispatchControls, Outcome, READ_REPOSITORY_FILE_TOOL, RepositoryRead,
+    RunResult, ToolJob, run_report_continuation, run_repository_read_continuation,
+    run_tool_turn_loop,
 };
 use impkeeper_security::approvals::{
     ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
@@ -73,7 +74,7 @@ mod claim_cancel;
 use claim_cancel::{ClaimCancel, finish_cancelled};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 40;
+pub const RUNNER_CONTRACT_VERSION: u32 = 41;
 /// Fixed runner action token for the retained handover context delivered to
 /// the target model (Round 26 compression compatibility, ADR 0200).
 pub const RUNNER_HANDOVER_CONTEXT_ACTION: &str = "handover_context";
@@ -102,6 +103,13 @@ const MAX_IDEM_KEY_CHARS: usize = 256;
 const MAX_PROJECT_ROOT_CHARS: usize = 1024;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 256;
 const TOOL_NAME: &str = "read_test_report";
+/// Which read exchange confirmed the attempt's single durable effect; selects
+/// the step-3 completion checkpoint evidence (report vs repository read).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmedRead {
+    Report,
+    Repository,
+}
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
 const READ_BACK_UNAVAILABLE: &str = "read_back_unavailable";
@@ -1040,10 +1048,23 @@ enum Phase {
     Continue {
         citation: Citation,
     },
+    /// A confirmed or reconciled repository-confined read receipt resumes the
+    /// continuation provider turn from the retained read only.
+    ContinueRepository {
+        read: RepositoryRead,
+    },
     Finalize {
         citation: Citation,
         checkpoint_version: u32,
     },
+}
+
+/// Continuation provider turn of the resumed read exchange: the report
+/// citation path (`Continue`) or the retained repository read
+/// (`ContinueRepository`).
+enum Continuation {
+    Report(Citation),
+    Repository(RepositoryRead),
 }
 
 enum ResumeCheck {
@@ -1537,6 +1558,32 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
     else {
         return Ok(Phase::Fresh);
     };
+    if let Some(read_value) = receipt.get("repository_read") {
+        let read: RepositoryRead = serde_json::from_value(read_value.clone())
+            .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+        if !read.is_valid() {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+        let checkpoint = orch
+            .database()
+            .latest_checkpoint_version(request.project_id, request.task_id)?
+            .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+        let progress_ok = checkpoint
+            .state
+            .get("progress")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| item == "repository_read")
+                    && items.iter().any(|item| item == "path_confined")
+            });
+        if !progress_ok {
+            return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+        }
+        if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+            return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+        }
+        return Ok(Phase::ContinueRepository { read });
+    }
     let citation = receipt
         .get("report")
         .and_then(|report| serde_json::to_vec(report).ok())
@@ -1559,6 +1606,25 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
     })
 }
 
+/// Durable confirmation state of this attempt's read effect. A fork-family
+/// member has no own journal row: its read effect was confirmed or reconciled
+/// by another family member and resolved through the family receipt
+/// (ADR 0179), so that receipt is an equally durable confirmation.
+fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, idem_key: &str) -> bool {
+    let own = orch.database().get_journal(idem_key).is_ok_and(|entry| {
+        entry.project_id == request.project_id
+            && entry.task_id == request.task_id
+            && matches!(
+                entry.state,
+                JournalState::Confirmed | JournalState::Reconciled
+            )
+    });
+    own || orch
+        .database()
+        .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))
+        .is_ok_and(|receipt| receipt.is_some())
+}
+
 fn read_payload(request: &RunnerRequest<'_>) -> Value {
     json!({"project": request.project_id, "report": request.report})
 }
@@ -1575,11 +1641,39 @@ fn resume_phase(
     {
         return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
     }
-    let Some(receipt_report) = entry
-        .receipt
-        .as_ref()
-        .and_then(|receipt| receipt.get("report"))
-    else {
+    let Some(receipt) = entry.receipt.as_ref() else {
+        return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+    };
+    if let Some(read_value) = receipt.get("repository_read") {
+        let read: RepositoryRead = serde_json::from_value(read_value.clone())
+            .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+        if !read.is_valid() {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+        let checkpoint = orch
+            .database()
+            .latest_checkpoint_version(request.project_id, request.task_id)?
+            .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+        let progress_ok = checkpoint
+            .state
+            .get("progress")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| item == "repository_read")
+                    && items.iter().any(|item| item == "path_confined")
+            });
+        if !progress_ok {
+            return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+        }
+        if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+            return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+        }
+        return match checkpoint.step {
+            2 | 3 => Ok(Phase::ContinueRepository { read }),
+            _ => Err(RunnerError::InvalidInput("resume_checkpoint_missing")),
+        };
+    }
+    let Some(receipt_report) = receipt.get("report") else {
         return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
     };
     let bytes = serde_json::to_vec(receipt_report)
@@ -1948,46 +2042,30 @@ fn run_claimed(
         Phase::ReconcileUnconfirmed { idem_key } => {
             reconcile_unconfirmed(orch, request, clock, redactor, &idem_key, out)
         }
-        Phase::Continue { citation } => {
-            let active = if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
-                let active = active_route_for_handover(request, &handover)?;
-                if !handover_billing_allowed(orch, request, &handover)? {
-                    let reason = "paid_fallback_not_authorized";
-                    let blocked = match orch.database_mut().block_delegation_parent(
-                        DelegationFence::from_claim(claimed)?,
-                        reason,
-                        clock.as_ref(),
-                        redactor,
-                    ) {
-                        Ok(task) => task,
-                        Err(error) if claim_released(orch, request, proof.lease_epoch, &error)? => {
-                            return released_outcome(orch, request, out, &idem_key);
-                        }
-                        Err(error) => return Err(RunnerError::Storage(error)),
-                    };
-                    out.reason = Some(reason.to_string());
-                    out.status = Some(blocked.status.as_str().to_string());
-                    out.task_version = Some(blocked.version);
-                    return Ok(out);
-                }
-                active
-            } else {
-                primary_active_route(request)
-            };
-            run_continue(
-                orch,
-                request,
-                clock,
-                redactor,
-                proof,
-                idem_key,
-                citation,
-                out,
-                &active,
-                failover_scheduled,
-                claimed,
-            )
-        }
+        Phase::Continue { citation } => run_continuation_phase(
+            orch,
+            request,
+            clock,
+            redactor,
+            proof,
+            idem_key,
+            Continuation::Report(citation),
+            out,
+            failover_scheduled,
+            claimed,
+        ),
+        Phase::ContinueRepository { read } => run_continuation_phase(
+            orch,
+            request,
+            clock,
+            redactor,
+            proof,
+            idem_key,
+            Continuation::Repository(read),
+            out,
+            failover_scheduled,
+            claimed,
+        ),
         Phase::Finalize {
             citation,
             checkpoint_version,
@@ -2004,6 +2082,59 @@ fn run_claimed(
             claimed,
         ),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_continuation_phase(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    proof: LeaseProof<'_>,
+    idem_key: String,
+    continuation: Continuation,
+    mut out: RunnerOutcome,
+    failover_scheduled: &Cell<bool>,
+    claimed: &ClaimedTask,
+) -> Result<RunnerOutcome, RunnerError> {
+    let active = if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
+        let active = active_route_for_handover(request, &handover)?;
+        if !handover_billing_allowed(orch, request, &handover)? {
+            let reason = "paid_fallback_not_authorized";
+            let blocked = match orch.database_mut().block_delegation_parent(
+                DelegationFence::from_claim(claimed)?,
+                reason,
+                clock.as_ref(),
+                redactor,
+            ) {
+                Ok(task) => task,
+                Err(error) if claim_released(orch, request, proof.lease_epoch, &error)? => {
+                    return released_outcome(orch, request, out, &idem_key);
+                }
+                Err(error) => return Err(RunnerError::Storage(error)),
+            };
+            out.reason = Some(reason.to_string());
+            out.status = Some(blocked.status.as_str().to_string());
+            out.task_version = Some(blocked.version);
+            return Ok(out);
+        }
+        active
+    } else {
+        primary_active_route(request)
+    };
+    run_continue(
+        orch,
+        request,
+        clock,
+        redactor,
+        proof,
+        idem_key,
+        continuation,
+        out,
+        &active,
+        failover_scheduled,
+        claimed,
+    )
 }
 
 /// Revalidates the shared route gate of a conversation-linked task before a
@@ -2264,6 +2395,7 @@ fn run_fresh(
 
     let dispatched = Cell::new(false);
     let confirmed = Cell::new(false);
+    let repository_confirmed = Cell::new(false);
     let gate_failure: Cell<Option<&'static str>> = Cell::new(None);
     let route_refusal: Cell<Option<&'static str>> = Cell::new(None);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
@@ -2338,6 +2470,7 @@ fn run_fresh(
     };
     let dispatched_ref = &dispatched;
     let confirmed_ref = &confirmed;
+    let repository_confirmed_ref = &repository_confirmed;
     let gate_failure_ref = &gate_failure;
     let saved_checkpoints_ref = &saved_checkpoints;
     let saved_checkpoint_version_ref = &saved_checkpoint_version;
@@ -2462,6 +2595,55 @@ fn run_fresh(
         }
     };
 
+    let repository_read = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        move |read: &RepositoryRead| -> Result<(), &'static str> {
+            let mut orch = orch_cell.borrow_mut();
+            if orch
+                .heartbeat(
+                    project_id,
+                    task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                return Err("lease_lost");
+            }
+            let receipt = json!({"repository_read": read});
+            if redaction_would_change(redactor, &receipt) {
+                return Err("redaction_failed");
+            }
+            let mut draft =
+                CheckpointDraft::minimal(2, goal, "answer from the confined repository read");
+            draft.progress = vec!["repository_read".into(), "path_confined".into()];
+            draft.verification = vec!["path_confined".into()];
+            draft.external_effects = vec![READ_REPOSITORY_FILE_TOOL.into()];
+            match orch.checkpoint(project_id, task_id, &draft, gate_clock.as_ref(), redactor) {
+                Ok(saved) => {
+                    saved_checkpoints_ref.set(saved_checkpoints_ref.get() + 1);
+                    saved_checkpoint_version_ref.set(Some(saved.version));
+                }
+                Err(_) => return Err("checkpoint_failed"),
+            }
+            match orch.database_mut().confirm_effect(
+                idem_key_ref,
+                &receipt,
+                gate_clock.as_ref(),
+                redactor,
+            ) {
+                Ok(_) => {
+                    confirmed_ref.set(true);
+                    repository_confirmed_ref.set(true);
+                    Ok(())
+                }
+                Err(_) => Err("journal_confirm_failed"),
+            }
+        }
+    };
+
     let continuation_gate = {
         let orch_cell = &orch_cell;
         let gate_clock = gate_clock.clone();
@@ -2508,7 +2690,16 @@ fn run_fresh(
         active,
         vec![Message::new(Role::User, request.goal)],
     );
-    let result = run_report(initial_request, &policy, controls, provider, job, || false);
+    let result = run_tool_turn_loop(
+        initial_request,
+        &policy,
+        controls,
+        Path::new(&project_root),
+        Box::new(repository_read),
+        provider,
+        job,
+        || false,
+    );
 
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
@@ -2586,8 +2777,22 @@ fn run_fresh(
                 &idem_key,
             );
         }
+        let confirmed_read = if repository_confirmed.get() {
+            ConfirmedRead::Repository
+        } else {
+            ConfirmedRead::Report
+        };
         return finish_completed(
-            orch, request, answer, &idem_key, proof, out, clock, redactor, claimed,
+            orch,
+            request,
+            answer,
+            &idem_key,
+            proof,
+            out,
+            clock,
+            redactor,
+            claimed,
+            confirmed_read,
         );
     }
 
@@ -2649,6 +2854,9 @@ fn run_fresh(
                 JournalState::Dispatched | JournalState::Uncertain
             )
         {
+            return finish_uncertain(orch, request, label, out, clock, redactor, &idem_key);
+        }
+        if dispatched.get() && !confirmed.get() {
             return finish_uncertain(orch, request, label, out, clock, redactor, &idem_key);
         }
         return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
@@ -2831,12 +3039,17 @@ fn run_continue(
     redactor: &dyn PayloadRedactor,
     proof: LeaseProof<'_>,
     idem_key: String,
-    citation: Citation,
+    continuation: Continuation,
     mut out: RunnerOutcome,
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
     claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
+    let confirmed = journal_confirmed(orch, request, &idem_key);
+    let confirmed_read = match &continuation {
+        Continuation::Report(_) => ConfirmedRead::Report,
+        Continuation::Repository(_) => ConfirmedRead::Repository,
+    };
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_CONTINUE_STEPS, None)? {
         return block_at_safe_point(
             orch,
@@ -2957,7 +3170,14 @@ fn run_continue(
         None => vec![Message::new(Role::User, request.goal)],
     };
     let request_message = provider_request(request, active, messages);
-    let result = run_report_continuation(request_message, &citation, provider, || false);
+    let result = match &continuation {
+        Continuation::Report(citation) => {
+            run_report_continuation(request_message, citation, provider, || false)
+        }
+        Continuation::Repository(read) => {
+            run_repository_read_continuation(request_message, read, provider, || false)
+        }
+    };
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
     out.usage_unrecorded_label = usage_unrecorded_label.get();
@@ -2991,6 +3211,8 @@ fn run_continue(
         &idem_key,
         result,
         provider_failure_label.get(),
+        confirmed,
+        confirmed_read,
         out,
         active,
         failover_scheduled,
@@ -3153,6 +3375,8 @@ fn finish_continuation(
     idem_key: &str,
     result: RunResult,
     provider_label: Option<&'static str>,
+    confirmed: bool,
+    confirmed_read: ConfirmedRead,
     out: RunnerOutcome,
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
@@ -3184,7 +3408,16 @@ fn finish_continuation(
             );
         }
         return finish_completed(
-            orch, request, answer, idem_key, proof, out, clock, redactor, claimed,
+            orch,
+            request,
+            answer,
+            idem_key,
+            proof,
+            out,
+            clock,
+            redactor,
+            claimed,
+            confirmed_read,
         );
     }
     if result.outcome == Outcome::Waiting {
@@ -3198,7 +3431,7 @@ fn finish_continuation(
             out,
             proof,
             active,
-            true,
+            confirmed,
             failover_scheduled,
         );
     }
@@ -3715,6 +3948,7 @@ fn finish_completed(
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
     claimed: &ClaimedTask,
+    confirmed_read: ConfirmedRead,
 ) -> Result<RunnerOutcome, RunnerError> {
     if let Some(label) = steering_step_label(orch, request, &SAFE_POINT_CONTINUE_STEPS)? {
         return block_at_safe_point(
@@ -3741,9 +3975,18 @@ fn finish_completed(
         return Ok(out);
     }
     let mut draft = CheckpointDraft::minimal(3, request.goal, "complete");
-    draft.progress = vec!["report_read".into(), "citation_verified".into()];
-    draft.verification = vec!["citation_verified".into()];
-    draft.external_effects = vec![TOOL_NAME.into()];
+    match confirmed_read {
+        ConfirmedRead::Report => {
+            draft.progress = vec!["report_read".into(), "citation_verified".into()];
+            draft.verification = vec!["citation_verified".into()];
+            draft.external_effects = vec![TOOL_NAME.into()];
+        }
+        ConfirmedRead::Repository => {
+            draft.progress = vec!["repository_read".into(), "path_confined".into()];
+            draft.verification = vec!["path_confined".into()];
+            draft.external_effects = vec![READ_REPOSITORY_FILE_TOOL.into()];
+        }
+    }
     let completion_checkpoint = orch.checkpoint(
         request.project_id,
         request.task_id,

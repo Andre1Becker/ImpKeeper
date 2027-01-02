@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -30,6 +30,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const TOOL: &str = "read_test_report";
+/// Name of the additive bounded repository-confined read tool (FT-01).
+pub const READ_REPOSITORY_FILE_TOOL: &str = "read_repository_file";
+/// Maximum bytes of one bounded repository-confined read.
+pub const MAX_REPOSITORY_READ_BYTES: usize = 4096;
+/// Maximum length in bytes of one requested relative repository path.
+pub const MAX_REPOSITORY_PATH_CHARS: usize = 160;
+/// Maximum tool dispatches and continuation provider turns of one fresh
+/// runner exchange (`run_tool_turn_loop`).
+const MAX_TOOL_TURNS: usize = 1;
+/// Fixed refusal label for a tool call beyond the loop bound.
+pub const TOOL_TURN_LIMIT: &str = "tool_turn_limit";
+/// Fixed refusal labels of the repository-confined read tool.
+pub const READ_PATH_INVALID: &str = "read_path_invalid";
+pub const READ_PATH_OUTSIDE_ROOT: &str = "read_path_outside_root";
+pub const READ_FILE_MISSING: &str = "read_file_missing";
+pub const READ_FILE_UNAVAILABLE: &str = "read_file_unavailable";
+pub const READ_NOT_A_FILE: &str = "read_not_a_file";
+pub const READ_FILE_TOO_LARGE: &str = "read_file_too_large";
+pub const READ_FILE_BINARY: &str = "read_file_binary";
 pub const MAX_REPORT_BYTES: usize = 4096;
 /// Fixed refusal label for a worker that exceeded its CPU or address-space limit.
 pub const RESOURCE_LIMIT_LABEL: &str = "resource_limit_exceeded";
@@ -147,6 +166,28 @@ pub type ReportReadHook<'a> = Box<dyn FnMut(&Citation) -> Result<(), &'static st
 /// Optional fail-closed gate invoked once after the report-read hook and
 /// before the continuation provider turn.
 pub type ContinuationGate<'a> = Box<dyn FnMut() -> Result<(), &'static str> + 'a>;
+
+/// Result of one bounded repository-confined read: the validated relative
+/// request path and at most `MAX_REPOSITORY_READ_BYTES` bytes of UTF-8 text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryRead {
+    pub path: String,
+    pub content: String,
+}
+
+impl RepositoryRead {
+    /// True when the retained path and content satisfy the fixed bounds.
+    pub fn is_valid(&self) -> bool {
+        valid_repository_path(&self.path)
+            && self.content.len() <= MAX_REPOSITORY_READ_BYTES
+            && !self.content.as_bytes().contains(&0)
+    }
+}
+
+/// Optional fail-closed hook invoked once after a repository-confined read
+/// and before its continuation provider turn (`run_tool_turn_loop`).
+pub type RepositoryReadHook<'a> = Box<dyn FnMut(&RepositoryRead) -> Result<(), &'static str> + 'a>;
 
 /// Dispatch-time controls. Isolation flags are fixture capabilities here; this
 /// slice proves fail-closed policy wiring, not a filesystem sandbox.
@@ -809,8 +850,16 @@ struct Target {
 
 #[derive(Debug)]
 enum Turn {
-    Tool(ToolTurn),
+    Tool(ToolCallTurn),
     Text(String),
+}
+
+/// One accepted tool call: the unchanged report tool or the additive
+/// repository-confined read tool.
+#[derive(Debug)]
+enum ToolCallTurn {
+    Report(ToolTurn),
+    Repository { call: MessageToolCall, text: String },
 }
 
 /// The accepted tool call of one turn and the text the model sent with it.
@@ -819,6 +868,17 @@ struct ToolTurn {
     target_project: String,
     call: MessageToolCall,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileTarget {
+    path: String,
+}
+
+enum AcceptedTool {
+    Report(String),
+    Repository,
 }
 
 #[derive(Debug)]
@@ -862,9 +922,10 @@ impl From<Outcome> for Failure {
 fn receive(
     stream: impl IntoIterator<Item = NormalizedEvent>,
     cancelled: &impl Fn() -> bool,
+    repository_enabled: bool,
 ) -> Result<Turn, Failure> {
     let mut text = String::new();
-    let mut tool = None;
+    let mut tool: Option<(AcceptedTool, MessageToolCall)> = None;
     let mut terminal = None;
     let mut fragment_bytes = 0usize;
     let mut structural_events = 0usize;
@@ -897,27 +958,40 @@ fn receive(
                 name,
                 arguments_json,
             } => {
-                if id.is_empty() || id.len() > 128 || tool.is_some() || name != TOOL {
+                if id.is_empty() || id.len() > 128 || tool.is_some() {
                     return Err(Outcome::InvalidStream.into());
                 }
-                let Target { project } = serde_json::from_value(arguments_json.clone())
-                    .map_err(|_| Outcome::InvalidStream)?;
-                if project.is_empty()
-                    || project.len() > 128
-                    || !project
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                {
+                if name == TOOL {
+                    let Target { project } = serde_json::from_value(arguments_json.clone())
+                        .map_err(|_| Outcome::InvalidStream)?;
+                    if project.is_empty()
+                        || project.len() > 128
+                        || !project
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                    {
+                        return Err(Outcome::InvalidStream.into());
+                    }
+                    tool = Some((
+                        AcceptedTool::Report(project),
+                        MessageToolCall {
+                            id,
+                            name,
+                            arguments: arguments_json,
+                        },
+                    ));
+                } else if repository_enabled && name == READ_REPOSITORY_FILE_TOOL {
+                    tool = Some((
+                        AcceptedTool::Repository,
+                        MessageToolCall {
+                            id,
+                            name,
+                            arguments: arguments_json,
+                        },
+                    ));
+                } else {
                     return Err(Outcome::InvalidStream.into());
                 }
-                tool = Some((
-                    project,
-                    MessageToolCall {
-                        id,
-                        name,
-                        arguments: arguments_json,
-                    },
-                ));
             }
             NormalizedEvent::Done { stop_reason, .. } => terminal = Some(Ok(stop_reason)),
             NormalizedEvent::Error {
@@ -940,11 +1014,16 @@ fn receive(
     }
     let reason = terminal.ok_or(Outcome::InvalidStream)??;
     match (reason.as_str(), tool, text.is_empty()) {
-        ("tool_use", Some((target_project, call)), _) => Ok(Turn::Tool(ToolTurn {
-            target_project,
-            call,
-            text,
-        })),
+        ("tool_use", Some((AcceptedTool::Report(target_project), call)), _) => {
+            Ok(Turn::Tool(ToolCallTurn::Report(ToolTurn {
+                target_project,
+                call,
+                text,
+            })))
+        }
+        ("tool_use", Some((AcceptedTool::Repository, call)), _) => {
+            Ok(Turn::Tool(ToolCallTurn::Repository { call, text }))
+        }
         ("stop", None, false) => Ok(Turn::Text(text)),
         _ => Err(Outcome::InvalidStream.into()),
     }
@@ -963,6 +1042,145 @@ fn report_instructions(project_id: &str) -> Message {
              other text and no code fence."
         ),
     )
+}
+
+/// Instructions of the fresh runner exchange with the additive
+/// repository-confined read tool. Without the repository hook the report
+/// instructions are returned unchanged.
+fn tool_instructions(project_id: &str, repository_enabled: bool) -> Message {
+    let mut message = report_instructions(project_id);
+    if repository_enabled {
+        message.content.push_str(&format!(
+            " You may instead call the {READ_REPOSITORY_FILE_TOOL} tool exactly once with the \
+             argument \"path\" set to a relative file path inside the project root; after its \
+             result arrives, answer in plain text and call no tool."
+        ));
+    }
+    message
+}
+
+/// Instructions of a resumed repository-read continuation turn.
+fn repository_instructions(project_id: &str) -> Message {
+    Message::new(
+        Role::System,
+        format!(
+            "You answer one question about project \"{project_id}\". The {READ_REPOSITORY_FILE_TOOL} \
+             tool result is the confined content of one project file. Answer in plain text using \
+             only that result and call no tool."
+        ),
+    )
+}
+
+/// Tool specification of the unchanged fixed report tool.
+fn report_tool_spec(project_id: &str) -> ToolSpec {
+    ToolSpec {
+        name: TOOL.into(),
+        description: format!(
+            "Read the saved test report of the current project. Set \"project\" to \"{project_id}\"."
+        ),
+        schema: json!({
+            "type": "object",
+            "properties": {"project": {
+                "type": "string",
+                "description": format!("The current project id: {project_id}")
+            }},
+            "required": ["project"], "additionalProperties": false
+        }),
+    }
+}
+
+/// Tool specification of the bounded repository-confined read tool.
+fn repository_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: READ_REPOSITORY_FILE_TOOL.into(),
+        description: "Read one bounded UTF-8 text file inside the project root. Set \"path\" to a relative file path inside the project root.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {"path": {
+                "type": "string",
+                "description": "A relative file path inside the project root"
+            }},
+            "required": ["path"], "additionalProperties": false
+        }),
+    }
+}
+
+/// Relative path grammar of the repository-confined read: non-empty,
+/// `/`-separated ASCII segments of alphanumerics, `_`, `.` or `-`, no empty,
+/// `.` or `..` segment, no leading/trailing slash, bounded length.
+fn valid_repository_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_REPOSITORY_PATH_CHARS
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && path.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+}
+
+/// Resolves one requested relative path inside the canonical repository root
+/// without opening or reading the file. Refusals are the fixed labels
+/// `read_path_invalid`, `read_path_outside_root`, `read_file_missing`,
+/// `read_file_unavailable`, `read_not_a_file` and `read_file_too_large`.
+fn confined_repository_path(root: &Path, requested: &str) -> Result<PathBuf, &'static str> {
+    if !valid_repository_path(requested) {
+        return Err(READ_PATH_INVALID);
+    }
+    let root = std::fs::canonicalize(root).map_err(|_| READ_PATH_INVALID)?;
+    let canonical = match std::fs::canonicalize(root.join(requested)) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(READ_FILE_MISSING);
+        }
+        Err(_) => return Err(READ_FILE_UNAVAILABLE),
+    };
+    if !canonical.starts_with(&root) {
+        return Err(READ_PATH_OUTSIDE_ROOT);
+    }
+    let metadata = std::fs::metadata(&canonical).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            READ_FILE_MISSING
+        } else {
+            READ_FILE_UNAVAILABLE
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(READ_NOT_A_FILE);
+    }
+    if metadata.len() > MAX_REPOSITORY_READ_BYTES as u64 {
+        return Err(READ_FILE_TOO_LARGE);
+    }
+    Ok(canonical)
+}
+
+/// Reads the already confined regular file, bounded to
+/// `MAX_REPOSITORY_READ_BYTES`; NUL or non-UTF-8 content is refused
+/// `read_file_binary`.
+fn read_confined_repository_file(
+    canonical: &Path,
+    requested: &str,
+) -> Result<RepositoryRead, &'static str> {
+    let file = std::fs::File::open(canonical).map_err(|_| READ_FILE_UNAVAILABLE)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_REPOSITORY_READ_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| READ_FILE_UNAVAILABLE)?;
+    if bytes.len() > MAX_REPOSITORY_READ_BYTES {
+        return Err(READ_FILE_TOO_LARGE);
+    }
+    if bytes.contains(&0) {
+        return Err(READ_FILE_BINARY);
+    }
+    let content = String::from_utf8(bytes).map_err(|_| READ_FILE_BINARY)?;
+    Ok(RepositoryRead {
+        path: requested.to_string(),
+        content,
+    })
 }
 
 /// The assistant tool call and its `tool` result, in the order providers require.
@@ -985,162 +1203,344 @@ fn push_report_exchange(
     Ok(())
 }
 
+/// The assistant repository tool call and its bounded `tool` result payload.
+fn push_repository_exchange(
+    request: &mut ProviderRequest,
+    call: MessageToolCall,
+    text: String,
+    read: &RepositoryRead,
+) -> Result<(), Failure> {
+    let content = serde_json::to_string(read).map_err(|_| Outcome::InvalidStream)?;
+    let id = call.id.clone();
+    request.messages.push(Message {
+        tool_calls: vec![call],
+        ..Message::new(Role::Assistant, text)
+    });
+    request.messages.push(Message {
+        tool_call_id: Some(id),
+        ..Message::new(Role::Tool, content)
+    });
+    Ok(())
+}
+
 /// The trusted caller owns the route and binds the single report reader to an
 /// exact report before calling. The model never supplies a path or arguments to
 /// that reader. Cancellation is cooperative via `ToolContext::wait_for_cancel`;
 /// process-isolated preemption belongs to the worker boundary slice.
 pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
+    request: ProviderRequest,
+    policy: &PolicyEngine,
+    controls: DispatchControls<'_>,
+    provider: impl FnMut(&ProviderRequest) -> I,
+    job: ToolJob,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    run_tool_loop(request, policy, controls, None, provider, job, cancelled)
+}
+
+/// Bounded tool-turn loop of the runner with the additive repository-confined
+/// read tool (FT-01): the unchanged `read_test_report` exchange plus at most
+/// one dispatched read of a regular UTF-8 file inside `repository_root`. The
+/// path confinement check runs immediately before the dispatch gate; a further
+/// tool call after the one allowed dispatch refuses `tool_turn_limit` before
+/// any path check or dispatch. `run_report` delegates here without a
+/// repository hook and keeps its exact tool list, event order and behavior.
+#[allow(clippy::too_many_arguments)]
+pub fn run_tool_turn_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
+    request: ProviderRequest,
+    policy: &PolicyEngine,
+    controls: DispatchControls<'a>,
+    repository_root: &Path,
+    repository_read: RepositoryReadHook<'a>,
+    provider: impl FnMut(&ProviderRequest) -> I,
+    job: ToolJob,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    run_tool_loop(
+        request,
+        policy,
+        controls,
+        Some((repository_root, repository_read)),
+        provider,
+        job,
+        cancelled,
+    )
+}
+
+fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
     mut request: ProviderRequest,
     policy: &PolicyEngine,
-    mut controls: DispatchControls<'_>,
+    mut controls: DispatchControls<'a>,
+    mut repository: Option<(&Path, RepositoryReadHook<'a>)>,
     mut provider: impl FnMut(&ProviderRequest) -> I,
     job: ToolJob,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
+    let repository_enabled = repository.is_some();
     let mut events = Vec::new();
     let mut process_lifecycle: Option<(bool, bool)> = None;
     let work = (|| {
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        request.tools = vec![ToolSpec {
-            name: TOOL.into(),
-            description: format!(
-                "Read the saved test report of the current project. Set \"project\" to \"{}\".",
-                request.project_id
-            ),
-            schema: json!({
-                "type": "object",
-                "properties": {"project": {
-                    "type": "string",
-                    "description": format!("The current project id: {}", request.project_id)
-                }},
-                "required": ["project"], "additionalProperties": false
-            }),
-        }];
-        request
-            .messages
-            .insert(0, report_instructions(&request.project_id));
+        request.tools = vec![report_tool_spec(&request.project_id)];
+        if repository_enabled {
+            request.tools.push(repository_tool_spec());
+        }
+        request.messages.insert(
+            0,
+            tool_instructions(&request.project_id, repository_enabled),
+        );
         request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
         events.push("provider_started");
-        let Turn::Tool(ToolTurn {
-            target_project,
-            call,
-            text,
-        }) = receive(provider(&request), &cancelled)?
-        else {
-            return Err(Outcome::MissingEvidence.into());
+        let mut turn = match receive(provider(&request), &cancelled, repository_enabled)? {
+            Turn::Tool(tool) => tool,
+            Turn::Text(_) => return Err(Outcome::MissingEvidence.into()),
         };
-        let decision = policy.evaluate(&PolicyRequest {
-            profile: Profile::Observer,
-            risk: RiskTier::R0Observe,
-            operation: TOOL.into(),
-            caller_project: request.project_id.clone(),
-            target_project,
-            isolation_required: controls.isolation_required,
-            isolation_satisfied: controls.isolation_satisfied,
-            budget_exhausted: false,
-            untrusted_context: None,
-        });
-        match decision {
-            Decision::Allow { .. } => {}
-            Decision::Deny { reason } => {
-                return Err(Failure::deny(policy_denial_reason(&reason)));
+        let mut dispatches = 0usize;
+        loop {
+            if dispatches >= MAX_TOOL_TURNS {
+                return Err(Failure::deny(TOOL_TURN_LIMIT));
             }
-            Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
-        }
-        if let Some(check) = controls.approval.as_ref() {
-            match check
-                .store
-                .revalidate(check.approval_id, check.presented_scope)
-            {
-                Ok(ApprovalOutcome::Approved { .. }) => events.push("approval_revalidated"),
-                Ok(ApprovalOutcome::AwaitingDecision) => return Err(Failure::wait("approval")),
-                Err(ApprovalError::AlreadyConsumed) => {
-                    return Err(Failure::deny("approval_consumed"));
-                }
-                // A stop landed after the request was bound (ADR 0160); the
-                // host turns this into its safe-point block, not a failure.
-                Err(ApprovalError::EmergencyStop) => {
-                    return Err(Failure::deny("emergency_stop_authority"));
-                }
-                Err(_) => return Err(Failure::deny("approval_invalid")),
-            }
-        }
-        if let Some(check) = controls.credential.as_mut() {
-            match check() {
-                CredentialGate::Allowed => events.push("credential_allowed"),
-                CredentialGate::WaitingLocked => return Err(Failure::wait("credential")),
-                CredentialGate::Denied(reason) => return Err(Failure::deny(reason)),
-            }
-        }
-        if cancelled() {
-            return Err(Outcome::Cancelled.into());
-        }
-        if let Some(gate) = controls.dispatch_gate.as_mut() {
-            match gate() {
-                Ok(()) => events.push("dispatch_gate_allowed"),
-                Err(label) => return Err(Failure::deny(label)),
-            }
-        }
-        let (run, lifecycle) = match job {
-            ToolJob::InProcess(job) => (
-                execute_tool(controls.deadline, controls.clock, &cancelled, job),
-                None,
-            ),
-            ToolJob::Process(spec) => {
-                let (run, started, stopped) =
-                    execute_process(controls.deadline, controls.clock, &cancelled, spec, None);
-                (run, Some((started, stopped)))
-            }
-        };
-        if let Some((started, stopped)) = lifecycle {
-            process_lifecycle = Some((started, stopped));
-        }
-        let bytes = match run {
-            ToolRun::Ready(bytes) => bytes,
-            ToolRun::Cancelled => return Err(Outcome::Cancelled.into()),
-            ToolRun::TimedOut => return Err(Outcome::ToolTimeout.into()),
-            ToolRun::ResourceLimitExceeded => {
-                return Err(Failure::Runtime {
-                    outcome: Outcome::ReportUnavailable,
-                    reason: Some(RESOURCE_LIMIT_LABEL),
-                });
-            }
-            ToolRun::Unavailable => return Err(Outcome::ReportUnavailable.into()),
-        };
-        let report = Citation::parse(&bytes).ok_or(Outcome::ReportUnavailable)?;
-        events.push("report_read");
-        if cancelled() {
-            return Err(Outcome::Cancelled.into());
-        }
-        if let Some(hook) = controls.report_read.as_mut() {
-            match hook(&report) {
-                Ok(()) => events.push("report_recorded"),
-                Err(label) => {
-                    return Err(Failure::Runtime {
-                        outcome: Outcome::HookFailed,
-                        reason: Some(label),
+            match turn {
+                ToolCallTurn::Report(ToolTurn {
+                    target_project,
+                    call,
+                    text,
+                }) => {
+                    let decision = policy.evaluate(&PolicyRequest {
+                        profile: Profile::Observer,
+                        risk: RiskTier::R0Observe,
+                        operation: TOOL.into(),
+                        caller_project: request.project_id.clone(),
+                        target_project,
+                        isolation_required: controls.isolation_required,
+                        isolation_satisfied: controls.isolation_satisfied,
+                        budget_exhausted: false,
+                        untrusted_context: None,
                     });
+                    match decision {
+                        Decision::Allow { .. } => {}
+                        Decision::Deny { reason } => {
+                            return Err(Failure::deny(policy_denial_reason(&reason)));
+                        }
+                        Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
+                    }
+                    if let Some(check) = controls.approval.as_ref() {
+                        match check
+                            .store
+                            .revalidate(check.approval_id, check.presented_scope)
+                        {
+                            Ok(ApprovalOutcome::Approved { .. }) => {
+                                events.push("approval_revalidated");
+                            }
+                            Ok(ApprovalOutcome::AwaitingDecision) => {
+                                return Err(Failure::wait("approval"));
+                            }
+                            Err(ApprovalError::AlreadyConsumed) => {
+                                return Err(Failure::deny("approval_consumed"));
+                            }
+                            // A stop landed after the request was bound (ADR 0160); the
+                            // host turns this into its safe-point block, not a failure.
+                            Err(ApprovalError::EmergencyStop) => {
+                                return Err(Failure::deny("emergency_stop_authority"));
+                            }
+                            Err(_) => return Err(Failure::deny("approval_invalid")),
+                        }
+                    }
+                    if let Some(check) = controls.credential.as_mut() {
+                        match check() {
+                            CredentialGate::Allowed => events.push("credential_allowed"),
+                            CredentialGate::WaitingLocked => {
+                                return Err(Failure::wait("credential"));
+                            }
+                            CredentialGate::Denied(reason) => {
+                                return Err(Failure::deny(reason));
+                            }
+                        }
+                    }
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    if let Some(gate) = controls.dispatch_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("dispatch_gate_allowed"),
+                            Err(label) => return Err(Failure::deny(label)),
+                        }
+                    }
+                    let (run, lifecycle) = match job {
+                        ToolJob::InProcess(job) => (
+                            execute_tool(controls.deadline, controls.clock, &cancelled, job),
+                            None,
+                        ),
+                        ToolJob::Process(spec) => {
+                            let (run, started, stopped) = execute_process(
+                                controls.deadline,
+                                controls.clock,
+                                &cancelled,
+                                spec,
+                                None,
+                            );
+                            (run, Some((started, stopped)))
+                        }
+                    };
+                    if let Some((started, stopped)) = lifecycle {
+                        process_lifecycle = Some((started, stopped));
+                    }
+                    let bytes = match run {
+                        ToolRun::Ready(bytes) => bytes,
+                        ToolRun::Cancelled => return Err(Outcome::Cancelled.into()),
+                        ToolRun::TimedOut => return Err(Outcome::ToolTimeout.into()),
+                        ToolRun::ResourceLimitExceeded => {
+                            return Err(Failure::Runtime {
+                                outcome: Outcome::ReportUnavailable,
+                                reason: Some(RESOURCE_LIMIT_LABEL),
+                            });
+                        }
+                        ToolRun::Unavailable => return Err(Outcome::ReportUnavailable.into()),
+                    };
+                    let report = Citation::parse(&bytes).ok_or(Outcome::ReportUnavailable)?;
+                    events.push("report_read");
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    if let Some(hook) = controls.report_read.as_mut() {
+                        match hook(&report) {
+                            Ok(()) => events.push("report_recorded"),
+                            Err(label) => {
+                                return Err(Failure::Runtime {
+                                    outcome: Outcome::HookFailed,
+                                    reason: Some(label),
+                                });
+                            }
+                        }
+                    }
+                    if let Some(gate) = controls.continuation_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("continuation_gate_allowed"),
+                            Err(label) => {
+                                return Err(Failure::Runtime {
+                                    outcome: Outcome::HookFailed,
+                                    reason: Some(label),
+                                });
+                            }
+                        }
+                    }
+                    request.tools.clear();
+                    push_report_exchange(&mut request, call, text, &report)?;
+                    return continue_after_report(
+                        request,
+                        &report,
+                        &mut provider,
+                        &cancelled,
+                        &mut events,
+                    );
                 }
-            }
-        }
-        if let Some(gate) = controls.continuation_gate.as_mut() {
-            match gate() {
-                Ok(()) => events.push("continuation_gate_allowed"),
-                Err(label) => {
-                    return Err(Failure::Runtime {
-                        outcome: Outcome::HookFailed,
-                        reason: Some(label),
+                ToolCallTurn::Repository { call, text } => {
+                    let Some((root, hook)) = repository.as_mut() else {
+                        return Err(Outcome::InvalidStream.into());
+                    };
+                    let path = serde_json::from_value::<FileTarget>(call.arguments.clone())
+                        .map_err(|_| Failure::deny(READ_PATH_INVALID))?
+                        .path;
+                    let decision = policy.evaluate(&PolicyRequest {
+                        profile: Profile::Observer,
+                        risk: RiskTier::R0Observe,
+                        operation: READ_REPOSITORY_FILE_TOOL.into(),
+                        caller_project: request.project_id.clone(),
+                        target_project: request.project_id.clone(),
+                        isolation_required: controls.isolation_required,
+                        isolation_satisfied: controls.isolation_satisfied,
+                        budget_exhausted: false,
+                        untrusted_context: None,
                     });
+                    match decision {
+                        Decision::Allow { .. } => {}
+                        Decision::Deny { reason } => {
+                            return Err(Failure::deny(policy_denial_reason(&reason)));
+                        }
+                        Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
+                    }
+                    if let Some(check) = controls.approval.as_ref() {
+                        match check
+                            .store
+                            .revalidate(check.approval_id, check.presented_scope)
+                        {
+                            Ok(ApprovalOutcome::Approved { .. }) => {
+                                events.push("approval_revalidated");
+                            }
+                            Ok(ApprovalOutcome::AwaitingDecision) => {
+                                return Err(Failure::wait("approval"));
+                            }
+                            Err(ApprovalError::AlreadyConsumed) => {
+                                return Err(Failure::deny("approval_consumed"));
+                            }
+                            Err(ApprovalError::EmergencyStop) => {
+                                return Err(Failure::deny("emergency_stop_authority"));
+                            }
+                            Err(_) => return Err(Failure::deny("approval_invalid")),
+                        }
+                    }
+                    if let Some(check) = controls.credential.as_mut() {
+                        match check() {
+                            CredentialGate::Allowed => events.push("credential_allowed"),
+                            CredentialGate::WaitingLocked => {
+                                return Err(Failure::wait("credential"));
+                            }
+                            CredentialGate::Denied(reason) => {
+                                return Err(Failure::deny(reason));
+                            }
+                        }
+                    }
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    let canonical = confined_repository_path(root, &path).map_err(Failure::deny)?;
+                    if let Some(gate) = controls.dispatch_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("dispatch_gate_allowed"),
+                            Err(label) => return Err(Failure::deny(label)),
+                        }
+                    }
+                    let read =
+                        read_confined_repository_file(&canonical, &path).map_err(Failure::deny)?;
+                    events.push("repository_read");
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    match hook(&read) {
+                        Ok(()) => events.push("repository_read_recorded"),
+                        Err(label) => {
+                            return Err(Failure::Runtime {
+                                outcome: Outcome::HookFailed,
+                                reason: Some(label),
+                            });
+                        }
+                    }
+                    if let Some(gate) = controls.continuation_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("continuation_gate_allowed"),
+                            Err(label) => {
+                                return Err(Failure::Runtime {
+                                    outcome: Outcome::HookFailed,
+                                    reason: Some(label),
+                                });
+                            }
+                        }
+                    }
+                    request.tools.clear();
+                    push_repository_exchange(&mut request, call, text, &read)?;
+                    dispatches += 1;
+                    events.push("provider_started");
+                    match receive(provider(&request), &cancelled, repository_enabled)? {
+                        Turn::Text(answer) => return Ok(answer),
+                        Turn::Tool(next) => turn = next,
+                    }
                 }
             }
         }
-        request.tools.clear();
-        push_report_exchange(&mut request, call, text, &report)?;
-        continue_after_report(request, &report, &mut provider, &cancelled, &mut events)
     })();
     finish_result(work, events, process_lifecycle)
 }
@@ -1179,6 +1579,44 @@ pub fn run_report_continuation<I: IntoIterator<Item = NormalizedEvent>>(
     finish_result(work, events, None)
 }
 
+/// Continuation provider turn after a confirmed repository-confined read. It
+/// resumes from the retained read result without dispatching or reading
+/// anything: the caller supplies the provider request with the goal only; the
+/// runtime adds the repository instructions and the tool exchange under the
+/// fixed call id `synread01`. The answer must be one non-empty plain-text turn.
+pub fn run_repository_read_continuation<I: IntoIterator<Item = NormalizedEvent>>(
+    mut request: ProviderRequest,
+    read: &RepositoryRead,
+    mut provider: impl FnMut(&ProviderRequest) -> I,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    let mut events = Vec::new();
+    let work = (|| {
+        if cancelled() {
+            return Err(Outcome::Cancelled.into());
+        }
+        request.tools.clear();
+        request
+            .messages
+            .insert(0, repository_instructions(&request.project_id));
+        let call = MessageToolCall {
+            id: RESUMED_TOOL_CALL_ID.into(),
+            name: READ_REPOSITORY_FILE_TOOL.into(),
+            arguments: json!({"path": read.path}),
+        };
+        push_repository_exchange(&mut request, call, String::new(), read)?;
+        request
+            .validate_bounds()
+            .map_err(|_| Outcome::InvalidStream)?;
+        events.push("provider_started");
+        let Turn::Text(text) = receive(provider(&request), &cancelled, false)? else {
+            return Err(Outcome::InvalidStream.into());
+        };
+        Ok(text)
+    })();
+    finish_result(work, events, None)
+}
+
 fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
     mut request: ProviderRequest,
     report: &Citation,
@@ -1189,7 +1627,7 @@ fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
     events.push("provider_started");
     // JSON output mode keeps the answer free of code fences and prose.
     request.response_format = ResponseFormat::JsonObject;
-    let Turn::Text(text) = receive(provider(&request), cancelled)? else {
+    let Turn::Text(text) = receive(provider(&request), cancelled, false)? else {
         return Err(Outcome::InvalidStream.into());
     };
     if Citation::parse(text.as_bytes()).as_ref() != Some(report) {
@@ -1347,7 +1785,7 @@ mod turn_bound_tests {
     }
 
     fn outcome(events: Vec<NormalizedEvent>) -> Option<Outcome> {
-        match receive(events, &|| false) {
+        match receive(events, &|| false, false) {
             Ok(_) => None,
             Err(Failure::Runtime { outcome, .. }) => Some(outcome),
             Err(Failure::Provider { .. }) => Some(Outcome::ProviderFailed),
@@ -1443,5 +1881,596 @@ mod resident_tests {
             .resident_memory_mb,
             DEFAULT_WORKER_RESIDENT_MEMORY_MB
         );
+    }
+}
+
+#[cfg(test)]
+mod repository_tool_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempProject {
+        root: PathBuf,
+    }
+
+    impl TempProject {
+        fn new() -> Self {
+            let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
+            let root =
+                std::env::temp_dir().join(format!("impkeeper-ft01-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("temp project root");
+            Self { root }
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("temp parent");
+            }
+            std::fs::write(&path, bytes).expect("temp file");
+            path
+        }
+    }
+
+    impl Drop for TempProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            project_id: "project-a".into(),
+            task_id: "task-1".into(),
+            model_id: "fixture-model".into(),
+            model_version: "1".into(),
+            messages: vec![Message::new(Role::User, "Read a repository file")],
+            tools: Vec::new(),
+            response_format: ResponseFormat::Text,
+            modalities: Vec::new(),
+            max_output_tokens: Some(64),
+            stream: true,
+            effort: None,
+            metadata: Default::default(),
+        }
+    }
+
+    fn done(reason: &str) -> NormalizedEvent {
+        NormalizedEvent::Done {
+            stop_reason: reason.into(),
+            provider_request_id: None,
+        }
+    }
+
+    fn repository_call(id: &str, path: &str) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::TextDelta {
+                text: "Reading the file.".into(),
+            },
+            NormalizedEvent::ToolCall {
+                id: id.into(),
+                name: READ_REPOSITORY_FILE_TOOL.into(),
+                arguments_json: json!({"path": path}),
+            },
+            done("tool_use"),
+        ]
+    }
+
+    fn report_call() -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::ToolCall {
+                id: "report-1".into(),
+                name: TOOL.into(),
+                arguments_json: json!({"project": "project-a"}),
+            },
+            done("tool_use"),
+        ]
+    }
+
+    fn text_turn(text: &str) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::TextDelta { text: text.into() },
+            done("stop"),
+        ]
+    }
+
+    fn citation_turn() -> Vec<NormalizedEvent> {
+        text_turn(r#"{"test":"rejects_empty_name","file":"src/validation.rs","line":27}"#)
+    }
+
+    fn controls(
+        gate: Option<Box<dyn FnMut() -> Result<(), &'static str>>>,
+    ) -> DispatchControls<'static> {
+        DispatchControls {
+            isolation_required: false,
+            isolation_satisfied: true,
+            approval: None,
+            credential: None,
+            dispatch_gate: gate,
+            report_read: None,
+            continuation_gate: None,
+            deadline: None,
+            clock: None,
+        }
+    }
+
+    type ScriptedTurns = Arc<Mutex<VecDeque<Vec<NormalizedEvent>>>>;
+    type SeenRequests = Arc<Mutex<Vec<ProviderRequest>>>;
+
+    fn scripted(turns: Vec<Vec<NormalizedEvent>>) -> (ScriptedTurns, SeenRequests) {
+        (
+            Arc::new(Mutex::new(VecDeque::from(turns))),
+            Arc::new(Mutex::new(Vec::new())),
+        )
+    }
+
+    fn provider(
+        turns: ScriptedTurns,
+        seen: SeenRequests,
+    ) -> impl FnMut(&ProviderRequest) -> Vec<NormalizedEvent> {
+        move |request| {
+            seen.lock().expect("seen").push(request.clone());
+            turns.lock().expect("turns").pop_front().unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn repository_read_tool_turn_replays_result_and_completes() {
+        let project = TempProject::new();
+        project.write("src/validation.rs", b"fn rejects_empty_name() {\n}\n");
+        let (turns, seen) = scripted(vec![
+            repository_call("call-repo-1", "src/validation.rs"),
+            text_turn("The file declares rejects_empty_name."),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let hook_read = Arc::new(Mutex::new(None::<RepositoryRead>));
+        let hook_record = hook_read.clone();
+        let result = run_tool_turn_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls(Some(Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }))),
+            &project.root,
+            Box::new(move |read: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                *hook_record.lock().expect("hook") = Some(read.clone());
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("The file declares rejects_empty_name.")
+        );
+        assert_eq!(
+            result.events,
+            vec![
+                "provider_started",
+                "dispatch_gate_allowed",
+                "repository_read",
+                "repository_read_recorded",
+                "provider_started",
+                "completed",
+            ]
+        );
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *hook_read.lock().expect("hook"),
+            Some(RepositoryRead {
+                path: "src/validation.rs".into(),
+                content: "fn rejects_empty_name() {\n}\n".into(),
+            })
+        );
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2);
+        let first_tools: Vec<&str> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(first_tools, vec![TOOL, READ_REPOSITORY_FILE_TOOL]);
+        assert!(seen[0].messages[0].content.contains(TOOL));
+        assert!(
+            seen[0].messages[0]
+                .content
+                .contains(READ_REPOSITORY_FILE_TOOL)
+        );
+        assert!(seen[0].messages[0].content.contains("plain text"));
+        let second = &seen[1];
+        assert!(second.tools.is_empty());
+        assert_eq!(second.response_format, ResponseFormat::Text);
+        let roles: Vec<Role> = second.messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::Tool]
+        );
+        let assistant = &second.messages[2];
+        assert_eq!(assistant.tool_calls.len(), 1);
+        assert_eq!(assistant.tool_calls[0].id, "call-repo-1");
+        assert_eq!(assistant.tool_calls[0].name, READ_REPOSITORY_FILE_TOOL);
+        assert_eq!(assistant.content, "Reading the file.");
+        let tool = &second.messages[3];
+        assert_eq!(tool.tool_call_id.as_deref(), Some("call-repo-1"));
+        let payload: RepositoryRead =
+            serde_json::from_str(&tool.content).expect("tool result payload");
+        assert_eq!(payload.path, "src/validation.rs");
+        assert_eq!(payload.content, "fn rejects_empty_name() {\n}\n");
+    }
+
+    #[test]
+    fn report_tool_exchange_unchanged_when_repository_tool_is_offered() {
+        let project = TempProject::new();
+        let (turns, seen) = scripted(vec![report_call(), citation_turn()]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let repo_hook_calls = Arc::new(AtomicU32::new(0));
+        let repo_hook_counter = repo_hook_calls.clone();
+        let report_hooks = Arc::new(AtomicU32::new(0));
+        let report_counter = report_hooks.clone();
+        let mut controls = controls(Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })));
+        controls.report_read = Some(Box::new(move |_: &Citation| {
+            report_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_tool_turn_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                repo_hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                Some(
+                    br#"{"test":"rejects_empty_name","file":"src/validation.rs","line":27}"#
+                        .to_vec(),
+                )
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("`rejects_empty_name` failed at `src/validation.rs:27`.")
+        );
+        assert_eq!(
+            result.events,
+            vec![
+                "provider_started",
+                "dispatch_gate_allowed",
+                "report_read",
+                "report_recorded",
+                "provider_started",
+                "completed",
+            ]
+        );
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(report_hooks.load(Ordering::SeqCst), 1);
+        assert_eq!(repo_hook_calls.load(Ordering::SeqCst), 0);
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].response_format, ResponseFormat::JsonObject);
+        assert_eq!(
+            seen[1].messages[3].tool_call_id.as_deref(),
+            Some("report-1")
+        );
+    }
+
+    #[test]
+    fn repository_path_refusals_run_before_the_dispatch_gate() {
+        let project = TempProject::new();
+        project.write("src/validation.rs", b"fn rejects_empty_name() {}\n");
+        std::fs::create_dir_all(project.root.join("src")).expect("src dir");
+        project.write("oversize.txt", &vec![b'a'; MAX_REPOSITORY_READ_BYTES + 1]);
+        let outside = TempProject::new();
+        let secret = outside.write("secret.txt", b"OUTSIDE_SECRET_CANARY");
+        std::os::unix::fs::symlink(&secret, project.root.join("escape.txt")).expect("symlink");
+        let long_path = format!("{}.rs", "a".repeat(MAX_REPOSITORY_PATH_CHARS));
+        for (path, label) in [
+            ("/etc/passwd", READ_PATH_INVALID),
+            ("../secret.txt", READ_PATH_INVALID),
+            ("src/./validation.rs", READ_PATH_INVALID),
+            ("escape.txt", READ_PATH_OUTSIDE_ROOT),
+            ("src/missing.rs", READ_FILE_MISSING),
+            ("src", READ_NOT_A_FILE),
+            ("oversize.txt", READ_FILE_TOO_LARGE),
+            (long_path.as_str(), READ_PATH_INVALID),
+        ] {
+            let (turns, seen) = scripted(vec![
+                repository_call("call-repo-1", path),
+                text_turn("should not be reached"),
+            ]);
+            let gate_calls = Arc::new(AtomicU32::new(0));
+            let gate_counter = gate_calls.clone();
+            let hook_calls = Arc::new(AtomicU32::new(0));
+            let hook_counter = hook_calls.clone();
+            let result = run_tool_turn_loop(
+                request(),
+                &PolicyEngine::new(),
+                controls(Some(Box::new(move || {
+                    gate_counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }))),
+                &project.root,
+                Box::new(move |_: &RepositoryRead| {
+                    hook_counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                provider(turns, seen.clone()),
+                ToolJob::InProcess(Box::new(|ctx| {
+                    ctx.started();
+                    None
+                })),
+                || false,
+            );
+            assert_eq!(result.outcome, Outcome::ToolDenied, "path {path}");
+            assert_eq!(result.denial_reason, Some(label), "path {path}");
+            assert_eq!(result.events, vec!["provider_started", "tool_denied"]);
+            assert_eq!(gate_calls.load(Ordering::SeqCst), 0, "path {path}");
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 0, "path {path}");
+            assert_eq!(seen.lock().expect("seen").len(), 1, "path {path}");
+            assert!(result.answer.is_none());
+            let rendered = serde_json::to_string(&result).expect("result json");
+            assert!(!rendered.contains("OUTSIDE_SECRET_CANARY"));
+        }
+    }
+
+    #[test]
+    fn repository_invalid_argument_is_refused_before_the_dispatch_gate() {
+        let project = TempProject::new();
+        for arguments in [
+            json!({}),
+            json!({"path": 7}),
+            json!({"path": "a", "extra": 1}),
+        ] {
+            let (turns_events, seen) = {
+                let turn = vec![
+                    NormalizedEvent::ToolCall {
+                        id: "call-repo-1".into(),
+                        name: READ_REPOSITORY_FILE_TOOL.into(),
+                        arguments_json: arguments.clone(),
+                    },
+                    done("tool_use"),
+                ];
+                let (turns, seen) = scripted(vec![turn, text_turn("unused")]);
+                (turns, seen)
+            };
+            let gate_calls = Arc::new(AtomicU32::new(0));
+            let gate_counter = gate_calls.clone();
+            let result = run_tool_turn_loop(
+                request(),
+                &PolicyEngine::new(),
+                controls(Some(Box::new(move || {
+                    gate_counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }))),
+                &project.root,
+                Box::new(|_: &RepositoryRead| Ok(())),
+                provider(turns_events, seen.clone()),
+                ToolJob::InProcess(Box::new(|ctx| {
+                    ctx.started();
+                    None
+                })),
+                || false,
+            );
+            assert_eq!(result.outcome, Outcome::ToolDenied, "{arguments}");
+            assert_eq!(result.denial_reason, Some(READ_PATH_INVALID), "{arguments}");
+            assert_eq!(gate_calls.load(Ordering::SeqCst), 0, "{arguments}");
+            assert_eq!(seen.lock().expect("seen").len(), 1, "{arguments}");
+        }
+    }
+
+    #[test]
+    fn repository_binary_content_is_refused_after_dispatch_without_continuation() {
+        let project = TempProject::new();
+        project.write("binary.txt", b"text\0with nul");
+        let (turns, seen) = scripted(vec![
+            repository_call("call-repo-1", "binary.txt"),
+            text_turn("should not be reached"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let result = run_tool_turn_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls(Some(Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }))),
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(READ_FILE_BINARY));
+        assert_eq!(
+            result.events,
+            vec!["provider_started", "dispatch_gate_allowed", "tool_denied"]
+        );
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        assert!(result.answer.is_none());
+    }
+
+    #[test]
+    fn repository_dispatch_gate_denial_blocks_before_read_and_continuation() {
+        let project = TempProject::new();
+        project.write("src/validation.rs", b"PROJECT_CANARY_CONTENT");
+        let (turns, seen) = scripted(vec![
+            repository_call("call-repo-1", "src/validation.rs"),
+            text_turn("should not be reached"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let result = run_tool_turn_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls(Some(Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Err("emergency_stop_active")
+            }))),
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some("emergency_stop_active"));
+        assert_eq!(result.events, vec!["provider_started", "tool_denied"]);
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        assert!(result.answer.is_none());
+        let rendered = serde_json::to_string(&result).expect("result json");
+        assert!(!rendered.contains("PROJECT_CANARY_CONTENT"));
+    }
+
+    #[test]
+    fn second_tool_call_after_one_dispatch_refuses_tool_turn_limit() {
+        let project = TempProject::new();
+        project.write("src/validation.rs", b"fn rejects_empty_name() {}\n");
+        let (turns, seen) = scripted(vec![
+            repository_call("call-repo-1", "src/validation.rs"),
+            repository_call("call-repo-2", "src/validation.rs"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let result = run_tool_turn_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls(Some(Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }))),
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some(TOOL_TURN_LIMIT));
+        assert_eq!(
+            result.events,
+            vec![
+                "provider_started",
+                "dispatch_gate_allowed",
+                "repository_read",
+                "repository_read_recorded",
+                "provider_started",
+                "tool_denied",
+            ]
+        );
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+
+    #[test]
+    fn repository_continuation_replays_retained_read_without_dispatch() {
+        let read = RepositoryRead {
+            path: "src/validation.rs".into(),
+            content: "fn rejects_empty_name() {}\n".into(),
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_ref = seen.clone();
+        let result = run_repository_read_continuation(
+            request(),
+            &read,
+            move |provider_request| {
+                seen_ref
+                    .lock()
+                    .expect("seen")
+                    .push(provider_request.clone());
+                text_turn("The file declares rejects_empty_name.")
+            },
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("The file declares rejects_empty_name.")
+        );
+        assert_eq!(result.events, vec!["provider_started", "completed"]);
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 1);
+        let continued = &seen[0];
+        assert!(continued.tools.is_empty());
+        assert_eq!(continued.response_format, ResponseFormat::Text);
+        let roles: Vec<Role> = continued.messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::Tool]
+        );
+        let assistant = &continued.messages[2];
+        assert_eq!(assistant.tool_calls[0].id, RESUMED_TOOL_CALL_ID);
+        assert_eq!(assistant.tool_calls[0].name, READ_REPOSITORY_FILE_TOOL);
+        assert_eq!(
+            assistant.tool_calls[0].arguments,
+            json!({"path": read.path})
+        );
+        assert_eq!(
+            continued.messages[3].tool_call_id.as_deref(),
+            Some(RESUMED_TOOL_CALL_ID)
+        );
+        assert_eq!(
+            continued.messages[3].content,
+            serde_json::to_string(&read).expect("read json")
+        );
+        let tool_turn_result = run_repository_read_continuation(
+            request(),
+            &read,
+            |_| repository_call("call-repo-1", "src/validation.rs"),
+            || false,
+        );
+        assert_eq!(tool_turn_result.outcome, Outcome::InvalidStream);
+        assert!(tool_turn_result.answer.is_none());
     }
 }
