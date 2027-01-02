@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed 2027-01-02 under the standing owner approval 2026-12-18 for the self-hosting fast track (FT-04a, batch 24 slice 3 of 6), fixture/loopback evidence only. Evidence: WP04 [records-12](../packages/evidence/WP04/records-12.md). Predecessors: [ADR 0231](0231-ft01-runner-tool-turn-loop.md), [ADR 0232](0232-ft01b-multi-read-tool-loop-budget.md); file-change gate [ADR 0182](0182-wp05-reversible-file-changes.md), [ADR 0183](0183-wp05-file-change-authority.md), [ADR 0225](0225-wp04-ungated-dispatch-steering-impact.md).
+Accepted partial (fixture/loopback evidence) 2027-01-02 under the standing owner approval 2026-12-18 for the self-hosting fast track (FT-04a, batch 24 slice 3 of 6); proposal `77c84948`, implementation `ef1eec1b`, implementation CI run `53293536225` (all four jobs success), PR #77. Evidence: WP04 [records-12](../packages/evidence/WP04/records-12.md). Predecessors: [ADR 0231](0231-ft01-runner-tool-turn-loop.md), [ADR 0232](0232-ft01b-multi-read-tool-loop-budget.md); file-change gate [ADR 0182](0182-wp05-reversible-file-changes.md), [ADR 0183](0183-wp05-file-change-authority.md), [ADR 0225](0225-wp04-ungated-dispatch-steering-impact.md).
 
 ## Context
 

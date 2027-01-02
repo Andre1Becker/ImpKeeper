@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Q275 file-change runner tool-loop, product API and UI callers and Git worktree allocation (beta C1 accepted the headless `impkeeper file-change` CLI caller and preview as fixtures); Goal ETA (Q253; beta C2 accepted attempt and slot ETA history, wait separation and restart suppression as fixtures, partial); closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05/evidence-01.md#status-history).
+- Status: In progress. Open remainder: Q275 product API and UI callers for reversible changes and the runner command tool loop (beta C1 accepted the headless `impkeeper file-change` CLI caller and preview as fixtures); Goal ETA (Q253; beta C2 accepted attempt and slot ETA history, wait separation and restart suppression as fixtures, partial); closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05/evidence-01.md#status-history).
 - Cross-package slice: [effective autonomy and persistent overrides](evidence/WP01/records-05.md#slice-14--effective-projectprofile-autonomy-and-persistent-overrides-beta-s4) (beta S4) is recorded in the WP01 brief.
 - Cross-package slice: [task-bound shell dispatch applies the effective project/profile autonomy](evidence/WP01/records-11.md) (beta S4 continued, orchestrator contract 56) is recorded in the WP01 brief.
 - Cross-package slice: [task-bound tool dispatch](evidence/WP04/records-02.md) (beta B3) is recorded in the WP04 brief.
@@ -24,5 +24,5 @@
 - [ETA history, wait separation and restart suppression (beta C2)](evidence/WP05/records-05.md)
 - [FT-01 bounded runner tool-turn loop with one repository-confined read tool (accepted partial with fixture/loopback evidence; runner contract 41; implementation `7851717e`, CI run 53265516557)](evidence/WP05/records-06.md)
 - [FT-01b multi-read runner tool loop with a fixed turn cap and token/cost budget (accepted partial with fixture/loopback evidence; runner contract 42; implementation `a53ee9f5`, CI run 53277478123)](evidence/WP05/records-07.md)
-- [FT-04a isolated Git worktree, reversible multi-file patch and bounded Git diff (proposed; runner contract 43)](evidence/WP04/records-12.md)
+- [FT-04a isolated Git worktree, reversible multi-file patch and bounded Git diff (accepted partial, fixture evidence; runner contract 43; implementation `ef1eec1b`, CI run 53293536225)](evidence/WP04/records-12.md)
 - [Evidence by topic](evidence/WP05-orchestrator-slices.md)
