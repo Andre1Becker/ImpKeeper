@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed 2027-01-02 for the self-hosting fast track (FT-01b, batch 24 slice 2 of 6), fixture/loopback evidence only. Implementation and acceptance status are recorded at acceptance. Evidence: WP05 [records-07](../packages/evidence/WP05/records-07.md). Predecessor: [ADR 0231](0231-ft01-runner-tool-turn-loop.md).
+Accepted partial 2027-01-02 under the standing owner approval 2026-12-18 for the self-hosting fast track (FT-01b, batch 24 slice 2 of 6), fixture/loopback evidence only; implementation `a53ee9f5`, implementation CI run `53277478123` (all four jobs success). Evidence: WP05 [records-07](../packages/evidence/WP05/records-07.md). Predecessor: [ADR 0231](0231-ft01-runner-tool-turn-loop.md).
 
 ## Context
 

@@ -23,5 +23,5 @@
 - [Reversible file-change caller and checkpoint fork through serve (beta C1)](evidence/WP05/records-04.md)
 - [ETA history, wait separation and restart suppression (beta C2)](evidence/WP05/records-05.md)
 - [FT-01 bounded runner tool-turn loop with one repository-confined read tool (accepted partial with fixture/loopback evidence; runner contract 41; implementation `7851717e`, CI run 53265516557)](evidence/WP05/records-06.md)
-- [FT-01b multi-read runner tool loop with a fixed turn cap and token/cost budget (proposed; runner contract 42)](evidence/WP05/records-07.md)
+- [FT-01b multi-read runner tool loop with a fixed turn cap and token/cost budget (accepted partial with fixture/loopback evidence; runner contract 42; implementation `a53ee9f5`, CI run 53277478123)](evidence/WP05/records-07.md)
 - [Evidence by topic](evidence/WP05-orchestrator-slices.md)
