@@ -469,6 +469,7 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         continuation_gate: None,
         deadline,
         clock: clock_ref,
+        budget_remaining: None,
     };
     let process_scenario = matches!(
         scenario,

@@ -82,7 +82,7 @@ mod claim_cancel;
 use claim_cancel::{ClaimCancel, finish_cancelled};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 44;
+pub const RUNNER_CONTRACT_VERSION: u32 = 45;
 /// Fixed durable call id of a replayed confirmed patch receipt (FT-04a).
 pub const PATCH_CALL_ID: &str = "synpatch01";
 /// Fixed number of durable per-call journal slots of one attempt (the fixed
@@ -1332,6 +1332,10 @@ fn settled_journal_state(states: &[&'static str]) -> Option<&'static str> {
 /// already saved.
 enum Phase {
     Fresh,
+    /// A handover target attempt with no confirmed source-receipt effect
+    /// (first-turn provider limit): deliver the retained snapshot and run the
+    /// fresh tool loop on the handover route.
+    FreshHandover,
     /// The read effect is `dispatched` without a receipt: claim the task first
     /// and then mark the unconfirmed effect uncertain under the claim.
     ReconcileUnconfirmed {
@@ -1656,6 +1660,18 @@ fn provider_call(
     }
 }
 
+fn remaining_tool_budget(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+) -> Result<Option<u64>, RunnerError> {
+    let (tokens, _cost_micros) = orch
+        .database()
+        .task_loop_budget_usage(request.project_id, request.task_id)?;
+    Ok(Some(
+        impkeeper_runtime::MAX_TOOL_LOOP_TOKENS.saturating_sub(tokens),
+    ))
+}
+
 /// Stores the token usage one provider turn reported as cost evidence, with
 /// no price and therefore an `unknown` cost. Returns `false` when the provider
 /// reported usage that could not be stored; a turn without reported usage
@@ -1746,20 +1762,57 @@ fn resume_check(
 ) -> Result<ResumeCheck, RunnerError> {
     if let Some(handover) = handover_attempt(orch, request, task)? {
         let _ = active_route_for_handover(request, &handover)?;
+        if attempt_has_rows(orch, request, task.attempt)? {
+            // A fresh handover target that already dispatched its own effects
+            // before a crash or reopen replays from its own durable rows on the
+            // handover route instead of re-entering FreshHandover and colliding
+            // with them (FT-03). A prepared-only row falls back to the fresh
+            // handover path like the fresh attempt path.
+            return Ok(
+                match resolve_attempt(orch, request, task, clock, redactor)? {
+                    ResumeCheck::Phase(Phase::Fresh) => ResumeCheck::Phase(Phase::FreshHandover),
+                    other => other,
+                },
+            );
+        }
         let source_attempt = task
             .attempt
             .checked_sub(1)
             .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
         let entries = attempt_entries(orch, request, source_attempt)
             .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
-        if entries.is_empty()
-            || entries.iter().any(|(_, _, entry)| {
-                !matches!(
-                    entry.state,
-                    JournalState::Confirmed | JournalState::Reconciled
-                )
-            })
-        {
+        if entries.is_empty() {
+            // A fork-family member has no own journal rows and is never
+            // dispatched fresh: preserve the binding refusal (ADR 0179).
+            if orch
+                .database()
+                .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))?
+                .is_some()
+            {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            // First-turn quota handover: the source attempt dispatched no
+            // effect, so there is no confirmed receipt to continue from. The
+            // target runs the fresh tool loop on the handover route with the
+            // retained snapshot delivered first (FT-03).
+            let latest = orch
+                .database()
+                .latest_checkpoint_version(request.project_id, request.task_id)?
+                .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+            if latest.version < handover.checkpoint_version {
+                return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+            }
+            if latest.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+                return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+            }
+            return Ok(ResumeCheck::Phase(Phase::FreshHandover));
+        }
+        if entries.iter().any(|(_, _, entry)| {
+            !matches!(
+                entry.state,
+                JournalState::Confirmed | JournalState::Reconciled
+            )
+        }) {
             return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
         }
         let latest = orch
@@ -1775,6 +1828,19 @@ fn resume_check(
         let phase = resume_phase(&entries, request, orch)?;
         return Ok(ResumeCheck::Phase(phase));
     }
+    resolve_attempt(orch, request, task, clock, redactor)
+}
+
+/// Resolves the durable phase of one attempt from its own journal rows and the
+/// latest retained checkpoint; used for the current attempt of a non-handover
+/// task and for a handover target that already has its own durable rows.
+fn resolve_attempt(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    task: &Task,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<ResumeCheck, RunnerError> {
     let entries = attempt_entries(orch, request, task.attempt)?;
     let mut cargo_rows: Vec<(u32, String, JournalEntry)> = Vec::new();
     for index in 1..=MAX_CARGO_COMMANDS as u32 {
@@ -2117,6 +2183,37 @@ fn attempt_entries(
     Ok(entries)
 }
 
+/// Whether one attempt already has any durable journal row (a read call slot,
+/// the patch key or a cargo call slot). Read-only; absent rows stop the scan at
+/// the first missing contiguous slot.
+fn attempt_has_rows(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Result<bool, RunnerError> {
+    if !attempt_entries(orch, request, attempt)?.is_empty() {
+        return Ok(true);
+    }
+    match orch
+        .database()
+        .get_journal(&patch_idem_key(request, attempt))
+    {
+        Ok(_) => return Ok(true),
+        Err(StorageError::JournalNotFound { .. }) => {}
+        Err(error) => return Err(RunnerError::Storage(error)),
+    }
+    // Cargo call rows are contiguous from slot 1 (the resolver stops at the
+    // first missing slot), so slot 1 decides whether any cargo row exists.
+    match orch
+        .database()
+        .get_journal(&cargo_idem_key(request, attempt, 1))
+    {
+        Ok(_) => Ok(true),
+        Err(StorageError::JournalNotFound { .. }) => Ok(false),
+        Err(error) => Err(RunnerError::Storage(error)),
+    }
+}
+
 fn reconciliation_outcome(
     request: &RunnerRequest<'_>,
     task: &Task,
@@ -2198,35 +2295,6 @@ fn fork_phase(request: &RunnerRequest<'_>, orch: &Orchestrator) -> Result<Phase,
     } else {
         Phase::Continue { citation }
     })
-}
-
-/// Durable confirmation state of this attempt's read effects: any confirmed or
-/// reconciled call row of the attempt counts. A fork-family member has no own
-/// journal rows: its read effect was confirmed or reconciled by another family
-/// member and resolved through the family receipt (ADR 0179), so that receipt
-/// is an equally durable confirmation.
-fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, attempt: u32) -> bool {
-    let entries = attempt_entries(orch, request, attempt).unwrap_or_default();
-    let own = entries.iter().any(|(_, _, entry)| {
-        matches!(
-            entry.state,
-            JournalState::Confirmed | JournalState::Reconciled
-        )
-    });
-    let patch = matches!(
-        attempt_patch_state(orch, request, attempt),
-        Some("confirmed" | "reconciled")
-    );
-    let cargo = matches!(
-        attempt_cargo_state(orch, request, attempt),
-        Some("confirmed" | "reconciled")
-    );
-    own || patch
-        || cargo
-        || orch
-            .database()
-            .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))
-            .is_ok_and(|receipt| receipt.is_some())
 }
 
 fn read_payload(request: &RunnerRequest<'_>) -> Value {
@@ -2699,6 +2767,55 @@ fn run_claimed(
         Phase::ReconcileUnconfirmed { idem_key } => {
             reconcile_unconfirmed(orch, request, clock, redactor, &idem_key, out)
         }
+        Phase::FreshHandover => {
+            // The first fresh attempt already consumed the invocation's
+            // one-shot report job, so a second in-invocation handover target
+            // uses a placeholder report job (a report-tool call then refuses
+            // `report_unavailable`); repository/patch/cargo tools do not use it.
+            let job = job.unwrap_or_else(|| {
+                ToolJob::InProcess(Box::new(|ctx: impkeeper_runtime::ToolContext| {
+                    ctx.started();
+                    None
+                }))
+            });
+            let handover = handover_attempt(orch, request, &claimed.task)?
+                .ok_or(RunnerError::InvalidInput("resume_route_missing"))?;
+            let active = active_route_for_handover(request, &handover)?;
+            if !handover_billing_allowed(orch, request, &handover)? {
+                let reason = "paid_fallback_not_authorized";
+                let blocked = match orch.database_mut().block_delegation_parent(
+                    DelegationFence::from_claim(claimed)?,
+                    reason,
+                    clock.as_ref(),
+                    redactor,
+                ) {
+                    Ok(task) => task,
+                    Err(error) if claim_released(orch, request, proof.lease_epoch, &error)? => {
+                        return released_outcome(orch, request, out, &idem_key);
+                    }
+                    Err(error) => return Err(RunnerError::Storage(error)),
+                };
+                out.reason = Some(reason.to_string());
+                out.status = Some(blocked.status.as_str().to_string());
+                out.task_version = Some(blocked.version);
+                return Ok(out);
+            }
+            run_fresh(
+                orch,
+                request,
+                job,
+                clock,
+                redactor,
+                proof,
+                idem_key,
+                out,
+                &active,
+                failover_scheduled,
+                approvals,
+                claimed,
+                worktree,
+            )
+        }
         Phase::Continue { citation } => run_continuation_phase(
             orch,
             request,
@@ -2901,6 +3018,42 @@ fn run_fresh(
     if let Err(label) = revalidate_linked_task_route(orch, request, active, clock.as_ref())? {
         return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
     }
+    let mut handover_context_message = None;
+    if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
+        let failover = request
+            .failover
+            .as_ref()
+            .ok_or(RunnerError::InvalidInput("failover_config"))?;
+        let loaded =
+            match load_handover_context(orch, request, &handover, failover.target_context_tokens) {
+                Ok(loaded) => loaded,
+                Err(label) => {
+                    return finish_failed(
+                        orch, request, label, proof, out, clock, redactor, &idem_key,
+                    );
+                }
+            };
+        if loaded.compressed {
+            match record_handover_compression(orch, claimed, &handover, clock.as_ref(), redactor) {
+                Ok(true) => {}
+                Ok(false) => {
+                    out.outcome = "failed";
+                    out.reason = Some("loop_detected".to_string());
+                    out.status = outcome_status(orch, request.project_id, request.task_id);
+                    out.task_version = Some(task_version(orch, request)?);
+                    out.journal_state =
+                        journal_state(orch, request.project_id, request.task_id, &idem_key);
+                    return Ok(out);
+                }
+                Err(label) => {
+                    return finish_failed(
+                        orch, request, label, proof, out, clock, redactor, &idem_key,
+                    );
+                }
+            }
+        }
+        handover_context_message = Some(format!("{HANDOVER_CONTEXT_PREFIX}{}", loaded.text));
+    }
     let (client, context) = runner_client(request, active);
     let initial = CheckpointDraft::minimal(1, request.goal, READ_NEXT_STEP);
     let first_checkpoint = orch.checkpoint(
@@ -3093,6 +3246,7 @@ fn run_fresh(
     };
     let policy = PolicyEngine::new();
 
+    let tool_budget_remaining = remaining_tool_budget(orch, request)?;
     let dispatched = Cell::new(false);
     let confirmed = Cell::new(false);
     let repository_confirmed = Cell::new(false);
@@ -3846,12 +4000,16 @@ fn run_fresh(
         continuation_gate: Some(Box::new(continuation_gate)),
         deadline,
         clock: clock_ref,
+        budget_remaining: tool_budget_remaining,
     };
-    let initial_request = provider_request(
-        request,
-        active,
-        vec![Message::new(Role::User, request.goal)],
-    );
+    let initial_messages = match handover_context_message {
+        Some(context) => vec![Message::new(
+            Role::User,
+            format!("{context}\n\n{}", request.goal),
+        )],
+        None => vec![Message::new(Role::User, request.goal)],
+    };
+    let initial_request = provider_request(request, active, initial_messages);
     let result = if let Some(root) = worktree_root.as_ref() {
         let tools = WorktreeTools {
             root: root.as_path(),
@@ -4029,8 +4187,8 @@ fn run_fresh(
             out,
             proof,
             active,
-            confirmed.get(),
             failover_scheduled,
+            provider_failure_label.get(),
         );
     }
 
@@ -4269,7 +4427,6 @@ fn run_continue(
     failover_scheduled: &Cell<bool>,
     claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
-    let confirmed = journal_confirmed(orch, request, claimed.task.attempt);
     let confirmed_read = match &continuation {
         Continuation::Report(_) => ConfirmedRead::Report,
         Continuation::Repository(reads) => ConfirmedRead::Repository {
@@ -4450,7 +4607,6 @@ fn run_continue(
         &idem_key,
         result,
         provider_failure_label.get(),
-        confirmed,
         confirmed_read,
         out,
         active,
@@ -4614,7 +4770,6 @@ fn finish_continuation(
     idem_key: &str,
     result: RunResult,
     provider_label: Option<&'static str>,
-    confirmed: bool,
     confirmed_read: ConfirmedRead,
     out: RunnerOutcome,
     active: &ActiveRoute,
@@ -4670,8 +4825,8 @@ fn finish_continuation(
             out,
             proof,
             active,
-            confirmed,
             failover_scheduled,
+            provider_label,
         );
     }
     let label = failure_label(&result, provider_label);
@@ -4689,16 +4844,53 @@ fn finish_waiting(
     out: RunnerOutcome,
     proof: LeaseProof<'_>,
     active: &ActiveRoute,
-    confirmed: bool,
     failover_scheduled: &Cell<bool>,
+    provider_label: Option<&'static str>,
 ) -> Result<RunnerOutcome, RunnerError> {
-    if confirmed
-        && let Some(failover) = request.failover.as_ref()
-        && matches!(result.provider_error, Some(ErrorKind::QuotaExhausted))
-        && orch
-            .list_handovers(request.project_id, request.task_id)?
-            .is_empty()
+    // Authentication failures and context overflow are fixed refusals with no
+    // failover (FT-03); a transient rate limit keeps the bounded quota wait.
+    // A locked credential gate is a manual credential wait, not a provider
+    // authentication failure.
+    if let Some(kind) = result.provider_error
+        && provider_label != Some("credential")
+        && matches!(
+            kind,
+            ErrorKind::AuthExpired | ErrorKind::AuthRevoked | ErrorKind::ContextOverflow
+        )
     {
+        return finish_failed(
+            orch,
+            request,
+            kind.as_str(),
+            proof,
+            out,
+            clock,
+            redactor,
+            idem_key,
+        );
+    }
+    if matches!(result.provider_error, Some(ErrorKind::QuotaExhausted))
+        && let Some(failover) = request.failover.as_ref()
+    {
+        // A dispatched/prepared/uncertain journal row must be reconciled before
+        // another route proceeds; an unconfirmed effect never triggers
+        // failover. With no unreconciled row a first turn (no effect yet) and a
+        // confirmed effect both hand over, including more than one handover per
+        // task (FT-03).
+        if orch
+            .database()
+            .has_unreconciled_journal(request.project_id, request.task_id)?
+        {
+            return finish_uncertain(
+                orch,
+                request,
+                "quota_exhausted",
+                out,
+                clock,
+                redactor,
+                idem_key,
+            );
+        }
         return finish_failover(
             orch,
             request,
@@ -4823,6 +5015,15 @@ fn finish_failover(
         out.task_version = Some(task_version(orch, request)?);
         out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
         return Ok(out);
+    }
+    // All configured routes are already used/exhausted as handover targets:
+    // no candidate remains, so the task parks in a durable quota wait. A
+    // provider-reported known reset waits automatic at that exact reset; an
+    // unknown reset parks manual with no due time (FT-03).
+    if remaining_failover_candidates(orch, request, failover.candidates)?.is_empty() {
+        return finish_exhausted_failover_wait(
+            orch, request, clock, redactor, result, proof, out, idem_key,
+        );
     }
     let task = current_task(orch, request.project_id, request.task_id)?;
     let checkpoint_version = orch
@@ -5076,6 +5277,94 @@ fn reported_reset_at(reset_at: Option<i64>, retry_after_s: Option<u64>, now: i64
     reset_at.or_else(|| now.checked_add(i64::try_from(retry_after_s?).ok()?))
 }
 
+/// Candidate routes of a handover attempt after removing every route already
+/// used as a handover target of this task. Configured route order stays the
+/// exact dispatch order and an exhausted route is never dispatched again
+/// (FT-03). The primary route of a fresh attempt is not a handover target and
+/// stays subject to durable quota/policy state as before.
+fn remaining_failover_candidates(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    candidates: &[RouteCandidate],
+) -> Result<Vec<RouteCandidate>, RunnerError> {
+    let prior_targets: Vec<(String, String)> = orch
+        .list_handovers(request.project_id, request.task_id)?
+        .into_iter()
+        .map(|handover| (handover.target_provider, handover.target_model))
+        .collect();
+    Ok(candidates
+        .iter()
+        .filter(|candidate| {
+            !prior_targets.iter().any(|(provider, model)| {
+                provider == candidate.provider.as_str() && model == &candidate.model
+            })
+        })
+        .cloned()
+        .collect())
+}
+
+/// Durable all-exhausted quota wait: no active lease, no further provider
+/// request; a provider-reported known reset waits automatic at that exact
+/// time, an unknown reset parks manual with no due time and only an explicit
+/// resume can continue (FT-03).
+#[allow(clippy::too_many_arguments)]
+fn finish_exhausted_failover_wait(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    result: &RunResult,
+    proof: LeaseProof<'_>,
+    mut out: RunnerOutcome,
+    idem_key: &str,
+) -> Result<RunnerOutcome, RunnerError> {
+    let now = clock.now_unix_seconds();
+    let reset = reported_reset_at(result.reset_at, result.retry_after_s, now).filter(|r| *r > now);
+    let resume_policy = if reset.is_some() {
+        ResumePolicy::Auto
+    } else {
+        ResumePolicy::Manual
+    };
+    let waited = match orch.wait_fenced(
+        &WaitRequest {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            expected_version: task_version(orch, request)?,
+            reason: WaitReason::Quota,
+            resume_policy,
+            next_eligible_at: reset,
+        },
+        proof,
+        clock.as_ref(),
+        redactor,
+    ) {
+        Ok(waited) => waited,
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            return released_outcome(orch, request, out, idem_key);
+        }
+        Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
+            return lease_failure_outcome(orch, request, &error, out, idem_key);
+        }
+        Err(error) => return Err(RunnerError::Orchestrator(error)),
+    };
+    out.outcome = "waiting";
+    out.status = Some(waited.status.as_str().to_string());
+    out.reason = Some(
+        if reset.is_some() {
+            "quota_exhausted"
+        } else {
+            "quota_wait_exhausted"
+        }
+        .to_string(),
+    );
+    out.wait_reason = Some(WaitReason::Quota.as_str().to_string());
+    out.task_version = Some(waited.version);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn invoke_failure_handler(
     orch: &mut Orchestrator,
@@ -5098,14 +5387,15 @@ fn invoke_failure_handler(
     // The gate time the wait is planned from: after a backward clock jump the
     // durable watermark is ahead of the raw clock.
     let now = gate_now(orch.database(), clock)?;
-    let wait_attempt = durable_wait_attempt(orch, request)?.max(failover.wait_attempt);
+    let mut candidates = remaining_failover_candidates(orch, request, failover.candidates)?;
+    let durable_attempts = durable_wait_attempt(orch, request)?;
+    let wait_attempt = durable_attempts.max(failover.wait_attempt);
     // A reported reset that is already over, or one after the last attempt,
     // must not schedule another automatic retry outside the backoff bounds.
     let quota_reset_at = reported_reset_at(result.reset_at, result.retry_after_s, now)
         .filter(|reset| *reset > now && wait_attempt < failover.wait_policy.max_attempts);
     let refs = TaskAuthorityRefs::default();
     let mut random = DeterministicRandom::new(u64::from(wait_attempt) + 1);
-    let mut candidates = failover.candidates.to_vec();
     refuse_undisclosed(&request.provider_auth, &mut candidates);
     let draft = ProviderFailureDraft {
         project_id: request.project_id,

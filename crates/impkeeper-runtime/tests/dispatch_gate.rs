@@ -79,6 +79,7 @@ fn dispatch_gate_error_denies_with_fixed_label_and_no_tool_io() {
         continuation_gate: None,
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let result = run_report(
         request(),
@@ -116,6 +117,7 @@ fn dispatch_gate_success_allows_single_dispatch_and_continuation() {
         continuation_gate: None,
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let turns = Arc::new(AtomicU32::new(0));
     let turn_counter = turns.clone();
@@ -188,6 +190,7 @@ fn report_read_hook_runs_once_between_read_and_continuation() {
         continuation_gate: None,
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let result = run_report(
         request(),
@@ -231,6 +234,7 @@ fn report_read_hook_error_fails_closed_without_continuation_turn() {
         continuation_gate: None,
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let result = run_report(
         request(),
@@ -330,6 +334,7 @@ fn continuation_gate_denial_ends_run_with_hook_failed_without_continuation_turn(
         })),
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let called = Arc::new(AtomicBool::new(false));
     let result = run_report(
@@ -377,6 +382,7 @@ fn continuation_gate_allows_continuation_with_fixed_event() {
         })),
         deadline: None,
         clock: None,
+        budget_remaining: None,
     };
     let turns = Arc::new(AtomicU32::new(0));
     let turn_counter = turns.clone();

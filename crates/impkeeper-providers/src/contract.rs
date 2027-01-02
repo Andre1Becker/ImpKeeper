@@ -309,6 +309,7 @@ impl NormalizedEvent {
 pub enum ErrorKind {
     RateLimited,
     QuotaExhausted,
+    ContextOverflow,
     AuthExpired,
     AuthRevoked,
     Malformed,
@@ -324,6 +325,7 @@ impl ErrorKind {
         match self {
             Self::RateLimited => "rate_limited",
             Self::QuotaExhausted => "quota_exhausted",
+            Self::ContextOverflow => "context_overflow",
             Self::AuthExpired => "auth_expired",
             Self::AuthRevoked => "auth_revoked",
             Self::Malformed => "malformed",
@@ -340,6 +342,7 @@ impl ErrorKind {
         match self {
             Self::RateLimited => "provider rate limit reached",
             Self::QuotaExhausted => "provider quota or budget exhausted",
+            Self::ContextOverflow => "provider context window exceeded",
             Self::AuthExpired => "provider credential expired or invalid",
             Self::AuthRevoked => "provider credential revoked or forbidden",
             Self::Malformed => "malformed provider response",
