@@ -289,6 +289,7 @@ fn worktree_patch_applies_multi_file_revert_restores_exact_and_diff_is_bounded()
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let outcome = run_next_task_with_worktree(
         &mut orch,
@@ -451,6 +452,7 @@ fn dirty_target_is_refused_with_zero_overwrite_journal_or_provider_turn() {
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let outcome = run_next_task_with_worktree(
         &mut orch,
@@ -512,6 +514,7 @@ fn symlink_escape_is_refused_before_dispatch_gate_with_zero_effects() {
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let outcome = run_next_task_with_worktree(
         &mut orch,
@@ -554,6 +557,7 @@ fn restart_after_confirmed_patch_replays_synpatch01_without_repeating_the_apply(
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let first = run_next_task_with_worktree(
         &mut orch,
@@ -676,6 +680,7 @@ fn refusal_matrix_policy_steering_invalid_content_and_secret_content_zero_effect
         let worktree = WorktreeConfig {
             location_root: &location,
             base_commit: "HEAD",
+            shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
         };
         let ledger_before = ledger_count(&db_path);
         let outcome = run_next_task_with_worktree(
@@ -739,6 +744,7 @@ fn refusal_matrix_policy_steering_invalid_content_and_secret_content_zero_effect
         let worktree = WorktreeConfig {
             location_root: &location,
             base_commit: "HEAD",
+            shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
         };
         let outcome = run_next_task_with_worktree(
             &mut orch,
@@ -795,6 +801,7 @@ fn refusal_matrix_policy_steering_invalid_content_and_secret_content_zero_effect
         let worktree = WorktreeConfig {
             location_root: &location,
             base_commit: "HEAD",
+            shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
         };
         let ledger_before = ledger_count(&db_path);
         let outcome = run_next_task_with_worktree(
@@ -848,6 +855,7 @@ fn over_budget_patch_preview_refuses_without_writing_files_or_journal() {
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let outcome = run_next_task_with_worktree(
         &mut orch,
@@ -900,6 +908,7 @@ fn expired_lease_at_patch_dispatch_refuses_with_zero_effects() {
         let worktree = WorktreeConfig {
             location_root: &location_thread,
             base_commit: "HEAD",
+            shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
         };
         run_next_task_with_worktree(
             &mut orch,
@@ -966,6 +975,7 @@ fn secret_preimage_patch_refuses_file_change_secret_with_zero_effects() {
     let worktree = WorktreeConfig {
         location_root: &location,
         base_commit: "HEAD",
+        shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
     };
     let ledger_before = ledger_count(&db_path);
     let outcome = run_next_task_with_worktree(
@@ -1020,6 +1030,7 @@ fn emergency_stop_at_patch_precheck_refuses_with_zero_effects() {
         let worktree = WorktreeConfig {
             location_root: &location_thread,
             base_commit: "HEAD",
+            shell_worker: Path::new("/nonexistent/impkeeper-shell-worker"),
         };
         run_next_task_with_worktree(
             &mut orch,

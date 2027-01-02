@@ -7,11 +7,17 @@ use serde_json::Value;
 const WORKER_BIN: &str = env!("CARGO_BIN_EXE_impkeeper-sandbox-worker");
 const CANARY_OUTSIDE: &str = "CANARY_OUTSIDE_PROJECT_1234";
 const CANARY_ENV: &str = "CANARY_ENV_SECRET_5678";
+const CANARY_CREDENTIALS: &str = "CANARY_CARGO_CREDENTIALS_9012";
 
 struct Layout {
     _dir: tempfile::TempDir,
     project_root: std::path::PathBuf,
     project_file: std::path::PathBuf,
+    rename_from: std::path::PathBuf,
+    rename_to: std::path::PathBuf,
+    cargo_home: std::path::PathBuf,
+    cargo_cache_file: std::path::PathBuf,
+    cargo_credentials_file: std::path::PathBuf,
     outside_file: std::path::PathBuf,
     outside_write: std::path::PathBuf,
     socket_path: String,
@@ -21,8 +27,21 @@ fn layout() -> Layout {
     let dir = tempfile::tempdir().unwrap();
     let project_root = dir.path().join("project-a");
     fs::create_dir_all(project_root.join("files")).unwrap();
+    fs::create_dir_all(project_root.join("from")).unwrap();
+    fs::create_dir_all(project_root.join("to")).unwrap();
     let project_file = project_root.join("files/ok.txt");
     fs::write(&project_file, b"project content").unwrap();
+    let rename_from = project_root.join("from/move.txt");
+    fs::write(&rename_from, b"move me").unwrap();
+    let rename_to = project_root.join("to/move.txt");
+    // Host cargo home shape: dependency cache subdirectory and credential files.
+    let cargo_home = dir.path().join("home/.cargo");
+    let cargo_cache_file = cargo_home.join("registry/index/cache.txt");
+    fs::create_dir_all(cargo_cache_file.parent().unwrap()).unwrap();
+    fs::write(&cargo_cache_file, b"cached crate index").unwrap();
+    let cargo_credentials_file = cargo_home.join("credentials.toml");
+    fs::write(&cargo_credentials_file, CANARY_CREDENTIALS).unwrap();
+    fs::write(cargo_home.join("config.toml"), b"[net]\noffline = true\n").unwrap();
     let outside_file = dir.path().join("vault-like-outside.db");
     fs::write(&outside_file, CANARY_OUTSIDE).unwrap();
     let outside_write = dir.path().join("outside-write.txt");
@@ -31,6 +50,11 @@ fn layout() -> Layout {
         _dir: dir,
         project_root,
         project_file,
+        rename_from,
+        rename_to,
+        cargo_home,
+        cargo_cache_file,
+        cargo_credentials_file,
         outside_file,
         outside_write,
         socket_path,
@@ -51,6 +75,10 @@ fn base_command(layout: &Layout, profile: SandboxProfile) -> Command {
         .arg(&layout.socket_path)
         .arg("--project-file")
         .arg(&layout.project_file)
+        .arg("--rename-from")
+        .arg(&layout.rename_from)
+        .arg("--rename-to")
+        .arg(&layout.rename_to)
         .arg("--env-key")
         .arg("IMPKEEPER_TEST_ENV_CANARY");
     cmd
@@ -90,6 +118,11 @@ fn sandbox_probe_denies_escape_and_network_and_reports_env_isolation() {
     assert_eq!(value["checks"]["setuid_denied"], true);
     assert_eq!(value["checks"]["env_secret_absent"], true);
     assert_eq!(value["checks"]["project_read_allowed"], true);
+    // Writable profile: in-project cross-directory rename is allowed (ABI v2
+    // `REFER` granted only on the writable project root).
+    assert_eq!(value["checks"]["cross_directory_rename_policy"], true);
+    assert!(layout.rename_to.is_file());
+    assert!(!layout.rename_from.exists());
     assert!(!stdout.contains(CANARY_OUTSIDE));
     assert!(!stdout.contains(CANARY_ENV));
     assert!(!layout.outside_write.exists());
@@ -109,6 +142,40 @@ fn read_profile_keeps_project_reads_allowed_but_still_confined() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["checks"]["project_read_allowed"], true);
     assert_eq!(value["checks"]["read_outside_denied"], true);
+    // Read-only profile: the ABI v2 `REFER` right is handled without being
+    // granted, so an in-project cross-directory rename stays denied and the
+    // file is not moved.
+    assert_eq!(value["checks"]["cross_directory_rename_policy"], true);
+    assert!(layout.rename_from.is_file());
+    assert!(!layout.rename_to.exists());
+}
+
+#[test]
+fn read_exec_root_grants_only_the_cache_subdirectory_not_cargo_credentials() {
+    let layout = layout();
+    let mut cmd = base_command(&layout, SandboxProfile::BuildTest);
+    cmd.arg("--read-exec-root")
+        .arg(layout.cargo_home.join("registry"))
+        .arg("--read-exec-allowed-file")
+        .arg(&layout.cargo_cache_file)
+        .arg("--read-exec-denied-file")
+        .arg(&layout.cargo_credentials_file);
+    let out = cmd.output().expect("run worker");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "worker failed: status={:?} stdout={stdout} stderr={stderr}",
+        out.status
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("worker json");
+    assert_eq!(value["ok"], true, "probe checks: {value}");
+    assert_eq!(value["checks"]["read_exec_allowed_file"], true);
+    assert_eq!(value["checks"]["read_exec_denied_file"], true);
+    assert!(
+        !stdout.contains(CANARY_CREDENTIALS),
+        "credential file content must never be readable beneath the narrowed root"
+    );
 }
 
 #[test]

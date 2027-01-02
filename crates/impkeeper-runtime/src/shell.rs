@@ -16,13 +16,15 @@ use crate::{
     run_process_worker,
 };
 
-pub const SHELL_CONTRACT_VERSION: u32 = 4;
+pub const SHELL_CONTRACT_VERSION: u32 = 5;
 pub const SHELL_TOOL: &str = "run_shell_command";
-pub const SHELL_ALLOWLIST: [&str; 4] = [
+pub const SHELL_ALLOWLIST: [&str; 6] = [
     "fixture-tests",
     "fixture-inspect",
     "fixture-status",
     "toolchain-run",
+    "cargo-build",
+    "cargo-test",
 ];
 pub const MAX_SHELL_ARGS: usize = 8;
 pub const MAX_SHELL_ARG_BYTES: usize = 64;
@@ -32,6 +34,19 @@ pub const MAX_TOOLCHAIN_OUTPUT_BYTES: usize = 256;
 /// Maximum raw bytes the worker may report having captured: the output cap
 /// plus one byte to detect truncation.
 pub const MAX_TOOLCHAIN_CAPTURE_BYTES: u64 = MAX_TOOLCHAIN_OUTPUT_BYTES as u64 + 1;
+/// Maximum bounded Cargo diagnostics excerpt exported as evidence (FT-04b).
+pub const MAX_CARGO_DIAGNOSTICS_BYTES: usize = 2048;
+/// Hard total output bound of one Cargo command; beyond it the worker refuses
+/// `output_oversize` (FT-04b).
+pub const MAX_CARGO_OUTPUT_HARD_BYTES: u64 = 262_144;
+/// Fixed status labels of a completed Cargo command result (FT-04b).
+pub const CARGO_STATUS_LABELS: [&str; 3] = ["passed", "compile_failed", "test_failed"];
+/// Fixed worker refusal labels for the cargo commands (FT-04b).
+pub const CARGO_REFUSAL_LABELS: [&str; 3] = [
+    "toolchain_unavailable",
+    "toolchain_timeout",
+    "output_oversize",
+];
 /// Fixed worker refusal labels for the real host toolchain command.
 pub const TOOLCHAIN_REFUSAL_LABELS: [&str; 4] = [
     "toolchain_unavailable",
@@ -134,6 +149,7 @@ pub fn validate_command(command: &str, args: &[String]) -> Result<(), &'static s
         "toolchain-run" => {
             args.len() == 1 && safe_relative_path(&args[0]) && args[0].ends_with(".rs")
         }
+        "cargo-build" | "cargo-test" => args.is_empty(),
         _ => false,
     };
     if arity_ok {
@@ -236,18 +252,68 @@ pub fn validated_evidence(command: &str, args: &[String], bytes: &[u8]) -> Optio
             evidence.insert("output_bytes".into(), json!(output_bytes));
             evidence.insert("output_truncated".into(), json!(output_truncated));
         }
+        "cargo-build" | "cargo-test" => {
+            if object.get("toolchain").and_then(Value::as_str) != Some("cargo") {
+                return None;
+            }
+            let status = object.get("status")?.as_str()?;
+            if !CARGO_STATUS_LABELS.contains(&status) {
+                return None;
+            }
+            if command == "cargo-build" && status == "test_failed" {
+                return None;
+            }
+            let compiled = object.get("compiled")?.as_bool()?;
+            let passed = object.get("passed")?.as_bool()?;
+            let exit_code = object.get("exit_code")?.as_i64()?;
+            let consistent = match status {
+                "passed" => compiled && passed && exit_code == 0,
+                "compile_failed" => !compiled && !passed && exit_code != 0,
+                "test_failed" => compiled && !passed && exit_code != 0,
+                _ => false,
+            };
+            if !consistent {
+                return None;
+            }
+            let diagnostics = object.get("diagnostics")?.as_str()?;
+            if diagnostics.len() > MAX_CARGO_DIAGNOSTICS_BYTES
+                || !diagnostics
+                    .bytes()
+                    .all(|byte| (0x20..=0x7e).contains(&byte) || byte == b'\n' || byte == b'\t')
+            {
+                return None;
+            }
+            let diagnostics_bytes = object.get("diagnostics_bytes")?.as_u64()?;
+            let diagnostics_truncated = object.get("diagnostics_truncated")?.as_bool()?;
+            if diagnostics_bytes > MAX_CARGO_OUTPUT_HARD_BYTES
+                || diagnostics.len() as u64 > diagnostics_bytes
+                || diagnostics_truncated != ((diagnostics.len() as u64) < diagnostics_bytes)
+            {
+                return None;
+            }
+            evidence.insert("toolchain".into(), json!("cargo"));
+            evidence.insert("compiled".into(), json!(compiled));
+            evidence.insert("passed".into(), json!(passed));
+            evidence.insert("status".into(), json!(status));
+            evidence.insert("exit_code".into(), json!(exit_code));
+            evidence.insert("diagnostics".into(), json!(diagnostics));
+            evidence.insert("diagnostics_bytes".into(), json!(diagnostics_bytes));
+            evidence.insert("diagnostics_truncated".into(), json!(diagnostics_truncated));
+        }
         _ => return None,
     }
     Some(Value::Object(evidence))
 }
 
-/// Parse a fixed worker refusal payload for the toolchain command. Only the
-/// allowlisted refusal labels are accepted; anything else stays a generic
-/// failure.
+/// Parse a fixed worker refusal payload for the toolchain commands. Only the
+/// allowlisted refusal labels of the command are accepted; anything else
+/// stays a generic failure.
 fn toolchain_refusal_label(command: &str, bytes: &[u8]) -> Option<&'static str> {
-    if command != "toolchain-run" {
-        return None;
-    }
+    let labels: &[&'static str] = match command {
+        "toolchain-run" => &TOOLCHAIN_REFUSAL_LABELS,
+        "cargo-build" | "cargo-test" => &CARGO_REFUSAL_LABELS,
+        _ => return None,
+    };
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let object = value.as_object()?;
     if object.get("ok").and_then(Value::as_bool) != Some(false)
@@ -257,10 +323,7 @@ fn toolchain_refusal_label(command: &str, bytes: &[u8]) -> Option<&'static str> 
         return None;
     }
     let error = object.get("error")?.as_str()?;
-    TOOLCHAIN_REFUSAL_LABELS
-        .iter()
-        .find(|label| **label == error)
-        .copied()
+    labels.iter().find(|label| **label == error).copied()
 }
 
 /// Bind an approval scope to the exact project, tool, operation, command,
@@ -638,6 +701,129 @@ mod tests {
             validate_command("toolchain-run", &["src/main.rs".into(), "extra".into()]),
             Err("argument_invalid")
         );
+        assert_eq!(validate_command("cargo-build", &[]), Ok(()));
+        assert_eq!(validate_command("cargo-test", &[]), Ok(()));
+        assert_eq!(
+            validate_command("cargo-build", &["src/main.rs".into()]),
+            Err("argument_invalid")
+        );
+        assert_eq!(
+            validate_command("cargo-test", &["--release".into()]),
+            Err("argument_invalid")
+        );
+    }
+
+    #[test]
+    fn cargo_evidence_and_refusal_labels_are_fixed() {
+        for (command, status, compiled, passed, exit_code) in [
+            ("cargo-build", "passed", true, true, 0),
+            ("cargo-build", "compile_failed", false, false, 101),
+            ("cargo-test", "passed", true, true, 0),
+            ("cargo-test", "compile_failed", false, false, 101),
+            ("cargo-test", "test_failed", true, false, 101),
+        ] {
+            let good = json!({
+                "ok": true, "action": SHELL_TOOL, "command": command, "args_count": 0,
+                "outside_denied": true, "network_denied": true, "env_isolated": true,
+                "toolchain": "cargo", "compiled": compiled, "passed": passed,
+                "status": status, "exit_code": exit_code,
+                "diagnostics": "error: missing value\n", "diagnostics_bytes": 21,
+                "diagnostics_truncated": false, "extra": "must not be exported"
+            });
+            let evidence = validated_evidence(command, &[], &serde_json::to_vec(&good).unwrap())
+                .expect("valid cargo evidence");
+            assert_eq!(evidence["toolchain"], "cargo");
+            assert_eq!(evidence["status"], status);
+            assert_eq!(evidence["compiled"], compiled);
+            assert_eq!(evidence["passed"], passed);
+            assert_eq!(evidence["exit_code"], exit_code);
+            assert_eq!(evidence["diagnostics"], "error: missing value\n");
+            assert_eq!(evidence["diagnostics_bytes"], 21);
+            assert_eq!(evidence["diagnostics_truncated"], false);
+            assert!(evidence.get("extra").is_none());
+        }
+
+        // A genuinely truncated capture is accepted with an honest flag.
+        let long = "a".repeat(MAX_CARGO_DIAGNOSTICS_BYTES);
+        let mut truncated = json!({
+            "ok": true, "action": SHELL_TOOL, "command": "cargo-build", "args_count": 0,
+            "outside_denied": true, "network_denied": true, "env_isolated": true,
+            "toolchain": "cargo", "compiled": true, "passed": true, "status": "passed",
+            "exit_code": 0, "diagnostics": long, "diagnostics_bytes": MAX_CARGO_DIAGNOSTICS_BYTES + 500,
+            "diagnostics_truncated": true
+        });
+        let evidence =
+            validated_evidence("cargo-build", &[], &serde_json::to_vec(&truncated).unwrap())
+                .expect("valid truncated cargo evidence");
+        assert_eq!(evidence["diagnostics_truncated"], true);
+        truncated["diagnostics_truncated"] = json!(false);
+        assert!(
+            validated_evidence("cargo-build", &[], &serde_json::to_vec(&truncated).unwrap())
+                .is_none()
+        );
+
+        let good = json!({
+            "ok": true, "action": SHELL_TOOL, "command": "cargo-test", "args_count": 0,
+            "outside_denied": true, "network_denied": true, "env_isolated": true,
+            "toolchain": "cargo", "compiled": true, "passed": false, "status": "test_failed",
+            "exit_code": 101, "diagnostics": "test failed\n", "diagnostics_bytes": 12,
+            "diagnostics_truncated": false
+        });
+        for mutate in [
+            ("toolchain", json!("rustc")),
+            ("status", json!("unknown")),
+            ("status", json!("passed")),
+            ("compiled", json!(false)),
+            ("passed", json!(true)),
+            ("exit_code", json!(0)),
+            ("exit_code", json!("101")),
+            ("diagnostics", json!("bad\u{7f}control")),
+            (
+                "diagnostics",
+                json!("a".repeat(MAX_CARGO_DIAGNOSTICS_BYTES + 1)),
+            ),
+            ("diagnostics_bytes", json!(11)),
+            ("diagnostics_bytes", json!(MAX_CARGO_OUTPUT_HARD_BYTES + 1)),
+            ("diagnostics_bytes", json!(u64::MAX)),
+            ("diagnostics_truncated", json!(true)),
+            ("diagnostics_truncated", json!(null)),
+        ] {
+            let mut bad = good.clone();
+            bad[mutate.0] = mutate.1;
+            assert!(
+                validated_evidence("cargo-test", &[], &serde_json::to_vec(&bad).unwrap()).is_none(),
+                "mutation {} must fail",
+                mutate.0
+            );
+        }
+        // cargo-build cannot claim a test failure.
+        let mut build_test_failed = good.clone();
+        build_test_failed["command"] = json!("cargo-build");
+        assert!(
+            validated_evidence(
+                "cargo-build",
+                &[],
+                &serde_json::to_vec(&build_test_failed).unwrap()
+            )
+            .is_none()
+        );
+        for (error, expected) in [
+            ("toolchain_unavailable", "toolchain_unavailable"),
+            ("toolchain_timeout", "toolchain_timeout"),
+            ("output_oversize", "output_oversize"),
+        ] {
+            let refusal = json!({
+                "ok": false, "action": SHELL_TOOL, "command": "cargo-build", "error": error
+            });
+            assert_eq!(
+                toolchain_refusal_label("cargo-build", &serde_json::to_vec(&refusal).unwrap()),
+                Some(expected)
+            );
+            assert_eq!(
+                toolchain_refusal_label("toolchain-run", &serde_json::to_vec(&refusal).unwrap()),
+                None
+            );
+        }
     }
 
     #[test]

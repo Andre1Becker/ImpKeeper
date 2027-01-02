@@ -78,6 +78,9 @@ pub struct RunArgs {
     /// Base Git commit of the isolated per-task worktree (requires --worktree-root).
     #[arg(long)]
     pub worktree_base: Option<String>,
+    /// Sandboxed shell worker binary for the worktree cargo command tool; defaults to `impkeeper-shell-worker` beside this binary.
+    #[arg(long)]
+    pub shell_worker: Option<PathBuf>,
 }
 
 pub(crate) fn report_worker_binary(
@@ -98,6 +101,32 @@ pub(crate) fn report_worker_binary(
         use std::os::unix::fs::PermissionsExt;
         if std::fs::metadata(&raw)?.permissions().mode() & 0o111 == 0 {
             return Err(format!("report worker is not executable: {}", raw.display()).into());
+        }
+    }
+    let worker = std::fs::canonicalize(&raw)?;
+    Ok(worker)
+}
+
+/// Resolves the sandboxed shell worker binary used by the worktree cargo
+/// command tool: the override or `impkeeper-shell-worker` beside this binary.
+pub(crate) fn shell_worker_binary(
+    override_path: Option<&PathBuf>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let raw = if let Some(path) = override_path {
+        path.clone()
+    } else {
+        let exe = std::env::current_exe()?;
+        let dir = exe.parent().ok_or("missing binary directory")?;
+        dir.join("impkeeper-shell-worker")
+    };
+    if !raw.is_file() {
+        return Err(format!("shell worker binary not found: {}", raw.display()).into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&raw)?.permissions().mode() & 0o111 == 0 {
+            return Err(format!("shell worker is not executable: {}", raw.display()).into());
         }
     }
     let worker = std::fs::canonicalize(&raw)?;
@@ -258,10 +287,18 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     impkeeper_orchestrator::runner::validate_request(&request)?;
+    let worktree_shell_worker = match (&args.worktree_root, &args.worktree_base) {
+        (Some(_), Some(_)) => Some(shell_worker_binary(args.shell_worker.as_ref())?),
+        _ => None,
+    };
     let worktree = match (&args.worktree_root, &args.worktree_base) {
         (Some(root), Some(base)) => Some(WorktreeConfig {
             location_root: root.as_path(),
             base_commit: base.as_str(),
+            shell_worker: worktree_shell_worker
+                .as_ref()
+                .expect("shell worker resolved with worktree options")
+                .as_path(),
         }),
         (None, None) => None,
         _ => return Err("invalid run input: worktree".into()),

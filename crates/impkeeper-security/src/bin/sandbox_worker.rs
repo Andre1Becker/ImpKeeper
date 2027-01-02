@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use impkeeper_security::sandbox::{SandboxProfile, apply_sandbox, require_isolation};
+use impkeeper_security::sandbox::{
+    SandboxProfile, apply_sandbox, apply_sandbox_with_read_exec, require_isolation,
+};
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -27,6 +29,23 @@ struct Args {
     /// Existing file inside the project that must stay readable.
     #[arg(long)]
     project_file: Option<PathBuf>,
+    /// Optional cross-directory rename source inside the project: allowed for
+    /// writable profiles (in-project `REFER`), denied for read-only ones.
+    #[arg(long)]
+    rename_from: Option<PathBuf>,
+    #[arg(long)]
+    rename_to: Option<PathBuf>,
+    /// Optional read+execute-only Landlock root granted via
+    /// `apply_sandbox_with_read_exec` (the narrowed cargo cache shape).
+    #[arg(long)]
+    read_exec_root: Option<PathBuf>,
+    /// File beneath the read+execute root that must stay readable.
+    #[arg(long)]
+    read_exec_allowed_file: Option<PathBuf>,
+    /// File outside the read+execute root (sibling credential/config file)
+    /// that must stay denied.
+    #[arg(long)]
+    read_exec_denied_file: Option<PathBuf>,
 }
 
 fn denied<T>(result: std::io::Result<T>) -> bool {
@@ -61,7 +80,11 @@ fn main() -> ExitCode {
         eprintln!("sandbox worker: {err}");
         return ExitCode::from(2);
     }
-    if let Err(err) = apply_sandbox(profile, &args.project_root) {
+    let sandbox = match &args.read_exec_root {
+        Some(root) => apply_sandbox_with_read_exec(profile, &args.project_root, &[root.as_path()]),
+        None => apply_sandbox(profile, &args.project_root),
+    };
+    if let Err(err) = sandbox {
         eprintln!("sandbox worker: refusing to start: {err}");
         return ExitCode::from(2);
     }
@@ -74,6 +97,35 @@ fn main() -> ExitCode {
         None => true,
     };
     checks.insert("project_read_allowed".into(), json!(project_read));
+
+    // In-project cross-directory rename follows the Landlock ABI v2 `REFER`
+    // handling: allowed only on the writable project root, never granted to a
+    // read-only profile.
+    let rename_policy = match (&args.rename_from, &args.rename_to) {
+        (Some(from), Some(to)) => {
+            let result = std::fs::rename(from, to);
+            if profile.allows_project_write() {
+                result.is_ok() && to.is_file()
+            } else {
+                denied(result) && from.is_file() && !to.exists()
+            }
+        }
+        _ => true,
+    };
+    checks.insert("cross_directory_rename_policy".into(), json!(rename_policy));
+
+    // Read+execute root: files beneath the granted root stay readable, a
+    // sibling file outside it stays denied.
+    let read_exec_allowed = match &args.read_exec_allowed_file {
+        Some(path) => std::fs::read(path).is_ok(),
+        None => true,
+    };
+    checks.insert("read_exec_allowed_file".into(), json!(read_exec_allowed));
+    let read_exec_denied = match &args.read_exec_denied_file {
+        Some(path) => denied(std::fs::read(path)),
+        None => true,
+    };
+    checks.insert("read_exec_denied_file".into(), json!(read_exec_denied));
 
     // Outside project: read denied by Landlock.
     checks.insert(

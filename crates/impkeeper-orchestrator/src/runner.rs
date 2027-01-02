@@ -12,6 +12,7 @@
 //! so an interrupted invocation resumes the same task without repeating it.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -42,19 +43,21 @@ use impkeeper_providers::live_transport::LiveHttpsTransport;
 use impkeeper_providers::quota_failover::{RouteCandidate, RouteRequirements};
 use impkeeper_providers::transport::{FixtureHttpTransport, Transport};
 use impkeeper_runtime::{
-    APPLY_REPOSITORY_PATCH_TOOL, ApprovalCheck, Citation, DispatchControls,
-    MAX_REPOSITORY_READ_CALLS, MAX_WORKTREE_DIFF_BYTES, Outcome, READ_REPOSITORY_FILE_TOOL,
-    RepositoryPatchChange, RepositoryPatchOutcome, RepositoryRead, RetainedRepositoryRead,
-    RunResult, ToolJob, WorkspacePatchFile, WorkspacePatchKind, WorktreeTools,
-    run_report_continuation, run_repository_patch_continuation, run_repository_read_loop,
-    run_repository_reads_continuation, run_worktree_patch_loop,
+    APPLY_REPOSITORY_PATCH_TOOL, ApprovalCheck, CargoCommandOutcome, Citation, DispatchControls,
+    MAX_CARGO_COMMANDS, MAX_REPOSITORY_READ_CALLS, MAX_WORKTREE_DIFF_BYTES, Outcome, ProcessSpec,
+    READ_REPOSITORY_FILE_TOOL, RUN_CARGO_COMMAND_TOOL, RepositoryPatchChange,
+    RepositoryPatchOutcome, RepositoryRead, RetainedCargoCommand, RetainedRepositoryRead,
+    RunResult, ToolJob, WorkspacePatchFile, WorkspacePatchKind, WorktreeTools, cargo_call_id,
+    run_cargo_continuation, run_report_continuation, run_repository_patch_continuation,
+    run_repository_read_loop, run_repository_reads_continuation, run_worktree_patch_loop,
+    shell::{SHELL_TOOL, ShellConfig, ShellOutcome, ShellStep},
 };
 use impkeeper_security::approvals::{
     ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
 };
 use impkeeper_security::broker::Broker;
 use impkeeper_security::disclosure::{DataClass, DisclosureProfile, check_disclosure};
-use impkeeper_security::policy::{PolicyEngine, RiskTier};
+use impkeeper_security::policy::{PolicyEngine, Profile, RiskTier};
 use impkeeper_storage::{
     ActionOutput, ActionOutputDraft, AttemptMode, ClaimedTask, ContextEntryDraft,
     CostEvidenceDraft, DelegationFence, FinishOutcome, HandoverKind, ImpactAdmissionOutcome,
@@ -70,7 +73,8 @@ use crate::worktree::{allocate_task_worktree, bounded_worktree_diff, patch_chang
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
     FinishRequest, ImpactActionDraft, MAX_QUOTA_LIST, Orchestrator, OrchestratorError,
-    ProviderFailureDraft, ProviderFailureInput, TaskAuthorityRefs, WaitRequest, route_breaker_key,
+    ProviderFailureDraft, ProviderFailureInput, TaskAuthorityRefs, TaskDispatch, WaitRequest,
+    route_breaker_key,
 };
 
 mod claim_cancel;
@@ -78,7 +82,7 @@ mod claim_cancel;
 use claim_cancel::{ClaimCancel, finish_cancelled};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 43;
+pub const RUNNER_CONTRACT_VERSION: u32 = 44;
 /// Fixed durable call id of a replayed confirmed patch receipt (FT-04a).
 pub const PATCH_CALL_ID: &str = "synpatch01";
 /// Fixed number of durable per-call journal slots of one attempt (the fixed
@@ -121,6 +125,7 @@ enum ConfirmedRead {
     Report,
     Repository { last_call: u32 },
     Patch,
+    Cargo { last_call: u32 },
 }
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
@@ -335,6 +340,9 @@ pub struct RunnerRequest<'a> {
 pub struct WorktreeConfig<'a> {
     pub location_root: &'a Path,
     pub base_commit: &'a str,
+    /// Host-supplied sandboxed shell worker executable used by the FT-04b
+    /// `run_cargo_command` tool inside the task worktree.
+    pub shell_worker: &'a Path,
 }
 
 /// Fixed-key serializable result of one runner invocation.
@@ -1031,6 +1039,9 @@ fn outcome_journal_state(
     if let Some(state) = attempt_patch_state(orch, request, task.attempt) {
         return Some(state);
     }
+    if let Some(state) = attempt_cargo_state(orch, request, task.attempt) {
+        return Some(state);
+    }
     if task.attempt > 1
         && handover_attempt(orch, request, task)
             .ok()
@@ -1041,7 +1052,10 @@ fn outcome_journal_state(
         if let Some(state) = settled_journal_state(&source) {
             return Some(state);
         }
-        return attempt_patch_state(orch, request, task.attempt - 1);
+        if let Some(state) = attempt_patch_state(orch, request, task.attempt - 1) {
+            return Some(state);
+        }
+        return attempt_cargo_state(orch, request, task.attempt - 1);
     }
     None
 }
@@ -1102,6 +1116,91 @@ fn patch_payload(request: &RunnerRequest<'_>) -> Value {
     json!({"project": request.project_id, "report": request.report})
 }
 
+/// Per-call journal key of Cargo command call `index` of one attempt: slot 1
+/// keeps `{project}:{task}:attempt{n}:run_cargo_command`, each further call
+/// gets its durable call-id suffix so two commands never collide.
+fn cargo_idem_key(request: &RunnerRequest<'_>, attempt: u32, index: u32) -> String {
+    let base = format!(
+        "{}:{}:attempt{}:{}",
+        request.project_id, request.task_id, attempt, RUN_CARGO_COMMAND_TOOL
+    );
+    if index <= 1 {
+        base
+    } else {
+        format!("{base}:{}", cargo_call_id(index))
+    }
+}
+
+/// Fixed journal payload of one Cargo command call of an attempt.
+fn cargo_payload(request: &RunnerRequest<'_>, index: u32, mode: &str) -> Value {
+    json!({
+        "project": request.project_id,
+        "report": request.report,
+        "call": cargo_call_id(index),
+        "command": cargo_shell_command(mode),
+    })
+}
+
+/// Shell command name of one Cargo tool mode.
+fn cargo_shell_command(mode: &str) -> &'static str {
+    if mode == "test" {
+        "cargo-test"
+    } else {
+        "cargo-build"
+    }
+}
+
+/// Verified Cargo outcome of one completed shell command evidence object.
+fn cargo_outcome_from_evidence(mode: &str, evidence: &Value) -> Option<CargoCommandOutcome> {
+    if evidence.get("toolchain").and_then(Value::as_str) != Some("cargo") {
+        return None;
+    }
+    let outcome = CargoCommandOutcome {
+        command: mode.to_string(),
+        status: evidence.get("status")?.as_str()?.to_string(),
+        compiled: evidence.get("compiled")?.as_bool()?,
+        passed: evidence.get("passed")?.as_bool()?,
+        exit_code: evidence.get("exit_code")?.as_i64()?,
+        diagnostics: evidence.get("diagnostics")?.as_str()?.to_string(),
+        diagnostics_bytes: evidence.get("diagnostics_bytes")?.as_u64()?,
+        diagnostics_truncated: evidence.get("diagnostics_truncated")?.as_bool()?,
+    };
+    outcome.is_valid().then_some(outcome)
+}
+
+/// Fixed runner refusal label of a failed or denied shell report of the Cargo
+/// command tool; unknown reasons stay a generic fixed label.
+fn cargo_refusal_label(label: Option<&str>) -> &'static str {
+    match label {
+        Some("toolchain_unavailable") => "toolchain_unavailable",
+        Some("toolchain_timeout") => "toolchain_timeout",
+        Some("output_oversize") => "output_oversize",
+        Some("resource_limit_exceeded") => "resource_limit_exceeded",
+        Some("task_dispatch_replayed") => "task_dispatch_replayed",
+        Some("lease_expired") => "lease_expired",
+        Some("stale_lease") => "stale_lease",
+        Some("lease_lost") => "lease_lost",
+        Some("steering_invalidated") => "steering_invalidated",
+        Some("task_dispatch_invalid") => "task_dispatch_invalid",
+        Some("emergency_stop_active") => "emergency_stop_active",
+        Some("emergency_stop_not_released") => "emergency_stop_not_released",
+        Some("autonomy_unavailable") => "autonomy_unavailable",
+        Some("approval_required") => "approval_required",
+        Some("approval_invalid") => "approval_invalid",
+        Some("approval_consumed") => "approval_consumed",
+        Some("task_dispatch_scope") => "task_dispatch_scope",
+        Some("task_dispatch_impact_wait") => "task_dispatch_impact_wait",
+        Some("project_policy_denied") => "project_policy_denied",
+        Some("cross_project") => "cross_project",
+        Some("isolation_unavailable") => "isolation_unavailable",
+        Some("command_denied") => "command_denied",
+        Some("argument_invalid") => "argument_invalid",
+        Some("invalid_operation") => "invalid_operation",
+        Some("task_dispatch_pool") => "task_dispatch_pool",
+        _ => "cargo_command_failed",
+    }
+}
+
 /// File edit of one validated patch file for the existing file-change gate.
 fn patch_edit(file: &WorkspacePatchFile) -> crate::FileEdit<'_> {
     match file.kind {
@@ -1145,6 +1244,37 @@ fn attempt_patch_state(
         .ok()
         .filter(|entry| entry.project_id == request.project_id && entry.task_id == request.task_id)
         .map(|entry| entry.state.as_str())
+}
+
+/// Journal states of the contiguous Cargo command rows of one attempt, in
+/// call order.
+fn attempt_cargo_states(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Vec<&'static str> {
+    let mut states = Vec::new();
+    for index in 1..=MAX_CARGO_COMMANDS as u32 {
+        let key = cargo_idem_key(request, attempt, index);
+        match orch.database().get_journal(&key) {
+            Ok(entry)
+                if entry.project_id == request.project_id && entry.task_id == request.task_id =>
+            {
+                states.push(entry.state.as_str());
+            }
+            _ => break,
+        }
+    }
+    states
+}
+
+/// Settled-or-pending journal state of the Cargo command rows of one attempt.
+fn attempt_cargo_state(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Option<&'static str> {
+    settled_journal_state(&attempt_cargo_states(orch, request, attempt))
 }
 
 /// Per-call journal payload of read call `index`: the FT-01 payload for slot 1
@@ -1222,6 +1352,11 @@ enum Phase {
     ContinuePatch {
         patch: RepositoryPatchOutcome,
     },
+    /// Confirmed or reconciled Cargo command receipts resume the continuation
+    /// provider turn from the retained outcomes without running a command.
+    ContinueCargo {
+        commands: Vec<RetainedCargoCommand>,
+    },
     Finalize {
         citation: Citation,
         checkpoint_version: u32,
@@ -1235,6 +1370,7 @@ enum Continuation {
     Report(Citation),
     Repository(Vec<RetainedRepositoryRead>),
     Patch(RepositoryPatchOutcome),
+    Cargo(Vec<RetainedCargoCommand>),
 }
 
 enum ResumeCheck {
@@ -1640,6 +1776,22 @@ fn resume_check(
         return Ok(ResumeCheck::Phase(phase));
     }
     let entries = attempt_entries(orch, request, task.attempt)?;
+    let mut cargo_rows: Vec<(u32, String, JournalEntry)> = Vec::new();
+    for index in 1..=MAX_CARGO_COMMANDS as u32 {
+        let key = cargo_idem_key(request, task.attempt, index);
+        match orch.database().get_journal(&key) {
+            Ok(entry) => {
+                if entry.project_id != request.project_id || entry.task_id != request.task_id {
+                    return Err(RunnerError::Storage(StorageError::JournalConflict {
+                        idem_key: key,
+                    }));
+                }
+                cargo_rows.push((index, key, entry));
+            }
+            Err(StorageError::JournalNotFound { .. }) => break,
+            Err(err) => return Err(RunnerError::Storage(err)),
+        }
+    }
     if let Ok(entry) = orch
         .database()
         .get_journal(&patch_idem_key(request, task.attempt))
@@ -1692,7 +1844,7 @@ fn resume_check(
                 return Ok(ResumeCheck::Phase(Phase::Fresh));
             }
             JournalState::Confirmed | JournalState::Reconciled => {
-                if !entries.is_empty() {
+                if !entries.is_empty() || !cargo_rows.is_empty() {
                     return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
                 }
                 let Some(receipt) = entry.receipt.as_ref() else {
@@ -1735,6 +1887,140 @@ fn resume_check(
                 return Ok(ResumeCheck::Phase(Phase::ContinuePatch { patch }));
             }
         }
+    }
+    if !cargo_rows.is_empty() {
+        if let Some((_, key, _)) = cargo_rows
+            .iter()
+            .find(|(_, _, entry)| matches!(entry.state, JournalState::Dispatched))
+        {
+            return Ok(ResumeCheck::Phase(Phase::ReconcileUnconfirmed {
+                idem_key: key.clone(),
+            }));
+        }
+        if cargo_rows
+            .iter()
+            .any(|(_, _, entry)| matches!(entry.state, JournalState::Uncertain))
+        {
+            let task = if task.status != TaskStatus::Reconciling {
+                orch.database_mut().require_reconciliation(
+                    request.project_id,
+                    request.task_id,
+                    task.version,
+                    "reconciliation_required",
+                    clock,
+                    redactor,
+                )?
+            } else {
+                task.clone()
+            };
+            return Ok(ResumeCheck::Outcome(reconciliation_outcome(
+                request,
+                &task,
+                "uncertain",
+            )));
+        }
+        if let Some((_, _, entry)) = cargo_rows.iter().find(|(_, _, entry)| {
+            matches!(
+                entry.state,
+                JournalState::Rejected | JournalState::Compensated
+            )
+        }) {
+            let mut out = RunnerOutcome::base(request);
+            out.outcome = "failed";
+            out.reason = Some("journal_conflict".to_string());
+            out.status = Some(task.status.as_str().to_string());
+            out.task_version = Some(task.version);
+            out.journal_state = Some(entry.state.as_str());
+            return Ok(ResumeCheck::Outcome(out));
+        }
+        if cargo_rows
+            .iter()
+            .any(|(_, _, entry)| matches!(entry.state, JournalState::Prepared))
+        {
+            for (index, _, entry) in &cargo_rows {
+                let mode = match entry.payload.get("command").and_then(Value::as_str) {
+                    Some("cargo-build") => "build",
+                    Some("cargo-test") => "test",
+                    _ => return Err(RunnerError::InvalidInput("resume_binding_mismatch")),
+                };
+                if entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
+                    || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+                    || entry.payload.get("call").and_then(Value::as_str)
+                        != Some(cargo_call_id(*index).as_str())
+                    || entry.payload.get("command").and_then(Value::as_str)
+                        != Some(cargo_shell_command(mode))
+                {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                }
+            }
+            return Ok(ResumeCheck::Phase(Phase::Fresh));
+        }
+        // Confirmed/reconciled cargo receipts: combined with read or patch
+        // rows they fail closed like the combined patch-plus-read limit.
+        if !entries.is_empty()
+            || orch
+                .database()
+                .get_journal(&patch_idem_key(request, task.attempt))
+                .is_ok()
+        {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+        let mut commands = Vec::with_capacity(cargo_rows.len());
+        for (index, _, entry) in &cargo_rows {
+            if !matches!(
+                entry.state,
+                JournalState::Confirmed | JournalState::Reconciled
+            ) {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            let Some(receipt) = entry.receipt.as_ref() else {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            };
+            let Some(value) = receipt.get("cargo_command") else {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            };
+            let outcome: CargoCommandOutcome = serde_json::from_value(value.clone())
+                .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+            let mode = outcome.command.as_str();
+            if !outcome.is_valid()
+                || entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
+                || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+                || entry.payload.get("call").and_then(Value::as_str)
+                    != Some(cargo_call_id(*index).as_str())
+                || entry.payload.get("command").and_then(Value::as_str)
+                    != Some(cargo_shell_command(mode))
+            {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            commands.push(RetainedCargoCommand {
+                call_id: cargo_call_id(*index),
+                outcome,
+            });
+        }
+        let last_index = cargo_rows.last().map(|(index, _, _)| *index).unwrap_or(1);
+        let last_call = cargo_call_id(last_index);
+        let checkpoint = orch
+            .database()
+            .latest_checkpoint_version(request.project_id, request.task_id)?
+            .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+        let progress_ok = checkpoint
+            .state
+            .get("progress")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| item == "repository_cargo")
+                    && items.iter().any(|item| item == "cargo_command")
+                    && items
+                        .iter()
+                        .any(|item| item == &Value::String(last_call.clone()))
+            });
+        if !progress_ok {
+            return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+        }
+        if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+            return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+        }
+        return Ok(ResumeCheck::Phase(Phase::ContinueCargo { commands }));
     }
     if entries.is_empty() {
         return Ok(ResumeCheck::Phase(fork_phase(request, orch)?));
@@ -1931,7 +2217,12 @@ fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, attempt: 
         attempt_patch_state(orch, request, attempt),
         Some("confirmed" | "reconciled")
     );
+    let cargo = matches!(
+        attempt_cargo_state(orch, request, attempt),
+        Some("confirmed" | "reconciled")
+    );
     own || patch
+        || cargo
         || orch
             .database()
             .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))
@@ -2369,6 +2660,10 @@ fn run_claimed(
     };
     let idem_key = match &phase {
         Phase::ContinuePatch { .. } => patch_idem_key(request, claimed.attempt.attempt_number),
+        Phase::ContinueCargo { commands } => {
+            let index = commands.len().max(1) as u32;
+            cargo_idem_key(request, claimed.attempt.attempt_number, index)
+        }
         Phase::ReconcileUnconfirmed { idem_key } => idem_key.clone(),
         _ => read_idem_key(request, claimed.attempt.attempt_number),
     };
@@ -2436,6 +2731,18 @@ fn run_claimed(
             proof,
             idem_key,
             Continuation::Patch(patch),
+            out,
+            failover_scheduled,
+            claimed,
+        ),
+        Phase::ContinueCargo { commands } => run_continuation_phase(
+            orch,
+            request,
+            clock,
+            redactor,
+            proof,
+            idem_key,
+            Continuation::Cargo(commands),
             out,
             failover_scheduled,
             claimed,
@@ -2791,6 +3098,9 @@ fn run_fresh(
     let repository_confirmed = Cell::new(false);
     let patch_confirmed = Cell::new(false);
     let patch_dispatched = Cell::new(false);
+    let cargo_confirmed = Cell::new(false);
+    let cargo_dispatched = Cell::new(false);
+    let last_cargo_call = Cell::new(0u32);
     let calls = Cell::new(0u32);
     let current_call = Cell::new(0u32);
     let dispatched_unconfirmed = Cell::new(false);
@@ -3305,6 +3615,223 @@ fn run_fresh(
         }
     };
 
+    let cargo_gate = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        let dispatched_ref = &dispatched;
+        let dispatched_unconfirmed_ref = &dispatched_unconfirmed;
+        let cargo_dispatched_ref = &cargo_dispatched;
+        let last_cargo_call_ref = &last_cargo_call;
+        let gate_failure_ref = &gate_failure;
+        move |mode: &'static str, index: u32, _call_id: &str| -> Result<(), &'static str> {
+            let mut orch = orch_cell.borrow_mut();
+            match safe_point_label(
+                &orch,
+                request,
+                &SAFE_POINT_FRESH_STEPS,
+                Some(approval_id_ref),
+            ) {
+                Ok(None) => {}
+                Ok(Some(label)) => {
+                    gate_failure_ref.set(Some(label));
+                    return Err(label);
+                }
+                Err(_) => {
+                    gate_failure_ref.set(Some("storage_error"));
+                    return Err("storage_error");
+                }
+            }
+            if orch
+                .heartbeat(
+                    project_id,
+                    task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                gate_failure_ref.set(Some("lease_lost"));
+                return Err("lease_lost");
+            }
+            let payload = cargo_payload(request, index, mode);
+            if redaction_would_change(redactor, &payload) {
+                gate_failure_ref.set(Some("redaction_failed"));
+                return Err("redaction_failed");
+            }
+            let call_key = cargo_idem_key(request, attempt_number, index);
+            let effect = NewEffect {
+                project_id,
+                task_id,
+                idem_key: &call_key,
+                effect_id: &call_key,
+                payload: &payload,
+            };
+            if orch
+                .database_mut()
+                .prepare_effect(&effect, gate_clock.as_ref(), redactor)
+                .is_err()
+            {
+                gate_failure_ref.set(Some("journal_prepare_failed"));
+                return Err("journal_prepare_failed");
+            }
+            match orch
+                .database_mut()
+                .try_mark_dispatched(&call_key, gate_clock.as_ref(), redactor)
+            {
+                Ok(Some(_)) => {
+                    dispatched_ref.set(true);
+                    dispatched_unconfirmed_ref.set(true);
+                    cargo_dispatched_ref.set(true);
+                    last_cargo_call_ref.set(index);
+                    Ok(())
+                }
+                Ok(None) => {
+                    gate_failure_ref.set(Some("journal_conflict"));
+                    Err("journal_conflict")
+                }
+                Err(_) => {
+                    gate_failure_ref.set(Some("journal_dispatch_failed"));
+                    Err("journal_dispatch_failed")
+                }
+            }
+        }
+    };
+    let cargo_run = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        let worktree_root = worktree_root.clone();
+        let shell_worker = worktree.map(|config| config.shell_worker.to_path_buf());
+        let probe_path = request.project_root.join(request.report);
+        let confirmed_ref = &confirmed;
+        let cargo_confirmed_ref = &cargo_confirmed;
+        let dispatched_unconfirmed_ref = &dispatched_unconfirmed;
+        let saved_checkpoints_ref = &saved_checkpoints;
+        let saved_checkpoint_version_ref = &saved_checkpoint_version;
+        move |mode: &'static str,
+              index: u32,
+              call_id: &str|
+              -> Result<CargoCommandOutcome, &'static str> {
+            let mut orch = orch_cell.borrow_mut();
+            let root = worktree_root.as_ref().ok_or("cargo_unavailable")?;
+            let worker = shell_worker.as_ref().ok_or("cargo_unavailable")?;
+            if orch
+                .heartbeat(
+                    project_id,
+                    task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                return Err("lease_lost");
+            }
+            let shell_command = cargo_shell_command(mode);
+            let probe = if probe_path.is_file() {
+                probe_path.clone()
+            } else {
+                request.project_root.join("Cargo.toml")
+            };
+            let spec = ProcessSpec {
+                limits: None,
+                program: worker.clone(),
+                args: vec![
+                    OsString::from("--project-root"),
+                    root.as_os_str().to_os_string(),
+                    OsString::from("--command"),
+                    OsString::from(shell_command),
+                    OsString::from("--outside-probe"),
+                    probe.as_os_str().to_os_string(),
+                ],
+                current_dir: Some(root.clone()),
+                on_spawned: None,
+                on_started: None,
+            };
+            let step = ShellStep {
+                operation: SHELL_TOOL.into(),
+                target_project: project_id.to_string(),
+                risk: RiskTier::R2Modify,
+                command: shell_command.to_string(),
+                args: Vec::new(),
+                approval: None,
+                job: spec,
+            };
+            let shell_config = ShellConfig {
+                profile: Profile::Developer,
+                project: project_id.to_string(),
+                isolation_required: true,
+                isolation_satisfied: true,
+                deadline,
+                clock: Some(gate_clock.as_ref()),
+                approvals: Some(approvals),
+                pool: None,
+            };
+            let dispatch = TaskDispatch {
+                task_id,
+                proof,
+                steps: &SAFE_POINT_FRESH_STEPS,
+                action_id: call_id,
+            };
+            let report = orch.run_task_shell(
+                &dispatch,
+                step,
+                &PolicyEngine::new(),
+                &shell_config,
+                &|| false,
+                gate_clock.as_ref(),
+                redactor,
+            );
+            let outcome = match report.outcome {
+                ShellOutcome::Completed => {
+                    let evidence = report.evidence.ok_or("cargo_evidence_invalid")?;
+                    cargo_outcome_from_evidence(mode, &evidence).ok_or("cargo_evidence_invalid")?
+                }
+                ShellOutcome::Failed | ShellOutcome::ToolDenied => {
+                    return Err(cargo_refusal_label(report.denial_reason.as_deref()));
+                }
+                ShellOutcome::ToolTimeout => return Err("toolchain_timeout"),
+                ShellOutcome::Waiting => return Err("approval_required"),
+                ShellOutcome::Cancelled => return Err("cancelled"),
+            };
+            let receipt = json!({"cargo_command": &outcome});
+            if redaction_would_change(redactor, &receipt) {
+                return Err("redaction_failed");
+            }
+            let mut draft =
+                CheckpointDraft::minimal(2, goal, "answer from the confirmed cargo command");
+            draft.progress = vec![
+                "repository_cargo".into(),
+                "cargo_command".into(),
+                call_id.to_string(),
+            ];
+            draft.verification = vec!["cargo_command_recorded".into()];
+            draft.external_effects = vec![RUN_CARGO_COMMAND_TOOL.into()];
+            match orch.checkpoint(project_id, task_id, &draft, gate_clock.as_ref(), redactor) {
+                Ok(saved) => {
+                    saved_checkpoints_ref.set(saved_checkpoints_ref.get() + 1);
+                    saved_checkpoint_version_ref.set(Some(saved.version));
+                }
+                Err(_) => return Err("checkpoint_failed"),
+            }
+            let call_key = cargo_idem_key(request, attempt_number, index);
+            match orch.database_mut().confirm_effect(
+                &call_key,
+                &receipt,
+                gate_clock.as_ref(),
+                redactor,
+            ) {
+                Ok(_) => {
+                    confirmed_ref.set(true);
+                    cargo_confirmed_ref.set(true);
+                    dispatched_unconfirmed_ref.set(false);
+                    Ok(outcome)
+                }
+                Err(_) => Err("journal_confirm_failed"),
+            }
+        }
+    };
+
     let controls = DispatchControls {
         isolation_required: false,
         isolation_satisfied: true,
@@ -3331,6 +3858,8 @@ fn run_fresh(
             patch_precheck: Box::new(patch_precheck),
             patch_gate: Box::new(patch_gate),
             patch_apply: Box::new(patch_apply),
+            cargo_gate: Box::new(cargo_gate),
+            cargo_run: Box::new(cargo_run),
         };
         run_worktree_patch_loop(
             initial_request,
@@ -3358,6 +3887,8 @@ fn run_fresh(
 
     let outcome_key = if patch_dispatched.get() {
         patch_idem_key(request, attempt_number)
+    } else if cargo_dispatched.get() {
+        cargo_idem_key(request, attempt_number, last_cargo_call.get().max(1))
     } else {
         read_call_idem_key(request, attempt_number, current_call.get().max(1))
     };
@@ -3455,6 +3986,10 @@ fn run_fresh(
         }
         let confirmed_read = if patch_confirmed.get() {
             ConfirmedRead::Patch
+        } else if cargo_confirmed.get() {
+            ConfirmedRead::Cargo {
+                last_call: last_cargo_call.get().max(1),
+            }
         } else if repository_confirmed.get() {
             ConfirmedRead::Repository {
                 last_call: current_call.get().max(1),
@@ -3744,6 +4279,9 @@ fn run_continue(
                 .unwrap_or(1),
         },
         Continuation::Patch(_) => ConfirmedRead::Patch,
+        Continuation::Cargo(commands) => ConfirmedRead::Cargo {
+            last_call: commands.len().max(1) as u32,
+        },
     };
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_CONTINUE_STEPS, None)? {
         return block_at_safe_point(
@@ -3874,6 +4412,9 @@ fn run_continue(
         }
         Continuation::Patch(patch) => {
             run_repository_patch_continuation(request_message, patch, provider, || false)
+        }
+        Continuation::Cargo(commands) => {
+            run_cargo_continuation(request_message, commands, provider, || false)
         }
     };
     out.provider_turns = provider_turns.get();
@@ -4696,6 +5237,15 @@ fn finish_completed(
             ];
             draft.verification = vec!["patch_applied".into()];
             draft.external_effects = vec![APPLY_REPOSITORY_PATCH_TOOL.into()];
+        }
+        ConfirmedRead::Cargo { last_call } => {
+            draft.progress = vec![
+                "repository_cargo".into(),
+                "cargo_command".into(),
+                cargo_call_id(last_call),
+            ];
+            draft.verification = vec!["cargo_command_recorded".into()];
+            draft.external_effects = vec![RUN_CARGO_COMMAND_TOOL.into()];
         }
     }
     let completion_checkpoint = orch.checkpoint(

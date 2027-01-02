@@ -86,9 +86,15 @@ const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
 const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 // Landlock ABI v1 filesystem access rights.
 const ACCESS_EXECUTE: u64 = 1 << 0;
+const ACCESS_WRITE_FILE: u64 = 1 << 1;
 const ACCESS_READ_FILE: u64 = 1 << 2;
 const ACCESS_READ_DIR: u64 = 1 << 3;
 const ACCESS_ALL_V1: u64 = (1 << 13) - 1;
+/// Landlock ABI v2 cross-directory refer right (rename/link); without handling
+/// it a v1 ruleset refuses cross-directory renames with `EXDEV`, which breaks
+/// in-project build tools such as cargo/rustc. Handled only when the kernel
+/// supports ABI v2, and allowed only on the writable project root.
+const ACCESS_REFER: u64 = 1 << 13;
 
 #[repr(C)]
 struct LandlockRulesetAttr {
@@ -184,14 +190,22 @@ fn apply_landlock(
     c_root: &CStr,
     read_only: bool,
     read_exec_roots: &[(CString, u64)],
+    null_device: bool,
+    landlock_abi: i64,
 ) -> Result<(), SandboxError> {
     // SAFETY: opening an existing directory path with O_PATH is read-only.
     let parent_fd = unsafe { libc::open(c_root.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
     if parent_fd < 0 {
         return Err(SandboxError::InvalidProjectRoot);
     }
+    let refer = landlock_abi >= 2;
+    let handled = if refer {
+        ACCESS_ALL_V1 | ACCESS_REFER
+    } else {
+        ACCESS_ALL_V1
+    };
     let attr = LandlockRulesetAttr {
-        handled_access_fs: ACCESS_ALL_V1,
+        handled_access_fs: handled,
     };
     // SAFETY: kernel syscall with valid attr pointer/size; returns a new fd.
     let ruleset_fd = unsafe {
@@ -211,6 +225,8 @@ fn apply_landlock(
     let ruleset_fd = ruleset_fd as i32;
     let allowed = if read_only {
         ACCESS_EXECUTE | ACCESS_READ_FILE | ACCESS_READ_DIR
+    } else if refer {
+        ACCESS_ALL_V1 | ACCESS_REFER
     } else {
         ACCESS_ALL_V1
     };
@@ -240,6 +256,22 @@ fn apply_landlock(
     // roots; any failure closes the ruleset and refuses the start (fail closed).
     for (extra, access) in read_exec_roots {
         if let Err(err) = add_landlock_path_rule(ruleset_fd, extra, *access) {
+            unsafe {
+                libc::close(ruleset_fd);
+            }
+            unsafe {
+                libc::close(parent_fd);
+            }
+            return Err(err);
+        }
+    }
+    // Reviewed null device for the Cargo commands only: cargo redirects child
+    // stdin from `/dev/null`, so the file needs read+write (a null sink, no
+    // data persists). Any failure closes the ruleset and fails closed.
+    if null_device {
+        let access = ACCESS_READ_FILE | ACCESS_WRITE_FILE;
+        let null = CString::new("/dev/null").map_err(|_| SandboxError::InvalidProjectRoot)?;
+        if let Err(err) = add_landlock_path_rule(ruleset_fd, &null, access) {
             unsafe {
                 libc::close(ruleset_fd);
             }
@@ -433,6 +465,8 @@ pub struct PreparedSandbox {
     root: CString,
     read_only: bool,
     read_exec_roots: Vec<(CString, u64)>,
+    null_device: bool,
+    landlock_abi: i64,
 }
 
 /// Validate capabilities, canonicalize the project root and convert every
@@ -443,7 +477,17 @@ pub fn prepare_sandbox(
     project_root: &Path,
     read_exec_roots: &[&Path],
 ) -> Result<PreparedSandbox, SandboxError> {
-    require_isolation()?;
+    prepare_sandbox_with_null(profile, project_root, read_exec_roots, false)
+}
+
+fn prepare_sandbox_with_null(
+    profile: SandboxProfile,
+    project_root: &Path,
+    read_exec_roots: &[&Path],
+    null_device: bool,
+) -> Result<PreparedSandbox, SandboxError> {
+    let capabilities = require_isolation()?;
+    let landlock_abi = capabilities.landlock_abi.unwrap_or(1);
     let root = std::fs::canonicalize(project_root).map_err(|_| SandboxError::InvalidProjectRoot)?;
     let root =
         CString::new(root.as_os_str().as_bytes()).map_err(|_| SandboxError::InvalidProjectRoot)?;
@@ -471,6 +515,8 @@ pub fn prepare_sandbox(
         root,
         read_only: !profile.allows_project_write(),
         read_exec_roots: roots,
+        null_device,
+        landlock_abi,
     })
 }
 
@@ -480,13 +526,24 @@ impl PreparedSandbox {
     /// the success path nor the failure path allocates (failures return
     /// `ApplyStatic` codes, never a heap `String`).
     pub fn apply(&self) -> Result<(), SandboxError> {
-        apply_landlock(&self.root, self.read_only, &self.read_exec_roots)?;
+        apply_landlock(
+            &self.root,
+            self.read_only,
+            &self.read_exec_roots,
+            self.null_device,
+            self.landlock_abi,
+        )?;
         apply_seccomp()
     }
 }
 
 /// Apply Landlock confinement followed by a seccomp deny-list. Any missing
 /// capability or failed application returns an error *before* the worker runs.
+/// On Landlock ABI v2 kernels the shared ruleset also handles the
+/// cross-directory `REFER` right (rename/link) and grants it only on the
+/// writable project root: writable profiles gain in-project cross-directory
+/// rename/link, read-only profiles handle it without granting it, and ABI v1
+/// kernels keep the v1 ruleset (ADR 0234).
 pub fn apply_sandbox(profile: SandboxProfile, project_root: &Path) -> Result<(), SandboxError> {
     apply_sandbox_with_read_exec(profile, project_root, &[])
 }
@@ -500,7 +557,29 @@ pub fn apply_sandbox_with_read_exec(
     project_root: &Path,
     read_exec_roots: &[&Path],
 ) -> Result<(), SandboxError> {
-    let prepared = prepare_sandbox(profile, project_root, read_exec_roots)?;
+    apply_prepared(prepare_sandbox(profile, project_root, read_exec_roots)?)
+}
+
+/// Like `apply_sandbox_with_read_exec`, plus a reviewed read+write Landlock
+/// rule on `/dev/null` (a null sink: no data persists). Used only by the
+/// shell worker's reviewed Cargo commands, whose child processes open
+/// `/dev/null` for redirected stdin; `apply_sandbox` and
+/// `apply_sandbox_with_read_exec` add no `/dev/null` rule (the ABI v2 `REFER`
+/// handling above applies to every profile through the shared ruleset).
+pub fn apply_sandbox_with_read_exec_and_null(
+    profile: SandboxProfile,
+    project_root: &Path,
+    read_exec_roots: &[&Path],
+) -> Result<(), SandboxError> {
+    apply_prepared(prepare_sandbox_with_null(
+        profile,
+        project_root,
+        read_exec_roots,
+        true,
+    )?)
+}
+
+fn apply_prepared(prepared: PreparedSandbox) -> Result<(), SandboxError> {
     prepared.apply().map_err(|error| match error {
         SandboxError::ApplyStatic(code) => SandboxError::ApplyFailed(code.to_string()),
         other => other,

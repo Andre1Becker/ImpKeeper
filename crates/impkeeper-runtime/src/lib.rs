@@ -98,6 +98,21 @@ pub const PATCH_TOO_LARGE: &str = "patch_too_large";
 pub const PATCH_LIMIT: &str = "patch_limit";
 /// Tool-call id of a continuation that replays a confirmed patch result.
 pub const RESUMED_PATCH_TOOL_CALL_ID: &str = "synpatch01";
+/// Name of the additive offline Cargo build/test tool (FT-04b).
+pub const RUN_CARGO_COMMAND_TOOL: &str = "run_cargo_command";
+/// Maximum Cargo commands dispatched per attempt (FT-04b).
+pub const MAX_CARGO_COMMANDS: usize = 3;
+/// Fixed refusal labels of the Cargo command tool before policy/gate.
+pub const CARGO_INVALID: &str = "cargo_invalid";
+pub const CARGO_LIMIT: &str = "cargo_limit";
+pub const CARGO_MANIFEST_MISSING: &str = "cargo_manifest_missing";
+
+/// Durable per-call ID of the 1-based Cargo command call `index` of one
+/// attempt: `syntest01`, `syntest02`, ... Nine ASCII alphanumerics, the
+/// strictest provider tool-call id format.
+pub fn cargo_call_id(index: u32) -> String {
+    format!("syntest{index:02}")
+}
 pub const MAX_REPORT_BYTES: usize = 4096;
 /// Fixed refusal label for a worker that exceeded its CPU or address-space limit.
 pub const RESOURCE_LIMIT_LABEL: &str = "resource_limit_exceeded";
@@ -330,15 +345,77 @@ pub type PatchPrecheckHook<'a> =
 pub type PatchGateHook<'a> = Box<dyn FnMut() -> Result<(), &'static str> + 'a>;
 pub type PatchApplyHook<'a> =
     Box<dyn FnMut(&[WorkspacePatchFile]) -> Result<RepositoryPatchOutcome, &'static str> + 'a>;
+/// Dispatch-gate hook of one Cargo command call: mode (`build`/`test`), 1-based
+/// call index and durable call id. Returning `Err(label)` denies dispatch.
+pub type CargoGateHook<'a> =
+    Box<dyn FnMut(&'static str, u32, &str) -> Result<(), &'static str> + 'a>;
+/// Run hook of one Cargo command call: returns the verified bounded outcome or
+/// a fixed refusal label.
+pub type CargoRunHook<'a> =
+    Box<dyn FnMut(&'static str, u32, &str) -> Result<CargoCommandOutcome, &'static str> + 'a>;
 
-/// Host-supplied worktree tools of the runner patch loop (FT-04a): the
+/// Bounded result of one offline Cargo build/test command (FT-04b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CargoCommandOutcome {
+    pub command: String,
+    pub status: String,
+    pub compiled: bool,
+    pub passed: bool,
+    pub exit_code: i64,
+    pub diagnostics: String,
+    pub diagnostics_bytes: u64,
+    pub diagnostics_truncated: bool,
+}
+
+impl CargoCommandOutcome {
+    /// True when the retained outcome satisfies the fixed status, consistency
+    /// and diagnostics bounds of a replayable cargo receipt.
+    pub fn is_valid(&self) -> bool {
+        if !matches!(self.command.as_str(), "build" | "test") {
+            return false;
+        }
+        let status_ok = match self.status.as_str() {
+            "passed" => self.compiled && self.passed && self.exit_code == 0,
+            "compile_failed" => !self.compiled && !self.passed && self.exit_code != 0,
+            "test_failed" => {
+                self.command == "test" && self.compiled && !self.passed && self.exit_code != 0
+            }
+            _ => false,
+        };
+        if !status_ok {
+            return false;
+        }
+        self.diagnostics.len() <= crate::shell::MAX_CARGO_DIAGNOSTICS_BYTES
+            && self
+                .diagnostics
+                .bytes()
+                .all(|byte| (0x20..=0x7e).contains(&byte) || byte == b'\n' || byte == b'\t')
+            && self.diagnostics_bytes <= crate::shell::MAX_CARGO_OUTPUT_HARD_BYTES
+            && self.diagnostics.len() as u64 <= self.diagnostics_bytes
+            && self.diagnostics_truncated
+                == ((self.diagnostics.len() as u64) < self.diagnostics_bytes)
+    }
+}
+
+/// One confirmed Cargo command exchange retained for restart replay (FT-04b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedCargoCommand {
+    pub call_id: String,
+    pub outcome: CargoCommandOutcome,
+}
+
+/// Host-supplied worktree tools of the runner patch loop (FT-04a/FT-04b): the
 /// isolated worktree root, the read-only precheck before the dispatch gate,
-/// the dispatch journal gate and the apply hook after the gate.
+/// the dispatch journal gate and the apply hook, plus the Cargo command gate
+/// and run hooks.
 pub struct WorktreeTools<'a> {
     pub root: &'a Path,
     pub patch_precheck: PatchPrecheckHook<'a>,
     pub patch_gate: PatchGateHook<'a>,
     pub patch_apply: PatchApplyHook<'a>,
+    pub cargo_gate: CargoGateHook<'a>,
+    pub cargo_run: CargoRunHook<'a>,
 }
 
 /// Dispatch-time controls. Isolation flags are fixture capabilities here; this
@@ -1013,6 +1090,7 @@ enum ToolCallTurn {
     Report(ToolTurn),
     Repository { call: MessageToolCall, text: String },
     Patch { call: MessageToolCall, text: String },
+    Cargo { call: MessageToolCall, text: String },
 }
 
 /// The accepted tool call of one turn and the text the model sent with it.
@@ -1037,6 +1115,14 @@ enum AcceptedTool {
     Report(String),
     Repository,
     Patch,
+    Cargo,
+}
+
+/// Arguments of one Cargo command tool call (`build` or `test`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CargoCommandArgument {
+    command: String,
 }
 
 /// Raw multi-file patch arguments of one model tool call.
@@ -1298,6 +1384,15 @@ fn receive(
                             arguments: arguments_json,
                         },
                     ));
+                } else if patch_enabled && name == RUN_CARGO_COMMAND_TOOL {
+                    tool = Some((
+                        AcceptedTool::Cargo,
+                        MessageToolCall {
+                            id,
+                            name,
+                            arguments: arguments_json,
+                        },
+                    ));
                 } else {
                     return Err(Outcome::InvalidStream.into());
                 }
@@ -1360,6 +1455,9 @@ fn receive(
         }
         ("tool_use", Some((AcceptedTool::Patch, call)), _) => {
             Turn::Tool(ToolCallTurn::Patch { call, text })
+        }
+        ("tool_use", Some((AcceptedTool::Cargo, call)), _) => {
+            Turn::Tool(ToolCallTurn::Cargo { call, text })
         }
         ("stop", None, false) => Turn::Text(text),
         _ => return Err(Outcome::InvalidStream.into()),
@@ -1425,11 +1523,14 @@ fn worktree_patch_instructions(project_id: &str) -> Message {
              once with the argument \"project\" set to \"{project_id}\" and answer with one JSON \
              object with keys \"test\", \"file\" and \"line\"; call the {READ_REPOSITORY_FILE_TOOL} \
              tool up to {MAX_REPOSITORY_READ_CALLS} times with a relative \"path\" and optional \
-             \"offset\"/\"length\"; or call the {APPLY_REPOSITORY_PATCH_TOOL} tool at most once \
+             \"offset\"/\"length\"; call the {APPLY_REPOSITORY_PATCH_TOOL} tool at most once \
              with {{\"changes\":[{{\"path\": relative path, \"operation\": \"create\"|\"replace\"|\
              \"delete\", \"content\": new text for create/replace}}]}} (at most {MAX_PATCH_FILES} \
-             files). The tool result of a patch contains the bounded worktree diff. After the \
-             final tool result arrives, answer in plain text and call no tool."
+             files); or call the {RUN_CARGO_COMMAND_TOOL} tool up to {MAX_CARGO_COMMANDS} times \
+             with {{\"command\": \"build\"|\"test\"}} to build or test the task worktree offline \
+             and read the bounded compiler/test diagnostics. The tool result of a patch contains \
+             the bounded worktree diff. After the final tool result arrives, answer in plain text \
+             and call no tool."
         ),
     )
 }
@@ -1459,6 +1560,22 @@ fn patch_tool_spec() -> ToolSpec {
                 }
             },
             "required": ["changes"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Tool specification of the offline Cargo build/test tool (FT-04b).
+fn cargo_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: RUN_CARGO_COMMAND_TOOL.into(),
+        description: "Build or test the task worktree offline with the host Cargo toolchain and return bounded compiler/test diagnostics. Set \"command\" to \"build\" or \"test\".".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "enum": ["build", "test"]}
+            },
+            "required": ["command"],
             "additionalProperties": false
         }),
     }
@@ -1863,7 +1980,7 @@ pub fn run_worktree_patch_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         controls,
         Some((repository_root, repository_read)),
         Some(worktree),
-        MAX_REPOSITORY_READ_CALLS + 1,
+        MAX_REPOSITORY_READ_CALLS + 1 + MAX_CARGO_COMMANDS,
         provider,
         job,
         cancelled,
@@ -1877,6 +1994,7 @@ fn offered_tools(project_id: &str, repository_enabled: bool, patch_enabled: bool
     }
     if patch_enabled {
         tools.push(patch_tool_spec());
+        tools.push(cargo_tool_spec());
     }
     tools
 }
@@ -1932,6 +2050,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         };
         let mut dispatches = 0usize;
         let mut patch_dispatched = false;
+        let mut cargo_commands = 0usize;
         loop {
             if used.exhausted() {
                 return Err(Failure::deny(TOOL_LOOP_BUDGET));
@@ -2317,10 +2436,172 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         Turn::Tool(next) => turn = next,
                     }
                 }
+                ToolCallTurn::Cargo { call, text } => {
+                    let Some(worktree) = worktree.as_mut() else {
+                        return Err(Outcome::InvalidStream.into());
+                    };
+                    if cargo_commands >= MAX_CARGO_COMMANDS {
+                        return Err(Failure::deny(CARGO_LIMIT));
+                    }
+                    let mode = parse_cargo_command(&call.arguments).map_err(Failure::deny)?;
+                    let decision = policy.evaluate(&PolicyRequest {
+                        profile: Profile::Developer,
+                        risk: RiskTier::R2Modify,
+                        operation: RUN_CARGO_COMMAND_TOOL.into(),
+                        caller_project: request.project_id.clone(),
+                        target_project: request.project_id.clone(),
+                        isolation_required: controls.isolation_required,
+                        isolation_satisfied: controls.isolation_satisfied,
+                        budget_exhausted: false,
+                        untrusted_context: None,
+                    });
+                    match decision {
+                        Decision::Allow { .. } => {}
+                        Decision::Deny { reason } => {
+                            return Err(Failure::deny(policy_denial_reason(&reason)));
+                        }
+                        Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
+                    }
+                    if dispatches == 0
+                        && let Some(check) = controls.approval.as_ref()
+                    {
+                        match check
+                            .store
+                            .revalidate(check.approval_id, check.presented_scope)
+                        {
+                            Ok(ApprovalOutcome::Approved { .. }) => {
+                                events.push("approval_revalidated");
+                            }
+                            Ok(ApprovalOutcome::AwaitingDecision) => {
+                                return Err(Failure::wait("approval"));
+                            }
+                            Err(ApprovalError::AlreadyConsumed) => {
+                                return Err(Failure::deny("approval_consumed"));
+                            }
+                            Err(ApprovalError::EmergencyStop) => {
+                                return Err(Failure::deny("emergency_stop_authority"));
+                            }
+                            Err(_) => return Err(Failure::deny("approval_invalid")),
+                        }
+                    }
+                    if let Some(check) = controls.credential.as_mut() {
+                        match check() {
+                            CredentialGate::Allowed => events.push("credential_allowed"),
+                            CredentialGate::WaitingLocked => {
+                                return Err(Failure::wait("credential"));
+                            }
+                            CredentialGate::Denied(reason) => {
+                                return Err(Failure::deny(reason));
+                            }
+                        }
+                    }
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    // Confinement and precondition run before the dispatch
+                    // gate, so a refusal leaves zero journal rows or spawns.
+                    cargo_manifest_confined(worktree.root).map_err(Failure::deny)?;
+                    let index = cargo_commands as u32 + 1;
+                    let call_id = cargo_call_id(index);
+                    match (worktree.cargo_gate)(mode, index, &call_id) {
+                        Ok(()) => events.push("dispatch_gate_allowed"),
+                        Err(label) => return Err(Failure::deny(label)),
+                    }
+                    let outcome = match (worktree.cargo_run)(mode, index, &call_id) {
+                        Ok(outcome) => outcome,
+                        Err(label) => return Err(Failure::deny(label)),
+                    };
+                    events.push("repository_cargo");
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    if let Some(gate) = controls.continuation_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("continuation_gate_allowed"),
+                            Err(label) => {
+                                return Err(Failure::Runtime {
+                                    outcome: Outcome::HookFailed,
+                                    reason: Some(label),
+                                });
+                            }
+                        }
+                    }
+                    cargo_commands += 1;
+                    dispatches += 1;
+                    request.tools = if dispatches < max_turns {
+                        offered_tools(&request.project_id, repository_enabled, patch_enabled)
+                    } else {
+                        Vec::new()
+                    };
+                    push_cargo_exchange(&mut request, call, text, &outcome)?;
+                    events.push("provider_started");
+                    let (next_turn, turn_usage) = receive(
+                        provider(&request),
+                        &cancelled,
+                        repository_enabled,
+                        parallel_refusal,
+                        patch_enabled,
+                    )?;
+                    used.add(turn_usage);
+                    match next_turn {
+                        Turn::Text(answer) => return Ok(answer),
+                        Turn::Tool(next) => turn = next,
+                    }
+                }
             }
         }
     })();
     finish_result(work, events, process_lifecycle)
+}
+
+/// Parse the `{"command":"build"|"test"}` arguments of the Cargo command tool.
+fn parse_cargo_command(arguments: &serde_json::Value) -> Result<&'static str, &'static str> {
+    let parsed: CargoCommandArgument =
+        serde_json::from_value(arguments.clone()).map_err(|_| CARGO_INVALID)?;
+    match parsed.command.as_str() {
+        "build" => Ok("build"),
+        "test" => Ok("test"),
+        _ => Err(CARGO_INVALID),
+    }
+}
+
+/// The worktree `Cargo.toml` must be a regular file inside the canonical
+/// worktree root before the Cargo dispatch gate.
+fn cargo_manifest_confined(root: &Path) -> Result<(), &'static str> {
+    let root = std::fs::canonicalize(root).map_err(|_| CARGO_MANIFEST_MISSING)?;
+    let manifest =
+        std::fs::canonicalize(root.join("Cargo.toml")).map_err(|_| CARGO_MANIFEST_MISSING)?;
+    if !manifest.starts_with(&root) {
+        return Err(CARGO_MANIFEST_MISSING);
+    }
+    let metadata = std::fs::metadata(&manifest).map_err(|_| CARGO_MANIFEST_MISSING)?;
+    if !metadata.is_file() {
+        return Err(CARGO_MANIFEST_MISSING);
+    }
+    Ok(())
+}
+
+/// The assistant Cargo command tool call and its bounded result payload.
+fn push_cargo_exchange(
+    request: &mut ProviderRequest,
+    call: MessageToolCall,
+    text: String,
+    outcome: &CargoCommandOutcome,
+) -> Result<(), Failure> {
+    let content = serde_json::to_string(outcome).map_err(|_| Outcome::InvalidStream)?;
+    if content.len() > MAX_TOOL_RESULT_BYTES {
+        return Err(Failure::deny(TOOL_RESULT_TOO_LARGE));
+    }
+    let id = call.id.clone();
+    request.messages.push(Message {
+        tool_calls: vec![call],
+        ..Message::new(Role::Assistant, text)
+    });
+    request.messages.push(Message {
+        tool_call_id: Some(id),
+        ..Message::new(Role::Tool, content)
+    });
+    Ok(())
 }
 
 /// The assistant repository tool call and its bounded `tool` result payload.
@@ -2501,6 +2782,76 @@ pub fn run_repository_patch_continuation<I: IntoIterator<Item = NormalizedEvent>
             tool_call_id: Some(id),
             ..Message::new(Role::Tool, content)
         });
+        request
+            .validate_bounds()
+            .map_err(|_| Outcome::InvalidStream)?;
+        events.push("provider_started");
+        let (turn, _) = receive(provider(&request), &cancelled, false, false, false)?;
+        let Turn::Text(text) = turn else {
+            return Err(Outcome::InvalidStream.into());
+        };
+        Ok(text)
+    })();
+    finish_result(work, events, None)
+}
+
+/// Continuation provider turn after confirmed offline Cargo commands (FT-04b).
+/// It resumes from the retained bounded command outcomes without dispatching
+/// or running anything: each confirmed exchange is replayed under its durable
+/// call id `syntestNN` as an assistant `run_cargo_command` call and matching
+/// `tool_call_id` `Role::Tool` result in call order, with no tools and a
+/// required non-empty plain-text answer.
+pub fn run_cargo_continuation<I: IntoIterator<Item = NormalizedEvent>>(
+    mut request: ProviderRequest,
+    commands: &[RetainedCargoCommand],
+    mut provider: impl FnMut(&ProviderRequest) -> I,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    let mut events = Vec::new();
+    let work = (|| {
+        if cancelled() {
+            return Err(Outcome::Cancelled.into());
+        }
+        if commands.is_empty() {
+            return Err(Outcome::InvalidStream.into());
+        }
+        for retained in commands {
+            if retained.call_id.is_empty()
+                || retained.call_id.len() > 128
+                || !retained
+                    .call_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric())
+                || !retained.outcome.is_valid()
+            {
+                return Err(Outcome::InvalidStream.into());
+            }
+        }
+        request.tools.clear();
+        request
+            .messages
+            .insert(0, worktree_patch_instructions(&request.project_id));
+        for retained in commands {
+            let call = MessageToolCall {
+                id: retained.call_id.clone(),
+                name: RUN_CARGO_COMMAND_TOOL.into(),
+                arguments: json!({"command": retained.outcome.command}),
+            };
+            let content =
+                serde_json::to_string(&retained.outcome).map_err(|_| Outcome::InvalidStream)?;
+            if content.len() > MAX_TOOL_RESULT_BYTES {
+                return Err(Outcome::InvalidStream.into());
+            }
+            let id = call.id.clone();
+            request.messages.push(Message {
+                tool_calls: vec![call],
+                ..Message::new(Role::Assistant, String::new())
+            });
+            request.messages.push(Message {
+                tool_call_id: Some(id),
+                ..Message::new(Role::Tool, content)
+            });
+        }
         request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
@@ -4408,6 +4759,19 @@ mod worktree_patch_tests {
                     .collect();
                 Ok(outcome(changes))
             }),
+            cargo_gate: Box::new(|_mode, _index, _call_id| Ok(())),
+            cargo_run: Box::new(|mode, _index, _call_id| {
+                Ok(CargoCommandOutcome {
+                    command: mode.to_string(),
+                    status: "passed".into(),
+                    compiled: true,
+                    passed: true,
+                    exit_code: 0,
+                    diagnostics: String::new(),
+                    diagnostics_bytes: 0,
+                    diagnostics_truncated: false,
+                })
+            }),
         };
         let result = run_worktree_patch_loop(
             request(),
@@ -4467,7 +4831,12 @@ mod worktree_patch_tests {
             .collect();
         assert_eq!(
             first_tools,
-            vec![TOOL, READ_REPOSITORY_FILE_TOOL, APPLY_REPOSITORY_PATCH_TOOL]
+            vec![
+                TOOL,
+                READ_REPOSITORY_FILE_TOOL,
+                APPLY_REPOSITORY_PATCH_TOOL,
+                RUN_CARGO_COMMAND_TOOL
+            ]
         );
         let second = &seen[1];
         let roles: Vec<Role> = second.messages.iter().map(|message| message.role).collect();
@@ -4604,6 +4973,318 @@ mod worktree_patch_tests {
             || false,
         );
         assert_eq!(refused.outcome, Outcome::InvalidStream);
+        assert!(seen.lock().expect("seen").is_empty());
+    }
+
+    fn cargo_call(id: &str, arguments: Value) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::ToolCall {
+                id: id.into(),
+                name: RUN_CARGO_COMMAND_TOOL.into(),
+                arguments_json: arguments,
+            },
+            done("tool_use"),
+        ]
+    }
+
+    fn cargo_outcome(mode: &str, status: &str, diagnostics: &str) -> CargoCommandOutcome {
+        match status {
+            "passed" => CargoCommandOutcome {
+                command: mode.into(),
+                status: "passed".into(),
+                compiled: true,
+                passed: true,
+                exit_code: 0,
+                diagnostics: diagnostics.into(),
+                diagnostics_bytes: diagnostics.len() as u64,
+                diagnostics_truncated: false,
+            },
+            "test_failed" => CargoCommandOutcome {
+                command: mode.into(),
+                status: "test_failed".into(),
+                compiled: true,
+                passed: false,
+                exit_code: 101,
+                diagnostics: diagnostics.into(),
+                diagnostics_bytes: diagnostics.len() as u64,
+                diagnostics_truncated: false,
+            },
+            _ => CargoCommandOutcome {
+                command: mode.into(),
+                status: "compile_failed".into(),
+                compiled: false,
+                passed: false,
+                exit_code: 101,
+                diagnostics: diagnostics.into(),
+                diagnostics_bytes: diagnostics.len() as u64,
+                diagnostics_truncated: false,
+            },
+        }
+    }
+
+    fn cargo_loop(
+        root: &Path,
+        turns: Vec<Vec<NormalizedEvent>>,
+        outcomes: Vec<CargoCommandOutcome>,
+    ) -> (
+        RunResult,
+        SeenRequests,
+        Vec<(&'static str, u32, String)>,
+        u32,
+    ) {
+        let (turns, seen) = scripted(turns);
+        let outcomes = Arc::new(Mutex::new(VecDeque::from(outcomes)));
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let run_calls = Arc::new(AtomicU32::new(0));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let gate_counter = gate_calls.clone();
+        let run_counter = run_calls.clone();
+        let recorded_ref = recorded.clone();
+        let outcomes_ref = outcomes.clone();
+        let tools = WorktreeTools {
+            root,
+            patch_precheck: Box::new(|_files| Ok(())),
+            patch_gate: Box::new(|| Ok(())),
+            patch_apply: Box::new(|_files| Err("patch_apply_unused")),
+            cargo_gate: Box::new(move |mode, index, call_id| {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                recorded_ref
+                    .lock()
+                    .expect("recorded")
+                    .push((mode, index, call_id.to_string()));
+                Ok(())
+            }),
+            cargo_run: Box::new(move |_mode, _index, _call_id| {
+                run_counter.fetch_add(1, Ordering::SeqCst);
+                outcomes_ref
+                    .lock()
+                    .expect("outcomes")
+                    .pop_front()
+                    .ok_or("cargo_outcome_missing")
+            }),
+        };
+        let controls = DispatchControls {
+            isolation_required: false,
+            isolation_satisfied: true,
+            approval: None,
+            credential: None,
+            dispatch_gate: None,
+            report_read: None,
+            continuation_gate: None,
+            deadline: None,
+            clock: None,
+        };
+        let result = run_worktree_patch_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            root,
+            Box::new(|_read: &RepositoryRead| Ok(())),
+            tools,
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        let recorded = recorded.lock().expect("recorded").clone();
+        (result, seen, recorded, run_calls.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn cargo_tool_loop_runs_bounded_commands_with_diagnostics_and_refusals() {
+        let dir = project();
+        // Missing Cargo.toml refuses cargo_manifest_missing before the gate.
+        let (refused, seen, recorded, runs) = cargo_loop(
+            dir.path(),
+            vec![
+                cargo_call("call-cargo", json!({"command": "test"})),
+                text_turn("must not be consumed"),
+            ],
+            vec![],
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some(CARGO_MANIFEST_MISSING));
+        assert!(recorded.is_empty());
+        assert_eq!(runs, 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n")
+            .expect("manifest");
+        let failed = cargo_outcome(
+            "test",
+            "compile_failed",
+            "error[E0599]: no method named `missing`\n --> src/util.rs:2:11\n",
+        );
+        assert!(failed.is_valid());
+        let passed = cargo_outcome("test", "passed", "test result: ok. 1 passed\n");
+        assert!(passed.is_valid());
+
+        let (result, seen, recorded, runs) = cargo_loop(
+            dir.path(),
+            vec![
+                cargo_call("call-1", json!({"command": "test"})),
+                cargo_call("call-2", json!({"command": "test"})),
+                text_turn("Corrected."),
+            ],
+            vec![failed.clone(), passed.clone()],
+        );
+        assert_eq!(result.outcome, Outcome::Completed, "{result:?}");
+        assert_eq!(result.answer.as_deref(), Some("Corrected."));
+        assert_eq!(runs, 2);
+        assert_eq!(
+            recorded,
+            vec![
+                ("test", 1, "syntest01".to_string()),
+                ("test", 2, "syntest02".to_string()),
+            ]
+        );
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 3);
+        let first_tools: Vec<&str> = seen[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(
+            first_tools,
+            vec![
+                TOOL,
+                READ_REPOSITORY_FILE_TOOL,
+                APPLY_REPOSITORY_PATCH_TOOL,
+                RUN_CARGO_COMMAND_TOOL
+            ]
+        );
+        let second = &seen[1];
+        assert_eq!(second.messages[2].tool_calls[0].id, "call-1");
+        assert_eq!(
+            second.messages[2].tool_calls[0].name,
+            RUN_CARGO_COMMAND_TOOL
+        );
+        assert_eq!(second.messages[3].tool_call_id.as_deref(), Some("call-1"));
+        let model_failed: CargoCommandOutcome =
+            serde_json::from_str(&second.messages[3].content).expect("failed tool result");
+        assert_eq!(model_failed, failed);
+        assert_eq!(model_failed.status, "compile_failed");
+        assert!(
+            model_failed
+                .diagnostics
+                .contains("no method named `missing`")
+        );
+        let third = &seen[2];
+        let third_content: CargoCommandOutcome =
+            serde_json::from_str(&third.messages[5].content).expect("passed tool result");
+        assert_eq!(third_content, passed);
+
+        // A fourth cargo call beyond MAX_CARGO_COMMANDS refuses cargo_limit
+        // before gate, run or the unconsumed continuation turn.
+        let outcomes = (1..=MAX_CARGO_COMMANDS).map(|_| passed.clone()).collect();
+        let (refused, seen, recorded, runs) = cargo_loop(
+            dir.path(),
+            vec![
+                cargo_call("call-1", json!({"command": "build"})),
+                cargo_call("call-2", json!({"command": "build"})),
+                cargo_call("call-3", json!({"command": "build"})),
+                cargo_call("call-4", json!({"command": "build"})),
+                text_turn("must not be consumed"),
+            ],
+            outcomes,
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some(CARGO_LIMIT));
+        assert_eq!(recorded.len(), MAX_CARGO_COMMANDS);
+        assert_eq!(runs, MAX_CARGO_COMMANDS as u32);
+        assert_eq!(seen.lock().expect("seen").len(), 4);
+
+        // Malformed arguments refuse cargo_invalid before the gate.
+        let (refused, seen, recorded, runs) = cargo_loop(
+            dir.path(),
+            vec![
+                cargo_call("call-bad", json!({"command": "fetch"})),
+                text_turn("must not be consumed"),
+            ],
+            vec![],
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some(CARGO_INVALID));
+        assert!(recorded.is_empty());
+        assert_eq!(runs, 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    #[test]
+    fn cargo_continuation_replays_retained_outcomes_without_running_commands() {
+        let failed = cargo_outcome("test", "test_failed", "test failed: expected 42\n");
+        let passed = cargo_outcome("test", "passed", "test result: ok\n");
+        let retained = vec![
+            RetainedCargoCommand {
+                call_id: cargo_call_id(1),
+                outcome: failed.clone(),
+            },
+            RetainedCargoCommand {
+                call_id: cargo_call_id(2),
+                outcome: passed.clone(),
+            },
+        ];
+        let (turns, seen) = scripted(vec![text_turn("Replayed.")]);
+        let result =
+            run_cargo_continuation(request(), &retained, provider(turns, seen.clone()), || {
+                false
+            });
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(result.answer.as_deref(), Some("Replayed."));
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].tools.is_empty());
+        let roles: Vec<Role> = seen[0]
+            .messages
+            .iter()
+            .map(|message| message.role)
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                Role::System,
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool
+            ]
+        );
+        assert_eq!(seen[0].messages[2].tool_calls[0].id, "syntest01");
+        assert_eq!(
+            seen[0].messages[2].tool_calls[0].name,
+            RUN_CARGO_COMMAND_TOOL
+        );
+        let replayed_failed: CargoCommandOutcome =
+            serde_json::from_str(&seen[0].messages[3].content).expect("failed replay");
+        assert_eq!(replayed_failed, failed);
+        assert_eq!(seen[0].messages[4].tool_calls[0].id, "syntest02");
+        let replayed_passed: CargoCommandOutcome =
+            serde_json::from_str(&seen[0].messages[5].content).expect("passed replay");
+        assert_eq!(replayed_passed, passed);
+
+        // An invalid retained outcome and an empty command list are refused
+        // without a provider turn.
+        let mut invalid = failed.clone();
+        invalid.passed = true;
+        let (turns, seen) = scripted(vec![text_turn("unused")]);
+        let refused = run_cargo_continuation(
+            request(),
+            &[RetainedCargoCommand {
+                call_id: cargo_call_id(1),
+                outcome: invalid,
+            }],
+            provider(turns, seen.clone()),
+            || false,
+        );
+        assert_eq!(refused.outcome, Outcome::InvalidStream);
+        assert!(seen.lock().expect("seen").is_empty());
+        let (turns, seen) = scripted(vec![text_turn("unused")]);
+        let empty = run_cargo_continuation(request(), &[], provider(turns, seen.clone()), || false);
+        assert_eq!(empty.outcome, Outcome::InvalidStream);
         assert!(seen.lock().expect("seen").is_empty());
     }
 }
