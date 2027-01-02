@@ -70,6 +70,21 @@ Routing priority is not implemented as policy: `provider_route` orders primary p
 9. The effect journal is marked `dispatched` before the job runs (`runner.rs:2392-2415`, then `runtime lib.rs:1082-1098`); any repository-confinement or path denial for a new tool must be checked before `dispatch_gate` or it would already write a dispatched row.
 10. `finish_continuation` passes `confirmed = true` literally to `finish_waiting` (`runner.rs:3190-3202`); a generalized multi-turn loop must pass the real confirmation state to keep failover-after-confirmed-effect sound.
 
+### Plan review additions (2027-01-02)
+
+Found by source inspection after the audit; no new tests. The [delivery sequence](self-hosting.md#delivery-sequence-after-audit) assigns each item.
+
+12. `read_idem_key` contains only project, task, attempt and the fixed tool name, so repeated calls in one attempt would collide (FT-01b).
+13. `finish_waiting` fails over only while the task has no earlier handover, so a chain of more than two routes cannot complete (FT-03).
+14. Goal text is capped at 512 characters and model text at 4096 bytes per turn; a second tool call in one turn is `InvalidStream` (FT-01b).
+15. The runner refuses a payload or receipt that redaction would change, so source files with secret-like fixtures may be unreadable (FT-01b).
+16. `toolchain-run` accepts one `.rs` file, 30 seconds of compile time and 256 output bytes, and its sandbox denies sockets; Cargo builds and loopback tests need their own design (FT-04b).
+17. No production Git worktree allocation exists (FT-04a).
+
+The FT-01 objective below names budget refusal while its acceptance test excludes it. The acceptance test governed FT-01; budget refusal belongs to FT-01b, not FT-03.
+
+The audited SHA is a pre-rebase commit outside `master` history. Runtime `lib.rs`, `runner.rs`, `chat.rs` and the provider crate are identical at `29a6aa86`.
+
 ## Commands and outcomes (offline, disposable fixtures)
 
 - `cargo test -p impkeeper-cli --test conversations a_requested_read_is_one_linked_task_with_one_confirmed_effect --locked --offline` — passed (1 passed, 17 filtered out, 2.93s). Confirms chat read task, confirmed effect, restart history; demonstrates single-turn chat boundary.
