@@ -79,6 +79,25 @@ pub const READ_FILE_BINARY: &str = "read_file_binary";
 /// Fixed refusal label of a byte range that is out of bounds, too long or
 /// would split a UTF-8 character.
 pub const READ_RANGE_INVALID: &str = "read_range_invalid";
+/// Name of the additive reversible multi-file patch tool (FT-04a).
+pub const APPLY_REPOSITORY_PATCH_TOOL: &str = "apply_repository_patch";
+/// Fixed bounds of one multi-file patch request (FT-04a).
+pub const MAX_PATCH_FILES: usize = 8;
+pub const MAX_PATCH_FILE_BYTES: usize = 65_536;
+pub const MAX_PATCH_TOTAL_BYTES: usize = 131_072;
+/// Largest bounded worktree diff returned in a patch result (FT-04a).
+pub const MAX_WORKTREE_DIFF_BYTES: usize = 8192;
+/// Fixed refusal labels of the patch tool (FT-04a).
+pub const PATCH_INVALID: &str = "patch_invalid";
+pub const PATCH_PATH_INVALID: &str = "patch_path_invalid";
+pub const PATCH_PATH_OUTSIDE_ROOT: &str = "patch_path_outside_root";
+pub const PATCH_FILE_MISSING: &str = "patch_file_missing";
+pub const PATCH_NOT_A_FILE: &str = "patch_not_a_file";
+pub const PATCH_PRECONDITION: &str = "patch_precondition";
+pub const PATCH_TOO_LARGE: &str = "patch_too_large";
+pub const PATCH_LIMIT: &str = "patch_limit";
+/// Tool-call id of a continuation that replays a confirmed patch result.
+pub const RESUMED_PATCH_TOOL_CALL_ID: &str = "synpatch01";
 pub const MAX_REPORT_BYTES: usize = 4096;
 /// Fixed refusal label for a worker that exceeded its CPU or address-space limit.
 pub const RESOURCE_LIMIT_LABEL: &str = "resource_limit_exceeded";
@@ -239,6 +258,88 @@ impl RepositoryRead {
 /// Optional fail-closed hook invoked once after a repository-confined read
 /// and before its continuation provider turn (`run_tool_turn_loop`).
 pub type RepositoryReadHook<'a> = Box<dyn FnMut(&RepositoryRead) -> Result<(), &'static str> + 'a>;
+
+/// Operation of one file in a multi-file repository patch (FT-04a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspacePatchKind {
+    Create,
+    Replace,
+    Delete,
+}
+
+impl WorkspacePatchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Replace => "replace",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// One validated file change of a multi-file patch request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspacePatchFile {
+    pub path: String,
+    pub kind: WorkspacePatchKind,
+    pub content: Option<String>,
+}
+
+/// One applied file change of a confirmed patch (metadata only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryPatchChange {
+    pub path: String,
+    pub kind: WorkspacePatchKind,
+    pub change_id: String,
+}
+
+/// Bounded result of one applied multi-file patch: applied change metadata and
+/// the bounded worktree diff text with its honest truncation flag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryPatchOutcome {
+    pub changes: Vec<RepositoryPatchChange>,
+    pub diff: String,
+    pub truncated: bool,
+}
+
+impl RepositoryPatchOutcome {
+    /// True when the retained changes and bounded diff satisfy the fixed
+    /// bounds of a replayable patch receipt.
+    pub fn is_valid(&self) -> bool {
+        !self.changes.is_empty()
+            && self.changes.len() <= MAX_PATCH_FILES
+            && self.diff.len() <= MAX_WORKTREE_DIFF_BYTES
+            && !self.diff.as_bytes().contains(&0)
+            && self.changes.iter().all(|change| {
+                valid_repository_path(&change.path)
+                    && !change.change_id.is_empty()
+                    && change.change_id.len() <= 64
+                    && change
+                        .change_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+            })
+    }
+}
+
+pub type PatchPrecheckHook<'a> =
+    Box<dyn FnMut(&[WorkspacePatchFile]) -> Result<(), &'static str> + 'a>;
+pub type PatchGateHook<'a> = Box<dyn FnMut() -> Result<(), &'static str> + 'a>;
+pub type PatchApplyHook<'a> =
+    Box<dyn FnMut(&[WorkspacePatchFile]) -> Result<RepositoryPatchOutcome, &'static str> + 'a>;
+
+/// Host-supplied worktree tools of the runner patch loop (FT-04a): the
+/// isolated worktree root, the read-only precheck before the dispatch gate,
+/// the dispatch journal gate and the apply hook after the gate.
+pub struct WorktreeTools<'a> {
+    pub root: &'a Path,
+    pub patch_precheck: PatchPrecheckHook<'a>,
+    pub patch_gate: PatchGateHook<'a>,
+    pub patch_apply: PatchApplyHook<'a>,
+}
 
 /// Dispatch-time controls. Isolation flags are fixture capabilities here; this
 /// slice proves fail-closed policy wiring, not a filesystem sandbox.
@@ -905,12 +1006,13 @@ enum Turn {
     Text(String),
 }
 
-/// One accepted tool call: the unchanged report tool or the additive
-/// repository-confined read tool.
+/// One accepted tool call: the unchanged report tool, the additive
+/// repository-confined read tool or the additive worktree patch tool.
 #[derive(Debug)]
 enum ToolCallTurn {
     Report(ToolTurn),
     Repository { call: MessageToolCall, text: String },
+    Patch { call: MessageToolCall, text: String },
 }
 
 /// The accepted tool call of one turn and the text the model sent with it.
@@ -934,6 +1036,117 @@ struct FileTarget {
 enum AcceptedTool {
     Report(String),
     Repository,
+    Patch,
+}
+
+/// Raw multi-file patch arguments of one model tool call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchArguments {
+    changes: Vec<PatchChangeArgument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchChangeArgument {
+    path: String,
+    operation: String,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+/// Validates the patch request grammar and fixed bounds before any policy,
+/// path check, gate or dispatch. Fixed refusal labels: `patch_invalid`,
+/// `patch_path_invalid` and `patch_too_large`.
+fn parse_patch_request(
+    arguments: &serde_json::Value,
+) -> Result<Vec<WorkspacePatchFile>, &'static str> {
+    let arguments: PatchArguments =
+        serde_json::from_value(arguments.clone()).map_err(|_| PATCH_INVALID)?;
+    if arguments.changes.is_empty() || arguments.changes.len() > MAX_PATCH_FILES {
+        return Err(PATCH_INVALID);
+    }
+    let mut files: Vec<WorkspacePatchFile> = Vec::new();
+    let mut total_bytes = 0usize;
+    for change in arguments.changes {
+        if !valid_repository_path(&change.path) {
+            return Err(PATCH_PATH_INVALID);
+        }
+        if files.iter().any(|file| file.path == change.path) {
+            return Err(PATCH_INVALID);
+        }
+        let kind = match change.operation.as_str() {
+            "create" => WorkspacePatchKind::Create,
+            "replace" => WorkspacePatchKind::Replace,
+            "delete" => WorkspacePatchKind::Delete,
+            _ => return Err(PATCH_INVALID),
+        };
+        match (kind, &change.content) {
+            (WorkspacePatchKind::Delete, Some(_)) => return Err(PATCH_INVALID),
+            (WorkspacePatchKind::Create | WorkspacePatchKind::Replace, None) => {
+                return Err(PATCH_INVALID);
+            }
+            _ => {}
+        }
+        if let Some(content) = &change.content {
+            if content.len() > MAX_PATCH_FILE_BYTES {
+                return Err(PATCH_TOO_LARGE);
+            }
+            total_bytes = total_bytes.saturating_add(content.len());
+            if total_bytes > MAX_PATCH_TOTAL_BYTES {
+                return Err(PATCH_TOO_LARGE);
+            }
+        }
+        files.push(WorkspacePatchFile {
+            path: change.path,
+            kind,
+            content: change.content,
+        });
+    }
+    Ok(files)
+}
+
+/// Worktree confinement and operation precondition check for every file of a
+/// validated patch, without writing anything and before the dispatch gate.
+/// Fixed refusal labels: `patch_path_invalid`, `patch_path_outside_root`,
+/// `patch_file_missing`, `patch_not_a_file`, `patch_precondition`. A create
+/// below a not-yet-existing directory refuses `patch_file_missing` because the
+/// file-change gate cannot create directories.
+fn confine_worktree_patch(root: &Path, files: &[WorkspacePatchFile]) -> Result<(), &'static str> {
+    let root = std::fs::canonicalize(root).map_err(|_| PATCH_PATH_OUTSIDE_ROOT)?;
+    for file in files {
+        if !valid_repository_path(&file.path) {
+            return Err(PATCH_PATH_INVALID);
+        }
+        let target = root.join(&file.path);
+        match file.kind {
+            WorkspacePatchKind::Create => {
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    return Err(PATCH_PRECONDITION);
+                }
+                let parent = target.parent().ok_or(PATCH_PATH_INVALID)?;
+                let canonical_parent =
+                    std::fs::canonicalize(parent).map_err(|_| PATCH_FILE_MISSING)?;
+                if !canonical_parent.starts_with(&root) {
+                    return Err(PATCH_PATH_OUTSIDE_ROOT);
+                }
+            }
+            WorkspacePatchKind::Replace | WorkspacePatchKind::Delete => {
+                if std::fs::symlink_metadata(&target).is_err() {
+                    return Err(PATCH_FILE_MISSING);
+                }
+                let canonical = std::fs::canonicalize(&target).map_err(|_| PATCH_FILE_MISSING)?;
+                if !canonical.starts_with(&root) {
+                    return Err(PATCH_PATH_OUTSIDE_ROOT);
+                }
+                let metadata = std::fs::metadata(&canonical).map_err(|_| PATCH_FILE_MISSING)?;
+                if !metadata.is_file() {
+                    return Err(PATCH_NOT_A_FILE);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -998,6 +1211,7 @@ fn receive(
     cancelled: &impl Fn() -> bool,
     repository_enabled: bool,
     parallel_refusal: bool,
+    patch_enabled: bool,
 ) -> Result<(Turn, LoopUsage), Failure> {
     let mut text = String::new();
     let mut tool: Option<(AcceptedTool, MessageToolCall)> = None;
@@ -1075,6 +1289,15 @@ fn receive(
                             arguments: arguments_json,
                         },
                     ));
+                } else if patch_enabled && name == APPLY_REPOSITORY_PATCH_TOOL {
+                    tool = Some((
+                        AcceptedTool::Patch,
+                        MessageToolCall {
+                            id,
+                            name,
+                            arguments: arguments_json,
+                        },
+                    ));
                 } else {
                     return Err(Outcome::InvalidStream.into());
                 }
@@ -1135,6 +1358,9 @@ fn receive(
         ("tool_use", Some((AcceptedTool::Repository, call)), _) => {
             Turn::Tool(ToolCallTurn::Repository { call, text })
         }
+        ("tool_use", Some((AcceptedTool::Patch, call)), _) => {
+            Turn::Tool(ToolCallTurn::Patch { call, text })
+        }
         ("stop", None, false) => Turn::Text(text),
         _ => return Err(Outcome::InvalidStream.into()),
     };
@@ -1187,6 +1413,55 @@ fn multi_read_instructions(project_id: &str) -> Message {
              plain text and call no tool."
         ),
     )
+}
+
+/// Instructions of the worktree patch runner exchange (FT-04a): the two read
+/// tools plus one reversible multi-file patch tool per attempt.
+fn worktree_patch_instructions(project_id: &str) -> Message {
+    Message::new(
+        Role::System,
+        format!(
+            "You answer questions about project \"{project_id}\". You may call the {TOOL} tool \
+             once with the argument \"project\" set to \"{project_id}\" and answer with one JSON \
+             object with keys \"test\", \"file\" and \"line\"; call the {READ_REPOSITORY_FILE_TOOL} \
+             tool up to {MAX_REPOSITORY_READ_CALLS} times with a relative \"path\" and optional \
+             \"offset\"/\"length\"; or call the {APPLY_REPOSITORY_PATCH_TOOL} tool at most once \
+             with {{\"changes\":[{{\"path\": relative path, \"operation\": \"create\"|\"replace\"|\
+             \"delete\", \"content\": new text for create/replace}}]}} (at most {MAX_PATCH_FILES} \
+             files). The tool result of a patch contains the bounded worktree diff. After the \
+             final tool result arrives, answer in plain text and call no tool."
+        ),
+    )
+}
+
+/// Tool specification of the reversible multi-file repository patch tool.
+fn patch_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: APPLY_REPOSITORY_PATCH_TOOL.into(),
+        description: "Apply one reversible multi-file patch inside the isolated task worktree. Set \"changes\" to a non-empty list of at most 8 entries with a relative \"path\", \"operation\" (create, replace or delete) and \"content\" for create/replace; the result carries the bounded worktree diff.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_PATCH_FILES,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "A relative path inside the task worktree"},
+                            "operation": {"type": "string", "enum": ["create", "replace", "delete"]},
+                            "content": {"type": "string", "maxLength": MAX_PATCH_FILE_BYTES}
+                        },
+                        "required": ["path", "operation"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["changes"],
+            "additionalProperties": false
+        }),
+    }
 }
 
 /// Instructions of a resumed repository-read continuation turn.
@@ -1490,6 +1765,7 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         policy,
         controls,
         None,
+        None,
         MAX_TOOL_TURNS,
         provider,
         job,
@@ -1520,6 +1796,7 @@ pub fn run_tool_turn_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         policy,
         controls,
         Some((repository_root, repository_read)),
+        None,
         MAX_TOOL_TURNS,
         provider,
         job,
@@ -1553,6 +1830,7 @@ pub fn run_repository_read_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         policy,
         controls,
         Some((repository_root, repository_read)),
+        None,
         MAX_REPOSITORY_READ_CALLS,
         provider,
         job,
@@ -1560,10 +1838,45 @@ pub fn run_repository_read_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
     )
 }
 
-fn offered_tools(project_id: &str, repository_enabled: bool) -> Vec<ToolSpec> {
+/// Bounded worktree tool-turn loop of the runner (FT-04a): the unchanged
+/// `read_test_report` and `read_repository_file` tools plus at most one
+/// reversible multi-file `apply_repository_patch` dispatch inside the isolated
+/// task worktree. Patch arguments, confinement, preconditions, policy, the
+/// one-time approval on the first dispatch, credential and cancellation gates,
+/// and the read-only precheck all run before the patch dispatch gate, so every
+/// pre-gate refusal leaves zero files, bytes, journal rows or impact entries.
+#[allow(clippy::too_many_arguments)]
+pub fn run_worktree_patch_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
+    request: ProviderRequest,
+    policy: &PolicyEngine,
+    controls: DispatchControls<'a>,
+    repository_root: &'a Path,
+    repository_read: RepositoryReadHook<'a>,
+    worktree: WorktreeTools<'a>,
+    provider: impl FnMut(&ProviderRequest) -> I,
+    job: ToolJob,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    run_tool_loop(
+        request,
+        policy,
+        controls,
+        Some((repository_root, repository_read)),
+        Some(worktree),
+        MAX_REPOSITORY_READ_CALLS + 1,
+        provider,
+        job,
+        cancelled,
+    )
+}
+
+fn offered_tools(project_id: &str, repository_enabled: bool, patch_enabled: bool) -> Vec<ToolSpec> {
     let mut tools = vec![report_tool_spec(project_id)];
     if repository_enabled {
         tools.push(repository_tool_spec());
+    }
+    if patch_enabled {
+        tools.push(patch_tool_spec());
     }
     tools
 }
@@ -1574,12 +1887,14 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
     policy: &PolicyEngine,
     mut controls: DispatchControls<'a>,
     mut repository: Option<(&Path, RepositoryReadHook<'a>)>,
+    mut worktree: Option<WorktreeTools<'a>>,
     max_turns: usize,
     mut provider: impl FnMut(&ProviderRequest) -> I,
     job: ToolJob,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
     let repository_enabled = repository.is_some();
+    let patch_enabled = worktree.is_some();
     // Only the multi-read loop (turn cap above the single-call cap) refuses a
     // model turn with two tool calls as a fixed `parallel_tool_calls` denial;
     // the single-call `run_report`/`run_tool_turn_loop` keep their
@@ -1591,8 +1906,10 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        request.tools = offered_tools(&request.project_id, repository_enabled);
-        let instructions = if repository_enabled && max_turns > 1 {
+        request.tools = offered_tools(&request.project_id, repository_enabled, patch_enabled);
+        let instructions = if patch_enabled {
+            worktree_patch_instructions(&request.project_id)
+        } else if repository_enabled && max_turns > 1 {
             multi_read_instructions(&request.project_id)
         } else {
             tool_instructions(&request.project_id, repository_enabled)
@@ -1607,12 +1924,14 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
             &cancelled,
             repository_enabled,
             parallel_refusal,
+            patch_enabled,
         )?;
         let mut turn = match first_turn {
             Turn::Tool(tool) => tool,
             Turn::Text(_) => return Err(Outcome::MissingEvidence.into()),
         };
         let mut dispatches = 0usize;
+        let mut patch_dispatched = false;
         loop {
             if used.exhausted() {
                 return Err(Failure::deny(TOOL_LOOP_BUDGET));
@@ -1864,7 +2183,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                     }
                     dispatches += 1;
                     request.tools = if dispatches < max_turns {
-                        offered_tools(&request.project_id, repository_enabled)
+                        offered_tools(&request.project_id, repository_enabled, patch_enabled)
                     } else {
                         Vec::new()
                     };
@@ -1875,6 +2194,122 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         &cancelled,
                         repository_enabled,
                         parallel_refusal,
+                        patch_enabled,
+                    )?;
+                    used.add(turn_usage);
+                    match next_turn {
+                        Turn::Text(answer) => return Ok(answer),
+                        Turn::Tool(next) => turn = next,
+                    }
+                }
+                ToolCallTurn::Patch { call, text } => {
+                    let Some(worktree) = worktree.as_mut() else {
+                        return Err(Outcome::InvalidStream.into());
+                    };
+                    if patch_dispatched {
+                        return Err(Failure::deny(PATCH_LIMIT));
+                    }
+                    let files = parse_patch_request(&call.arguments).map_err(Failure::deny)?;
+                    let decision = policy.evaluate(&PolicyRequest {
+                        profile: Profile::Developer,
+                        risk: RiskTier::R2Modify,
+                        operation: APPLY_REPOSITORY_PATCH_TOOL.into(),
+                        caller_project: request.project_id.clone(),
+                        target_project: request.project_id.clone(),
+                        isolation_required: controls.isolation_required,
+                        isolation_satisfied: controls.isolation_satisfied,
+                        budget_exhausted: false,
+                        untrusted_context: None,
+                    });
+                    match decision {
+                        Decision::Allow { .. } => {}
+                        Decision::Deny { reason } => {
+                            return Err(Failure::deny(policy_denial_reason(&reason)));
+                        }
+                        Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
+                    }
+                    if dispatches == 0
+                        && let Some(check) = controls.approval.as_ref()
+                    {
+                        match check
+                            .store
+                            .revalidate(check.approval_id, check.presented_scope)
+                        {
+                            Ok(ApprovalOutcome::Approved { .. }) => {
+                                events.push("approval_revalidated");
+                            }
+                            Ok(ApprovalOutcome::AwaitingDecision) => {
+                                return Err(Failure::wait("approval"));
+                            }
+                            Err(ApprovalError::AlreadyConsumed) => {
+                                return Err(Failure::deny("approval_consumed"));
+                            }
+                            Err(ApprovalError::EmergencyStop) => {
+                                return Err(Failure::deny("emergency_stop_authority"));
+                            }
+                            Err(_) => return Err(Failure::deny("approval_invalid")),
+                        }
+                    }
+                    if let Some(check) = controls.credential.as_mut() {
+                        match check() {
+                            CredentialGate::Allowed => events.push("credential_allowed"),
+                            CredentialGate::WaitingLocked => {
+                                return Err(Failure::wait("credential"));
+                            }
+                            CredentialGate::Denied(reason) => {
+                                return Err(Failure::deny(reason));
+                            }
+                        }
+                    }
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    // Path confinement and preconditions run before the
+                    // read-only precheck and before the dispatch gate, so a
+                    // refusal leaves zero files, bytes or journal rows.
+                    confine_worktree_patch(worktree.root, &files).map_err(Failure::deny)?;
+                    (worktree.patch_precheck)(&files).map_err(Failure::deny)?;
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    match (worktree.patch_gate)() {
+                        Ok(()) => events.push("dispatch_gate_allowed"),
+                        Err(label) => return Err(Failure::deny(label)),
+                    }
+                    let outcome = match (worktree.patch_apply)(&files) {
+                        Ok(outcome) => outcome,
+                        Err(label) => return Err(Failure::deny(label)),
+                    };
+                    events.push("repository_patch");
+                    if cancelled() {
+                        return Err(Outcome::Cancelled.into());
+                    }
+                    if let Some(gate) = controls.continuation_gate.as_mut() {
+                        match gate() {
+                            Ok(()) => events.push("continuation_gate_allowed"),
+                            Err(label) => {
+                                return Err(Failure::Runtime {
+                                    outcome: Outcome::HookFailed,
+                                    reason: Some(label),
+                                });
+                            }
+                        }
+                    }
+                    patch_dispatched = true;
+                    dispatches += 1;
+                    request.tools = if dispatches < max_turns {
+                        offered_tools(&request.project_id, repository_enabled, patch_enabled)
+                    } else {
+                        Vec::new()
+                    };
+                    push_patch_exchange(&mut request, call, text, &outcome)?;
+                    events.push("provider_started");
+                    let (next_turn, turn_usage) = receive(
+                        provider(&request),
+                        &cancelled,
+                        repository_enabled,
+                        parallel_refusal,
+                        patch_enabled,
                     )?;
                     used.add(turn_usage);
                     match next_turn {
@@ -1886,6 +2321,26 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
         }
     })();
     finish_result(work, events, process_lifecycle)
+}
+
+/// The assistant repository tool call and its bounded `tool` result payload.
+fn push_patch_exchange(
+    request: &mut ProviderRequest,
+    call: MessageToolCall,
+    text: String,
+    outcome: &RepositoryPatchOutcome,
+) -> Result<(), Failure> {
+    let content = serde_json::to_string(outcome).map_err(|_| Outcome::InvalidStream)?;
+    let id = call.id.clone();
+    request.messages.push(Message {
+        tool_calls: vec![call],
+        ..Message::new(Role::Assistant, text)
+    });
+    request.messages.push(Message {
+        tool_call_id: Some(id),
+        ..Message::new(Role::Tool, content)
+    });
+    Ok(())
 }
 
 /// Continuation provider turn of the read-only report loop. It resumes from a
@@ -1993,7 +2448,64 @@ pub fn run_repository_reads_continuation<I: IntoIterator<Item = NormalizedEvent>
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
         events.push("provider_started");
-        let (turn, _) = receive(provider(&request), &cancelled, false, false)?;
+        let (turn, _) = receive(provider(&request), &cancelled, false, false, false)?;
+        let Turn::Text(text) = turn else {
+            return Err(Outcome::InvalidStream.into());
+        };
+        Ok(text)
+    })();
+    finish_result(work, events, None)
+}
+
+/// Continuation provider turn after one confirmed reversible worktree patch
+/// (FT-04a). It resumes from the retained bounded patch result without
+/// dispatching, applying or writing anything: the caller supplies the provider
+/// request with the goal only; the runtime adds the worktree instructions and
+/// the tool exchange under the fixed call id `synpatch01`. The answer must be
+/// one non-empty plain-text turn.
+pub fn run_repository_patch_continuation<I: IntoIterator<Item = NormalizedEvent>>(
+    mut request: ProviderRequest,
+    outcome: &RepositoryPatchOutcome,
+    mut provider: impl FnMut(&ProviderRequest) -> I,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    let mut events = Vec::new();
+    let work = (|| {
+        if cancelled() {
+            return Err(Outcome::Cancelled.into());
+        }
+        if !outcome.is_valid() {
+            return Err(Outcome::InvalidStream.into());
+        }
+        request.tools.clear();
+        request
+            .messages
+            .insert(0, worktree_patch_instructions(&request.project_id));
+        let changes: Vec<serde_json::Value> = outcome
+            .changes
+            .iter()
+            .map(|change| json!({"path": change.path, "operation": change.kind.as_str()}))
+            .collect();
+        let call = MessageToolCall {
+            id: RESUMED_PATCH_TOOL_CALL_ID.into(),
+            name: APPLY_REPOSITORY_PATCH_TOOL.into(),
+            arguments: json!({"changes": changes}),
+        };
+        let content = serde_json::to_string(outcome).map_err(|_| Outcome::InvalidStream)?;
+        let id = call.id.clone();
+        request.messages.push(Message {
+            tool_calls: vec![call],
+            ..Message::new(Role::Assistant, String::new())
+        });
+        request.messages.push(Message {
+            tool_call_id: Some(id),
+            ..Message::new(Role::Tool, content)
+        });
+        request
+            .validate_bounds()
+            .map_err(|_| Outcome::InvalidStream)?;
+        events.push("provider_started");
+        let (turn, _) = receive(provider(&request), &cancelled, false, false, false)?;
         let Turn::Text(text) = turn else {
             return Err(Outcome::InvalidStream.into());
         };
@@ -2012,7 +2524,7 @@ fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
     events.push("provider_started");
     // JSON output mode keeps the answer free of code fences and prose.
     request.response_format = ResponseFormat::JsonObject;
-    let (turn, _) = receive(provider(&request), cancelled, false, false)?;
+    let (turn, _) = receive(provider(&request), cancelled, false, false, false)?;
     let Turn::Text(text) = turn else {
         return Err(Outcome::InvalidStream.into());
     };
@@ -2171,7 +2683,7 @@ mod turn_bound_tests {
     }
 
     fn outcome(events: Vec<NormalizedEvent>) -> Option<Outcome> {
-        match receive(events, &|| false, false, false) {
+        match receive(events, &|| false, false, false, false) {
             Ok(_) => None,
             Err(Failure::Runtime { outcome, .. }) => Some(outcome),
             Err(Failure::Provider { .. }) => Some(Outcome::ProviderFailed),
@@ -3474,7 +3986,7 @@ mod multi_read_tool_tests {
             },
             done("stop"),
         ];
-        match receive(ok, &|| false, false, false) {
+        match receive(ok, &|| false, false, false, false) {
             Ok((Turn::Text(text), _)) => assert_eq!(text.len(), bound),
             _ => panic!("bound must be accepted"),
         }
@@ -3484,7 +3996,7 @@ mod multi_read_tool_tests {
             },
             done("stop"),
         ];
-        match receive(over, &|| false, false, false) {
+        match receive(over, &|| false, false, false, false) {
             Err(Failure::Runtime {
                 outcome: Outcome::InvalidStream,
                 ..
@@ -3595,5 +4107,503 @@ mod multi_read_tool_tests {
         assert_eq!(result.events, vec!["provider_started", "failed"]);
         assert_eq!(job_calls.load(Ordering::SeqCst), 0);
         assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod worktree_patch_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            project_id: "project-a".into(),
+            task_id: "task-1".into(),
+            model_id: "fixture-model".into(),
+            model_version: "1".into(),
+            messages: vec![Message::new(Role::User, "Apply a bounded patch")],
+            tools: Vec::new(),
+            response_format: ResponseFormat::Text,
+            modalities: Vec::new(),
+            max_output_tokens: Some(64),
+            stream: true,
+            effort: None,
+            metadata: Default::default(),
+        }
+    }
+
+    fn done(reason: &str) -> NormalizedEvent {
+        NormalizedEvent::Done {
+            stop_reason: reason.into(),
+            provider_request_id: None,
+        }
+    }
+
+    fn patch_call(id: &str, arguments: Value) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::ToolCall {
+                id: id.into(),
+                name: APPLY_REPOSITORY_PATCH_TOOL.into(),
+                arguments_json: arguments,
+            },
+            done("tool_use"),
+        ]
+    }
+
+    fn text_turn(text: &str) -> Vec<NormalizedEvent> {
+        vec![
+            NormalizedEvent::TextDelta { text: text.into() },
+            done("stop"),
+        ]
+    }
+
+    type ScriptedTurns = Arc<Mutex<VecDeque<Vec<NormalizedEvent>>>>;
+    type SeenRequests = Arc<Mutex<Vec<ProviderRequest>>>;
+
+    fn scripted(turns: Vec<Vec<NormalizedEvent>>) -> (ScriptedTurns, SeenRequests) {
+        (
+            Arc::new(Mutex::new(VecDeque::from(turns))),
+            Arc::new(Mutex::new(Vec::new())),
+        )
+    }
+
+    fn provider(
+        turns: ScriptedTurns,
+        seen: SeenRequests,
+    ) -> impl FnMut(&ProviderRequest) -> Vec<NormalizedEvent> {
+        move |request| {
+            seen.lock().expect("seen").push(request.clone());
+            turns.lock().expect("turns").pop_front().unwrap_or_default()
+        }
+    }
+
+    struct TempRoot {
+        root: std::path::PathBuf,
+    }
+
+    impl TempRoot {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let id = NEXT.fetch_add(1, Ordering::SeqCst);
+            let root =
+                std::env::temp_dir().join(format!("impkeeper-ft04a-{}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("src")).expect("src");
+            std::fs::write(root.join("src/a.txt"), "old\n").expect("a");
+            std::fs::write(root.join("src/remove.txt"), "gone\n").expect("remove");
+            Self { root }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn project() -> TempRoot {
+        TempRoot::new()
+    }
+
+    fn outcome(changes: Vec<RepositoryPatchChange>) -> RepositoryPatchOutcome {
+        RepositoryPatchOutcome {
+            changes,
+            diff: "diff --git a/src/a.txt b/src/a.txt\n+new".into(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn parse_patch_request_refuses_malformed_duplicate_and_oversize() {
+        assert_eq!(parse_patch_request(&json!({})), Err(PATCH_INVALID));
+        assert_eq!(
+            parse_patch_request(&json!({"changes": []})),
+            Err(PATCH_INVALID)
+        );
+        assert_eq!(
+            parse_patch_request(&json!({"changes": [
+                {"path": "src/a.txt", "operation": "create", "content": ""},
+                {"path": "src/a.txt", "operation": "delete"}
+            ]})),
+            Err(PATCH_INVALID)
+        );
+        assert_eq!(
+            parse_patch_request(&json!({"changes": [
+                {"path": "../outside", "operation": "create", "content": "x"}
+            ]})),
+            Err(PATCH_PATH_INVALID)
+        );
+        assert_eq!(
+            parse_patch_request(&json!({"changes": [
+                {"path": "src/a.txt", "operation": "delete", "content": "x"}
+            ]})),
+            Err(PATCH_INVALID)
+        );
+        assert_eq!(
+            parse_patch_request(&json!({"changes": [
+                {"path": "src/a.txt", "operation": "replace"}
+            ]})),
+            Err(PATCH_INVALID)
+        );
+        assert_eq!(
+            parse_patch_request(&json!({"changes": [
+                {"path": "src/a.txt", "operation": "create", "content": "x".repeat(MAX_PATCH_FILE_BYTES + 1)}
+            ]})),
+            Err(PATCH_TOO_LARGE)
+        );
+        let nine: Vec<Value> = (0..=MAX_PATCH_FILES)
+            .map(
+                |index| json!({"path": format!("f{index}"), "operation": "create", "content": "x"}),
+            )
+            .collect();
+        assert_eq!(
+            parse_patch_request(&json!({"changes": nine})),
+            Err(PATCH_INVALID)
+        );
+        let files = parse_patch_request(&json!({"changes": [
+            {"path": "src/a.txt", "operation": "replace", "content": "new"},
+            {"path": "src/remove.txt", "operation": "delete"}
+        ]}))
+        .expect("valid");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].kind, WorkspacePatchKind::Replace);
+        assert_eq!(files[1].kind, WorkspacePatchKind::Delete);
+    }
+
+    #[test]
+    fn confinement_refuses_escape_missing_and_precondition_before_any_hook() {
+        let dir = project();
+        let outside = std::env::temp_dir().join(format!(
+            "impkeeper-ft04a-outside-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&outside, "outside").expect("outside");
+        std::os::unix::fs::symlink(&outside, dir.path().join("src/escape.txt")).expect("symlink");
+        let ok_create = WorkspacePatchFile {
+            path: "src/new.txt".into(),
+            kind: WorkspacePatchKind::Create,
+            content: Some("new".into()),
+        };
+        confine_worktree_patch(dir.path(), std::slice::from_ref(&ok_create))
+            .expect("confined create");
+        let escape = WorkspacePatchFile {
+            path: "src/escape.txt".into(),
+            kind: WorkspacePatchKind::Replace,
+            content: Some("overwrite".into()),
+        };
+        assert_eq!(
+            confine_worktree_patch(dir.path(), &[escape]),
+            Err(PATCH_PATH_OUTSIDE_ROOT)
+        );
+        assert_eq!(
+            confine_worktree_patch(
+                dir.path(),
+                &[WorkspacePatchFile {
+                    path: "src/missing.txt".into(),
+                    kind: WorkspacePatchKind::Replace,
+                    content: Some("x".into()),
+                }]
+            ),
+            Err(PATCH_FILE_MISSING)
+        );
+        assert_eq!(
+            confine_worktree_patch(
+                dir.path(),
+                &[WorkspacePatchFile {
+                    path: "src/a.txt".into(),
+                    kind: WorkspacePatchKind::Create,
+                    content: Some("x".into()),
+                }]
+            ),
+            Err(PATCH_PRECONDITION)
+        );
+        // The file-change gate cannot create directories: a create below a
+        // not-yet-existing directory refuses `patch_file_missing` fail-closed.
+        assert_eq!(
+            confine_worktree_patch(
+                dir.path(),
+                &[WorkspacePatchFile {
+                    path: "src/newdir/new.txt".into(),
+                    kind: WorkspacePatchKind::Create,
+                    content: Some("x".into()),
+                }]
+            ),
+            Err(PATCH_FILE_MISSING)
+        );
+        assert!(!dir.path().join("src/newdir").exists());
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("outside"),
+            "outside"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/a.txt")).expect("a"),
+            "old\n"
+        );
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    fn worktree_loop(
+        root: &Path,
+        turns: Vec<Vec<NormalizedEvent>>,
+        precheck_error: Option<&'static str>,
+    ) -> (RunResult, SeenRequests, u32, u32, u32, u32) {
+        let (turns, seen) = scripted(turns);
+        let prechecks = Arc::new(AtomicU32::new(0));
+        let gates = Arc::new(AtomicU32::new(0));
+        let applies = Arc::new(AtomicU32::new(0));
+        let hooks = Arc::new(AtomicU32::new(0));
+        let precheck_counter = prechecks.clone();
+        let gate_counter = gates.clone();
+        let apply_counter = applies.clone();
+        let hook_counter = hooks.clone();
+        let controls = DispatchControls {
+            isolation_required: false,
+            isolation_satisfied: true,
+            approval: None,
+            credential: None,
+            dispatch_gate: None,
+            report_read: None,
+            continuation_gate: Some(Box::new(move || {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            deadline: None,
+            clock: None,
+        };
+        let tools = WorktreeTools {
+            root,
+            patch_precheck: Box::new(move |_files| {
+                precheck_counter.fetch_add(1, Ordering::SeqCst);
+                match precheck_error {
+                    Some(label) => Err(label),
+                    None => Ok(()),
+                }
+            }),
+            patch_gate: Box::new(move || {
+                gate_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            patch_apply: Box::new(move |files| {
+                apply_counter.fetch_add(1, Ordering::SeqCst);
+                let changes = files
+                    .iter()
+                    .map(|file| RepositoryPatchChange {
+                        path: file.path.clone(),
+                        kind: file.kind,
+                        change_id: format!(
+                            "rp{}",
+                            file.path
+                                .chars()
+                                .filter(|c| c.is_ascii_alphanumeric())
+                                .collect::<String>()
+                        ),
+                    })
+                    .collect();
+                Ok(outcome(changes))
+            }),
+        };
+        let result = run_worktree_patch_loop(
+            request(),
+            &PolicyEngine::new(),
+            controls,
+            root,
+            Box::new(|_read: &RepositoryRead| Ok(())),
+            tools,
+            provider(turns, seen.clone()),
+            ToolJob::InProcess(Box::new(|ctx| {
+                ctx.started();
+                None
+            })),
+            || false,
+        );
+        let prechecks = prechecks.load(Ordering::SeqCst);
+        let gates = gates.load(Ordering::SeqCst);
+        let applies = applies.load(Ordering::SeqCst);
+        let hooks = hooks.load(Ordering::SeqCst);
+        (result, seen, prechecks, gates, applies, hooks)
+    }
+
+    #[test]
+    fn patch_loop_applies_once_replays_result_and_limits_a_second_patch() {
+        let dir = project();
+        let arguments = json!({"changes": [
+            {"path": "src/a.txt", "operation": "replace", "content": "new\n"}
+        ]});
+        let (result, seen, prechecks, gates, applies, hooks) = worktree_loop(
+            dir.path(),
+            vec![
+                patch_call("call-patch", arguments.clone()),
+                text_turn("Patched once."),
+            ],
+            None,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(result.answer.as_deref(), Some("Patched once."));
+        assert_eq!(
+            result.events,
+            vec![
+                "provider_started",
+                "dispatch_gate_allowed",
+                "repository_patch",
+                "continuation_gate_allowed",
+                "provider_started",
+                "completed",
+            ]
+        );
+        assert_eq!((prechecks, gates, applies, hooks), (1, 1, 1, 1));
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2);
+        let first_tools: Vec<&str> = seen[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(
+            first_tools,
+            vec![TOOL, READ_REPOSITORY_FILE_TOOL, APPLY_REPOSITORY_PATCH_TOOL]
+        );
+        let second = &seen[1];
+        let roles: Vec<Role> = second.messages.iter().map(|message| message.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::Tool]
+        );
+        assert_eq!(
+            second.messages[2].tool_calls[0].name,
+            APPLY_REPOSITORY_PATCH_TOOL
+        );
+        assert_eq!(second.messages[2].tool_calls[0].id, "call-patch");
+        assert_eq!(
+            second.messages[3].tool_call_id.as_deref(),
+            Some("call-patch")
+        );
+        let payload: RepositoryPatchOutcome =
+            serde_json::from_str(&second.messages[3].content).expect("result");
+        assert_eq!(payload.changes.len(), 1);
+        assert_eq!(payload.diff, "diff --git a/src/a.txt b/src/a.txt\n+new");
+
+        // A second patch call in one attempt refuses patch_limit before any
+        // validation, precheck, gate or apply; the continuation turn a
+        // regression would consume is left untouched.
+        let (refused, seen, prechecks, gates, applies, hooks) = worktree_loop(
+            dir.path(),
+            vec![
+                patch_call("call-1", arguments.clone()),
+                patch_call("call-2", json!({"changes": []})),
+                text_turn("must not be consumed"),
+            ],
+            None,
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some(PATCH_LIMIT));
+        assert_eq!((prechecks, gates, applies, hooks), (1, 1, 1, 1));
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+
+    #[test]
+    fn precheck_refusal_and_escape_refusal_leave_zero_effects_and_unconsumed_turns() {
+        let dir = project();
+        let (refused, seen, prechecks, gates, applies, hooks) = worktree_loop(
+            dir.path(),
+            vec![
+                patch_call(
+                    "call-1",
+                    json!({"changes": [
+                        {"path": "src/a.txt", "operation": "replace", "content": "new\n"}
+                    ]}),
+                ),
+                text_turn("must not be consumed"),
+            ],
+            Some("steering_invalidated"),
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some("steering_invalidated"));
+        assert_eq!((prechecks, gates, applies, hooks), (1, 0, 0, 0));
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+
+        let (refused, seen, prechecks, gates, applies, hooks) = worktree_loop(
+            dir.path(),
+            vec![
+                patch_call(
+                    "call-1",
+                    json!({"changes": [
+                        {"path": "../outside.txt", "operation": "create", "content": "x"}
+                    ]}),
+                ),
+                text_turn("must not be consumed"),
+            ],
+            None,
+        );
+        assert_eq!(refused.outcome, Outcome::ToolDenied);
+        assert_eq!(refused.denial_reason, Some(PATCH_PATH_INVALID));
+        assert_eq!((prechecks, gates, applies, hooks), (0, 0, 0, 0));
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("src/a.txt")).expect("a"),
+            "old\n"
+        );
+    }
+
+    #[test]
+    fn patch_continuation_replays_synpatch01_with_no_tools_and_invalid_receipt_refused() {
+        let retained = outcome(vec![RepositoryPatchChange {
+            path: "src/a.txt".into(),
+            kind: WorkspacePatchKind::Replace,
+            change_id: "rpabc".into(),
+        }]);
+        let (turns, seen) = scripted(vec![text_turn("Replayed.")]);
+        let result = run_repository_patch_continuation(
+            request(),
+            &retained,
+            provider(turns, seen.clone()),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(result.answer.as_deref(), Some("Replayed."));
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].tools.is_empty());
+        let roles: Vec<Role> = seen[0]
+            .messages
+            .iter()
+            .map(|message| message.role)
+            .collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::Tool]
+        );
+        assert_eq!(
+            seen[0].messages[2].tool_calls[0].id,
+            RESUMED_PATCH_TOOL_CALL_ID
+        );
+        assert_eq!(
+            seen[0].messages[2].tool_calls[0].name,
+            APPLY_REPOSITORY_PATCH_TOOL
+        );
+        assert_eq!(
+            seen[0].messages[3].tool_call_id.as_deref(),
+            Some(RESUMED_PATCH_TOOL_CALL_ID)
+        );
+        let invalid = RepositoryPatchOutcome {
+            changes: Vec::new(),
+            diff: String::new(),
+            truncated: false,
+        };
+        let (turns, seen) = scripted(vec![text_turn("unused")]);
+        let refused = run_repository_patch_continuation(
+            request(),
+            &invalid,
+            provider(turns, seen.clone()),
+            || false,
+        );
+        assert_eq!(refused.outcome, Outcome::InvalidStream);
+        assert!(seen.lock().expect("seen").is_empty());
     }
 }

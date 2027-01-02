@@ -51,6 +51,7 @@ pub mod runner;
 pub mod service;
 pub mod telemetry;
 pub mod triggers;
+pub mod worktree;
 
 pub use dispatch::TaskDispatch;
 pub use extensions_authority::{ExtensionAuthority, extension_approval_scope};

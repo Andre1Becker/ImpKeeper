@@ -8,7 +8,8 @@ use impkeeper_core::ids::SystemRandom;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_orchestrator::Orchestrator;
 use impkeeper_orchestrator::runner::{
-    RunnerOutcome, RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
+    RunnerOutcome, RunnerProviderAuth, RunnerRequest, RunnerRoute, WorktreeConfig,
+    run_next_task_with_worktree,
 };
 use impkeeper_runtime::{ProcessSpec, ToolJob};
 
@@ -71,6 +72,12 @@ pub struct RunArgs {
     /// Report worker binary; defaults to `impkeeper-report-worker` beside this binary.
     #[arg(long)]
     pub worker: Option<PathBuf>,
+    /// Host directory for the isolated per-task Git worktree (requires --worktree-base).
+    #[arg(long)]
+    pub worktree_root: Option<PathBuf>,
+    /// Base Git commit of the isolated per-task worktree (requires --worktree-root).
+    #[arg(long)]
+    pub worktree_base: Option<String>,
 }
 
 pub(crate) fn report_worker_binary(
@@ -251,10 +258,26 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     impkeeper_orchestrator::runner::validate_request(&request)?;
+    let worktree = match (&args.worktree_root, &args.worktree_base) {
+        (Some(root), Some(base)) => Some(WorktreeConfig {
+            location_root: root.as_path(),
+            base_commit: base.as_str(),
+        }),
+        (None, None) => None,
+        _ => return Err("invalid run input: worktree".into()),
+    };
     let job = report_job(&worker, &project_root, &args.report);
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
-    let outcome = run_next_task(&mut orch, &request, job, clock, &redactor);
+    let outcome = run_next_task_with_worktree(
+        &mut orch,
+        &request,
+        job,
+        clock,
+        &redactor,
+        None,
+        worktree.as_ref(),
+    );
     if let Some(injection) = quota_injection.as_ref()
         && injection.take_note()
     {

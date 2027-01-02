@@ -12,7 +12,7 @@
 //! so an interrupted invocation resumes the same task without repeating it.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use impkeeper_context::{
@@ -42,9 +42,12 @@ use impkeeper_providers::live_transport::LiveHttpsTransport;
 use impkeeper_providers::quota_failover::{RouteCandidate, RouteRequirements};
 use impkeeper_providers::transport::{FixtureHttpTransport, Transport};
 use impkeeper_runtime::{
-    ApprovalCheck, Citation, DispatchControls, MAX_REPOSITORY_READ_CALLS, Outcome,
-    READ_REPOSITORY_FILE_TOOL, RepositoryRead, RetainedRepositoryRead, RunResult, ToolJob,
-    run_report_continuation, run_repository_read_loop, run_repository_reads_continuation,
+    APPLY_REPOSITORY_PATCH_TOOL, ApprovalCheck, Citation, DispatchControls,
+    MAX_REPOSITORY_READ_CALLS, MAX_WORKTREE_DIFF_BYTES, Outcome, READ_REPOSITORY_FILE_TOOL,
+    RepositoryPatchChange, RepositoryPatchOutcome, RepositoryRead, RetainedRepositoryRead,
+    RunResult, ToolJob, WorkspacePatchFile, WorkspacePatchKind, WorktreeTools,
+    run_report_continuation, run_repository_patch_continuation, run_repository_read_loop,
+    run_repository_reads_continuation, run_worktree_patch_loop,
 };
 use impkeeper_security::approvals::{
     ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, OwnerProof, reject_model_authority,
@@ -63,6 +66,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::failover::{RouteGateError, effective_route_requirements, gate_now, route_gate};
+use crate::worktree::{allocate_task_worktree, bounded_worktree_diff, patch_change_id};
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
     FinishRequest, ImpactActionDraft, MAX_QUOTA_LIST, Orchestrator, OrchestratorError,
@@ -74,7 +78,9 @@ mod claim_cancel;
 use claim_cancel::{ClaimCancel, finish_cancelled};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 42;
+pub const RUNNER_CONTRACT_VERSION: u32 = 43;
+/// Fixed durable call id of a replayed confirmed patch receipt (FT-04a).
+pub const PATCH_CALL_ID: &str = "synpatch01";
 /// Fixed number of durable per-call journal slots of one attempt (the fixed
 /// multi-read turn cap): slot 1 uses the attempt read key and durable call ID
 /// `synread01`, slot k uses the key suffix and durable call ID `synreadNN`.
@@ -114,6 +120,7 @@ const TOOL_NAME: &str = "read_test_report";
 enum ConfirmedRead {
     Report,
     Repository { last_call: u32 },
+    Patch,
 }
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
@@ -320,6 +327,14 @@ pub struct RunnerRequest<'a> {
     pub route: RunnerRoute<'a>,
     pub provider_auth: RunnerProviderAuth,
     pub failover: Option<RunnerFailover<'a>>,
+}
+
+/// Host-supplied isolated task worktree configuration (FT-04a): the
+/// controlled location outside the checkout and the checkout base commit.
+#[derive(Debug, Clone, Copy)]
+pub struct WorktreeConfig<'a> {
+    pub location_root: &'a Path,
+    pub base_commit: &'a str,
 }
 
 /// Fixed-key serializable result of one runner invocation.
@@ -1013,6 +1028,9 @@ fn outcome_journal_state(
     if let Some(state) = settled_journal_state(&own) {
         return Some(state);
     }
+    if let Some(state) = attempt_patch_state(orch, request, task.attempt) {
+        return Some(state);
+    }
     if task.attempt > 1
         && handover_attempt(orch, request, task)
             .ok()
@@ -1020,7 +1038,10 @@ fn outcome_journal_state(
             .is_some()
     {
         let source = attempt_journal_states(orch, request, task.attempt - 1);
-        return settled_journal_state(&source);
+        if let Some(state) = settled_journal_state(&source) {
+            return Some(state);
+        }
+        return attempt_patch_state(orch, request, task.attempt - 1);
     }
     None
 }
@@ -1066,6 +1087,64 @@ fn read_call_idem_key(request: &RunnerRequest<'_>, attempt: u32, index: u32) -> 
     } else {
         format!("{base}:{}", durable_call_id(index))
     }
+}
+
+/// Fixed journal key of the single patch effect of one attempt (FT-04a).
+fn patch_idem_key(request: &RunnerRequest<'_>, attempt: u32) -> String {
+    format!(
+        "{}:{}:attempt{}:{}",
+        request.project_id, request.task_id, attempt, APPLY_REPOSITORY_PATCH_TOOL
+    )
+}
+
+/// Fixed journal payload of the patch effect of one attempt.
+fn patch_payload(request: &RunnerRequest<'_>) -> Value {
+    json!({"project": request.project_id, "report": request.report})
+}
+
+/// File edit of one validated patch file for the existing file-change gate.
+fn patch_edit(file: &WorkspacePatchFile) -> crate::FileEdit<'_> {
+    match file.kind {
+        WorkspacePatchKind::Create => {
+            crate::FileEdit::Create(file.content.as_deref().unwrap_or_default().as_bytes())
+        }
+        WorkspacePatchKind::Replace => {
+            crate::FileEdit::Replace(file.content.as_deref().unwrap_or_default().as_bytes())
+        }
+        WorkspacePatchKind::Delete => crate::FileEdit::Delete,
+    }
+}
+
+/// Error label of one orchestrator or storage failure of the patch precheck
+/// and apply paths.
+fn change_label(error: &OrchestratorError) -> &'static str {
+    error.label()
+}
+
+fn storage_change_label(error: &StorageError) -> &'static str {
+    match error {
+        StorageError::FileChange(label) | StorageError::Emergency(label) => label,
+        StorageError::StaleLease { .. } => "stale_lease",
+        StorageError::LeaseExpired { .. } => "lease_expired",
+        StorageError::LeaseNotFound { .. } => "lease_not_found",
+        StorageError::VersionConflict { .. } => "version_conflict",
+        StorageError::TaskNotFound { .. } => "task_not_found",
+        StorageError::ProjectMismatch { .. } => "project_mismatch",
+        _ => "storage_error",
+    }
+}
+
+/// Journal state of the patch row of one attempt, if present.
+fn attempt_patch_state(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    attempt: u32,
+) -> Option<&'static str> {
+    orch.database()
+        .get_journal(&patch_idem_key(request, attempt))
+        .ok()
+        .filter(|entry| entry.project_id == request.project_id && entry.task_id == request.task_id)
+        .map(|entry| entry.state.as_str())
 }
 
 /// Per-call journal payload of read call `index`: the FT-01 payload for slot 1
@@ -1137,6 +1216,12 @@ enum Phase {
     ContinueRepository {
         reads: Vec<RetainedRepositoryRead>,
     },
+    /// Confirmed or reconciled patch receipt resumes the continuation provider
+    /// turn from the retained bounded patch result without a new dispatch or
+    /// apply.
+    ContinuePatch {
+        patch: RepositoryPatchOutcome,
+    },
     Finalize {
         citation: Citation,
         checkpoint_version: u32,
@@ -1144,11 +1229,12 @@ enum Phase {
 }
 
 /// Continuation provider turn of the resumed read exchange: the report
-/// citation path (`Continue`) or the retained repository read
-/// (`ContinueRepository`).
+/// citation path (`Continue`), the retained repository read
+/// (`ContinueRepository`) or the retained worktree patch (`ContinuePatch`).
 enum Continuation {
     Report(Citation),
     Repository(Vec<RetainedRepositoryRead>),
+    Patch(RepositoryPatchOutcome),
 }
 
 enum ResumeCheck {
@@ -1554,6 +1640,102 @@ fn resume_check(
         return Ok(ResumeCheck::Phase(phase));
     }
     let entries = attempt_entries(orch, request, task.attempt)?;
+    if let Ok(entry) = orch
+        .database()
+        .get_journal(&patch_idem_key(request, task.attempt))
+    {
+        if entry.project_id != request.project_id || entry.task_id != request.task_id {
+            return Err(RunnerError::Storage(StorageError::JournalConflict {
+                idem_key: patch_idem_key(request, task.attempt),
+            }));
+        }
+        match entry.state {
+            JournalState::Dispatched => {
+                return Ok(ResumeCheck::Phase(Phase::ReconcileUnconfirmed {
+                    idem_key: patch_idem_key(request, task.attempt),
+                }));
+            }
+            JournalState::Uncertain => {
+                let task = if task.status != TaskStatus::Reconciling {
+                    orch.database_mut().require_reconciliation(
+                        request.project_id,
+                        request.task_id,
+                        task.version,
+                        "reconciliation_required",
+                        clock,
+                        redactor,
+                    )?
+                } else {
+                    task.clone()
+                };
+                return Ok(ResumeCheck::Outcome(reconciliation_outcome(
+                    request,
+                    &task,
+                    "uncertain",
+                )));
+            }
+            JournalState::Rejected | JournalState::Compensated => {
+                let mut out = RunnerOutcome::base(request);
+                out.outcome = "failed";
+                out.reason = Some("journal_conflict".to_string());
+                out.status = Some(task.status.as_str().to_string());
+                out.task_version = Some(task.version);
+                out.journal_state = Some(entry.state.as_str());
+                return Ok(ResumeCheck::Outcome(out));
+            }
+            JournalState::Prepared => {
+                if entry.payload.get("project").and_then(Value::as_str) != Some(request.project_id)
+                    || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+                {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                }
+                return Ok(ResumeCheck::Phase(Phase::Fresh));
+            }
+            JournalState::Confirmed | JournalState::Reconciled => {
+                if !entries.is_empty() {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                }
+                let Some(receipt) = entry.receipt.as_ref() else {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                };
+                let Some(value) = receipt.get("repository_patch") else {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                };
+                let patch: RepositoryPatchOutcome = serde_json::from_value(value.clone())
+                    .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
+                if !patch.is_valid()
+                    || !entry
+                        .payload
+                        .get("project")
+                        .and_then(Value::as_str)
+                        .is_some_and(|project| project == request.project_id)
+                    || entry.payload.get("report").and_then(Value::as_str) != Some(request.report)
+                {
+                    return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+                }
+                let checkpoint = orch
+                    .database()
+                    .latest_checkpoint_version(request.project_id, request.task_id)?
+                    .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+                let progress_ok = checkpoint
+                    .state
+                    .get("progress")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items.iter().any(|item| item == "repository_patch")
+                            && items.iter().any(|item| item == "patch_applied")
+                            && items.iter().any(|item| item == PATCH_CALL_ID)
+                    });
+                if !progress_ok {
+                    return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+                }
+                if checkpoint.state.get("goal").and_then(Value::as_str) != Some(request.goal) {
+                    return Err(RunnerError::InvalidInput("resume_goal_mismatch"));
+                }
+                return Ok(ResumeCheck::Phase(Phase::ContinuePatch { patch }));
+            }
+        }
+    }
     if entries.is_empty() {
         return Ok(ResumeCheck::Phase(fork_phase(request, orch)?));
     }
@@ -1745,10 +1927,15 @@ fn journal_confirmed(orch: &Orchestrator, request: &RunnerRequest<'_>, attempt: 
             JournalState::Confirmed | JournalState::Reconciled
         )
     });
-    own || orch
-        .database()
-        .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))
-        .is_ok_and(|receipt| receipt.is_some())
+    let patch = matches!(
+        attempt_patch_state(orch, request, attempt),
+        Some("confirmed" | "reconciled")
+    );
+    own || patch
+        || orch
+            .database()
+            .fork_family_receipt(request.project_id, request.task_id, &read_payload(request))
+            .is_ok_and(|receipt| receipt.is_some())
 }
 
 fn read_payload(request: &RunnerRequest<'_>) -> Value {
@@ -1891,6 +2078,23 @@ pub fn run_next_task_with_approvals(
     redactor: &dyn PayloadRedactor,
     approvals: Option<&ApprovalStore>,
 ) -> Result<RunnerOutcome, RunnerError> {
+    run_next_task_with_worktree(orch, request, job, clock, redactor, approvals, None)
+}
+
+/// Runs one runner invocation with an optional host-supplied isolated task
+/// worktree configuration (FT-04a). `None` is byte-identical to
+/// `run_next_task_with_approvals`; `Some` allocates the per-task Git worktree
+/// on a fresh attempt and offers the gated multi-file patch tool.
+#[allow(clippy::too_many_arguments)]
+pub fn run_next_task_with_worktree(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    job: ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    approvals: Option<&ApprovalStore>,
+    worktree: Option<&WorktreeConfig<'_>>,
+) -> Result<RunnerOutcome, RunnerError> {
     let injection = match &request.provider_auth {
         RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
         | RunnerProviderAuth::BrokerHttps { transport, .. } => transport.quota_injection(),
@@ -1899,7 +2103,7 @@ pub fn run_next_task_with_approvals(
     if let Some(injection) = &injection {
         injection.reset();
     }
-    let mut outcome = run_invocation(orch, request, job, clock, redactor, approvals)?;
+    let mut outcome = run_invocation(orch, request, job, clock, redactor, approvals, worktree)?;
     if let Some(injection) = &injection
         && injection.fired()
     {
@@ -1919,6 +2123,7 @@ fn run_invocation(
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
     approvals: Option<&ApprovalStore>,
+    worktree: Option<&WorktreeConfig<'_>>,
 ) -> Result<RunnerOutcome, RunnerError> {
     validate_request(request)?;
     if redaction_would_change(redactor, &json!({"goal": request.goal})) {
@@ -2090,6 +2295,7 @@ fn run_invocation(
             phase,
             &failover_scheduled,
             approvals,
+            worktree,
         );
         if result.is_err()
             && let Ok(current) = current_task(orch, request.project_id, request.task_id)
@@ -2155,12 +2361,17 @@ fn run_claimed(
     phase: Phase,
     failover_scheduled: &Cell<bool>,
     approvals: Option<&ApprovalStore>,
+    worktree: Option<&WorktreeConfig<'_>>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let proof = LeaseProof {
         owner: &claimed.lease.owner,
         lease_epoch: claimed.lease.lease_epoch,
     };
-    let idem_key = read_idem_key(request, claimed.attempt.attempt_number);
+    let idem_key = match &phase {
+        Phase::ContinuePatch { .. } => patch_idem_key(request, claimed.attempt.attempt_number),
+        Phase::ReconcileUnconfirmed { idem_key } => idem_key.clone(),
+        _ => read_idem_key(request, claimed.attempt.attempt_number),
+    };
     let mut out = RunnerOutcome::base(request);
     out.lease_epoch = Some(proof.lease_epoch);
     match phase {
@@ -2187,6 +2398,7 @@ fn run_claimed(
                 failover_scheduled,
                 approvals,
                 claimed,
+                worktree,
             )
         }
         Phase::ReconcileUnconfirmed { idem_key } => {
@@ -2212,6 +2424,18 @@ fn run_claimed(
             proof,
             idem_key,
             Continuation::Repository(reads),
+            out,
+            failover_scheduled,
+            claimed,
+        ),
+        Phase::ContinuePatch { patch } => run_continuation_phase(
+            orch,
+            request,
+            clock,
+            redactor,
+            proof,
+            idem_key,
+            Continuation::Patch(patch),
             out,
             failover_scheduled,
             claimed,
@@ -2350,6 +2574,7 @@ fn run_fresh(
     failover_scheduled: &Cell<bool>,
     shared_approvals: Option<&ApprovalStore>,
     claimed: &ClaimedTask,
+    worktree: Option<&WorktreeConfig<'_>>,
 ) -> Result<RunnerOutcome, RunnerError> {
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_FRESH_STEPS, None)? {
         return block_at_safe_point(
@@ -2540,11 +2765,32 @@ fn run_fresh(
         }
         Err(error) => return Err(RunnerError::Orchestrator(error)),
     }
+    let attempt_number_for_worktree = claimed.attempt.attempt_number;
+    let worktree_root: Option<PathBuf> = match worktree {
+        Some(config) => match allocate_task_worktree(
+            request.project_root,
+            config.location_root,
+            request.project_id,
+            request.task_id,
+            attempt_number_for_worktree,
+            config.base_commit,
+        ) {
+            Ok(allocation) => Some(allocation.root),
+            Err(label) => {
+                out.checkpoints = saved_checkpoints.get();
+                out.checkpoint_version = saved_checkpoint_version.get();
+                return finish_failed(orch, request, label, proof, out, clock, redactor, &idem_key);
+            }
+        },
+        None => None,
+    };
     let policy = PolicyEngine::new();
 
     let dispatched = Cell::new(false);
     let confirmed = Cell::new(false);
     let repository_confirmed = Cell::new(false);
+    let patch_confirmed = Cell::new(false);
+    let patch_dispatched = Cell::new(false);
     let calls = Cell::new(0u32);
     let current_call = Cell::new(0u32);
     let dispatched_unconfirmed = Cell::new(false);
@@ -2621,6 +2867,8 @@ fn run_fresh(
     let dispatched_ref = &dispatched;
     let confirmed_ref = &confirmed;
     let repository_confirmed_ref = &repository_confirmed;
+    let patch_confirmed_ref = &patch_confirmed;
+    let patch_dispatched_ref = &patch_dispatched;
     let calls_ref = &calls;
     let current_call_ref = &current_call;
     let dispatched_unconfirmed_ref = &dispatched_unconfirmed;
@@ -2808,6 +3056,229 @@ fn run_fresh(
         }
     };
 
+    let patch_precheck = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        let worktree_root = worktree_root.clone();
+        move |files: &[WorkspacePatchFile]| -> Result<(), &'static str> {
+            let orch = orch_cell.borrow_mut();
+            let root = worktree_root.as_ref().ok_or("patch_unavailable")?;
+            let version = current_task(&orch, project_id, task_id)
+                .map_err(|_| "storage_error")?
+                .version;
+            let steps = SAFE_POINT_FRESH_STEPS;
+            let scope = crate::FileChangeScope {
+                project_id,
+                task_id,
+                expected_version: version,
+                proof: Some(proof),
+                steps: &steps,
+            };
+            orch.database()
+                .check_file_change_scope(&scope, gate_clock.as_ref())
+                .map_err(|error| storage_change_label(&error))?;
+            for (index, file) in files.iter().enumerate() {
+                if let Some(content) = &file.content
+                    && redaction_would_change(
+                        redactor,
+                        &json!({"repository_patch_content": content}),
+                    )
+                {
+                    return Err("redaction_failed");
+                }
+                let change_id =
+                    patch_change_id(project_id, task_id, attempt_number, index, &file.path);
+                let preview = orch
+                    .preview_file_change(
+                        root,
+                        &scope,
+                        &change_id,
+                        &file.path,
+                        patch_edit(file),
+                        gate_clock.as_ref(),
+                        redactor,
+                    )
+                    .map_err(|error| change_label(&error))?;
+                if preview.impact_wait {
+                    return Err("file_change_impact_wait");
+                }
+            }
+            Ok(())
+        }
+    };
+    let patch_gate = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        move || -> Result<(), &'static str> {
+            let mut orch = orch_cell.borrow_mut();
+            match safe_point_label(
+                &orch,
+                request,
+                &SAFE_POINT_FRESH_STEPS,
+                Some(approval_id_ref),
+            ) {
+                Ok(None) => {}
+                Ok(Some(label)) => {
+                    gate_failure_ref.set(Some(label));
+                    return Err(label);
+                }
+                Err(_) => {
+                    gate_failure_ref.set(Some("storage_error"));
+                    return Err("storage_error");
+                }
+            }
+            if orch
+                .heartbeat(
+                    project_id,
+                    task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                gate_failure_ref.set(Some("lease_lost"));
+                return Err("lease_lost");
+            }
+            let payload = patch_payload(request);
+            if redaction_would_change(redactor, &payload) {
+                gate_failure_ref.set(Some("redaction_failed"));
+                return Err("redaction_failed");
+            }
+            let call_key = patch_idem_key(request, attempt_number);
+            let effect = NewEffect {
+                project_id,
+                task_id,
+                idem_key: &call_key,
+                effect_id: &call_key,
+                payload: &payload,
+            };
+            if orch
+                .database_mut()
+                .prepare_effect(&effect, gate_clock.as_ref(), redactor)
+                .is_err()
+            {
+                gate_failure_ref.set(Some("journal_prepare_failed"));
+                return Err("journal_prepare_failed");
+            }
+            match orch
+                .database_mut()
+                .try_mark_dispatched(&call_key, gate_clock.as_ref(), redactor)
+            {
+                Ok(Some(_)) => {
+                    dispatched_ref.set(true);
+                    dispatched_unconfirmed_ref.set(true);
+                    patch_dispatched_ref.set(true);
+                    Ok(())
+                }
+                Ok(None) => {
+                    gate_failure_ref.set(Some("journal_conflict"));
+                    Err("journal_conflict")
+                }
+                Err(_) => {
+                    gate_failure_ref.set(Some("journal_dispatch_failed"));
+                    Err("journal_dispatch_failed")
+                }
+            }
+        }
+    };
+    let patch_apply = {
+        let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
+        let worktree_root = worktree_root.clone();
+        move |files: &[WorkspacePatchFile]| -> Result<RepositoryPatchOutcome, &'static str> {
+            let mut orch = orch_cell.borrow_mut();
+            let root = worktree_root.as_ref().ok_or("patch_unavailable")?;
+            if orch
+                .heartbeat(
+                    project_id,
+                    task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                return Err("lease_lost");
+            }
+            let version = current_task(&orch, project_id, task_id)
+                .map_err(|_| "storage_error")?
+                .version;
+            let steps = SAFE_POINT_FRESH_STEPS;
+            let scope = crate::FileChangeScope {
+                project_id,
+                task_id,
+                expected_version: version,
+                proof: Some(proof),
+                steps: &steps,
+            };
+            let mut changes = Vec::new();
+            let mut paths = Vec::new();
+            for (index, file) in files.iter().enumerate() {
+                let change_id =
+                    patch_change_id(project_id, task_id, attempt_number, index, &file.path);
+                let change = orch
+                    .apply_file_change(
+                        root,
+                        &scope,
+                        &change_id,
+                        &file.path,
+                        patch_edit(file),
+                        gate_clock.as_ref(),
+                        redactor,
+                    )
+                    .map_err(|error| change_label(&error))?;
+                changes.push(RepositoryPatchChange {
+                    path: file.path.clone(),
+                    kind: file.kind,
+                    change_id: change.change_id,
+                });
+                paths.push(file.path.clone());
+            }
+            let diff = bounded_worktree_diff(root, &paths, redactor, MAX_WORKTREE_DIFF_BYTES)?;
+            let outcome = RepositoryPatchOutcome {
+                changes,
+                diff: diff.diff,
+                truncated: diff.truncated,
+            };
+            let receipt = json!({"repository_patch": &outcome});
+            if redaction_would_change(redactor, &receipt) {
+                return Err("redaction_failed");
+            }
+            let mut draft =
+                CheckpointDraft::minimal(2, goal, "answer from the applied repository patch");
+            draft.progress = vec![
+                "repository_patch".into(),
+                "patch_applied".into(),
+                PATCH_CALL_ID.into(),
+            ];
+            draft.verification = vec!["patch_applied".into()];
+            draft.external_effects = vec![APPLY_REPOSITORY_PATCH_TOOL.into()];
+            match orch.checkpoint(project_id, task_id, &draft, gate_clock.as_ref(), redactor) {
+                Ok(saved) => {
+                    saved_checkpoints_ref.set(saved_checkpoints_ref.get() + 1);
+                    saved_checkpoint_version_ref.set(Some(saved.version));
+                }
+                Err(_) => return Err("checkpoint_failed"),
+            }
+            let call_key = patch_idem_key(request, attempt_number);
+            match orch.database_mut().confirm_effect(
+                &call_key,
+                &receipt,
+                gate_clock.as_ref(),
+                redactor,
+            ) {
+                Ok(_) => {
+                    confirmed_ref.set(true);
+                    patch_confirmed_ref.set(true);
+                    dispatched_unconfirmed_ref.set(false);
+                    Ok(outcome)
+                }
+                Err(_) => Err("journal_confirm_failed"),
+            }
+        }
+    };
+
     let continuation_gate = {
         let orch_cell = &orch_cell;
         let gate_clock = gate_clock.clone();
@@ -2854,18 +3325,42 @@ fn run_fresh(
         active,
         vec![Message::new(Role::User, request.goal)],
     );
-    let result = run_repository_read_loop(
-        initial_request,
-        &policy,
-        controls,
-        Path::new(&project_root),
-        Box::new(repository_read),
-        provider,
-        job,
-        || false,
-    );
+    let result = if let Some(root) = worktree_root.as_ref() {
+        let tools = WorktreeTools {
+            root: root.as_path(),
+            patch_precheck: Box::new(patch_precheck),
+            patch_gate: Box::new(patch_gate),
+            patch_apply: Box::new(patch_apply),
+        };
+        run_worktree_patch_loop(
+            initial_request,
+            &policy,
+            controls,
+            root.as_path(),
+            Box::new(repository_read),
+            tools,
+            provider,
+            job,
+            || false,
+        )
+    } else {
+        run_repository_read_loop(
+            initial_request,
+            &policy,
+            controls,
+            Path::new(&project_root),
+            Box::new(repository_read),
+            provider,
+            job,
+            || false,
+        )
+    };
 
-    let outcome_key = read_call_idem_key(request, attempt_number, current_call.get().max(1));
+    let outcome_key = if patch_dispatched.get() {
+        patch_idem_key(request, attempt_number)
+    } else {
+        read_call_idem_key(request, attempt_number, current_call.get().max(1))
+    };
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
     out.usage_unrecorded_label = usage_unrecorded_label.get();
@@ -2958,7 +3453,9 @@ fn run_fresh(
                 &outcome_key,
             );
         }
-        let confirmed_read = if repository_confirmed.get() {
+        let confirmed_read = if patch_confirmed.get() {
+            ConfirmedRead::Patch
+        } else if repository_confirmed.get() {
             ConfirmedRead::Repository {
                 last_call: current_call.get().max(1),
             }
@@ -3246,6 +3743,7 @@ fn run_continue(
                 .map(|retained| durable_call_index(&retained.call_id))
                 .unwrap_or(1),
         },
+        Continuation::Patch(_) => ConfirmedRead::Patch,
     };
     if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_CONTINUE_STEPS, None)? {
         return block_at_safe_point(
@@ -3373,6 +3871,9 @@ fn run_continue(
         }
         Continuation::Repository(reads) => {
             run_repository_reads_continuation(request_message, reads, provider, || false)
+        }
+        Continuation::Patch(patch) => {
+            run_repository_patch_continuation(request_message, patch, provider, || false)
         }
     };
     out.provider_turns = provider_turns.get();
@@ -4186,6 +4687,15 @@ fn finish_completed(
             ];
             draft.verification = vec!["path_confined".into()];
             draft.external_effects = vec![READ_REPOSITORY_FILE_TOOL.into()];
+        }
+        ConfirmedRead::Patch => {
+            draft.progress = vec![
+                "repository_patch".into(),
+                "patch_applied".into(),
+                PATCH_CALL_ID.into(),
+            ];
+            draft.verification = vec!["patch_applied".into()];
+            draft.external_effects = vec![APPLY_REPOSITORY_PATCH_TOOL.into()];
         }
     }
     let completion_checkpoint = orch.checkpoint(
