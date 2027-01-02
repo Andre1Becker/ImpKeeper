@@ -179,6 +179,7 @@ pub fn classify_error(kind: ErrorKind) -> Option<FailureClass> {
         ErrorKind::InvalidRequest => Some(FailureClass::InvalidInput),
         ErrorKind::RateLimited => Some(FailureClass::Throttling),
         ErrorKind::QuotaExhausted => Some(FailureClass::Quota),
+        ErrorKind::ContextOverflow => Some(FailureClass::InvalidInput),
         ErrorKind::Disconnected | ErrorKind::Timeout => Some(FailureClass::Network),
         ErrorKind::ServerError => Some(FailureClass::Outage),
         ErrorKind::Malformed => Some(FailureClass::MalformedResponse),

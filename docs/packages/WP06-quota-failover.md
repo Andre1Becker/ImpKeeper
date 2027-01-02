@@ -9,5 +9,6 @@
 - [Objective, scope and budget](details/WP06-scope.md)
 - [Acceptance tests](details/WP06-checks.md)
 - [Slice history; Result](evidence/WP06/records-01.md)
+- [FT-03 successive provider limits, multi-handover and handover context (accepted partial, fixture evidence; runner contract 45, provider contract 9; implementation `50ac50e6`, CI run 53330203313)](evidence/WP06/records-03.md)
 - [Plan-quota probe reading recording (beta C4, recorded in WP03)](evidence/WP03/records-02.md#slice--opt-in-plan-quota-probe-and-reading-classification-beta-c4)
 - [Evidence by topic](evidence/WP06-quota-failover-slices.md)

@@ -269,7 +269,7 @@ fn runner_cargo_offline_build_corrects_failing_build_and_keeps_socket_denial() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 44);
+    assert_eq!(out.json["contract_version"], 45);
     assert_eq!(out.json["outcome"], "completed", "{:?}", out.json);
     assert_eq!(out.json["status"], "completed");
     assert_eq!(out.json["reason"], Value::Null);
@@ -448,7 +448,7 @@ fn restart_after_confirmed_cargo_command_replays_syntest01_without_rerunning() {
         second.stdout, second.stderr
     );
     assert_outcome_keys(&second.stdout, &second.json);
-    assert_eq!(second.json["contract_version"], 44);
+    assert_eq!(second.json["contract_version"], 45);
     assert_eq!(second.json["outcome"], "completed", "{:?}", second.json);
     assert_eq!(second.json["answer"], ANSWER);
     assert_eq!(second.json["provider_turns"], 1);
@@ -627,7 +627,7 @@ fn runner_cargo_command_obeys_the_tool_dispatch_deadline() {
     let started = Instant::now();
     let out = run_cli(&args);
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 44);
+    assert_eq!(out.json["contract_version"], 45);
     assert_eq!(out.json["outcome"], "failed", "{:?}", out.json);
     assert_eq!(out.json["reason"], "toolchain_timeout");
     assert_eq!(out.json["status"], "reconciling");

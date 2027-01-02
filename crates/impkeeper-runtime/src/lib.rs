@@ -60,10 +60,10 @@ pub const REPORT_AFTER_READ: &str = "report_after_read";
 pub const TOOL_RESULT_TOO_LARGE: &str = "tool_result_too_large";
 /// Fixed per-attempt token budget of the multi-read loop (sum of reported
 /// provider token usage; unreported usage counts zero).
-pub const MAX_TOOL_LOOP_TOKENS: u64 = 16_384;
+pub const MAX_TOOL_LOOP_TOKENS: u64 = impkeeper_core::TOOL_LOOP_TOKEN_BUDGET;
 /// Fixed per-attempt cost budget of the multi-read loop in micro-units of the
 /// provider-reported cost estimate (unreported cost counts zero).
-pub const MAX_TOOL_LOOP_COST_MICROS: u64 = 50_000;
+pub const MAX_TOOL_LOOP_COST_MICROS: u64 = impkeeper_core::TOOL_LOOP_COST_BUDGET_MICROS;
 /// Largest assistant text per model turn.
 pub const MAX_MODEL_TEXT_BYTES: usize = 4096;
 /// Largest model-facing tool result text of one repository read.
@@ -443,6 +443,11 @@ pub struct DispatchControls<'a> {
     /// Absolute unix-second deadline for the single tool dispatch.
     pub deadline: Option<i64>,
     pub clock: Option<&'a dyn Clock>,
+    /// Remaining provider-reported token budget of this attempt carried by the
+    /// trusted host (`None` = unlimited). `Some(0)` is over budget: every tool
+    /// policy evaluation receives `budget_exhausted = true` and refuses
+    /// `budget_exhausted` before any read, spawn, gate or journal row.
+    pub budget_remaining: Option<u64>,
 }
 
 struct CancelState {
@@ -2058,6 +2063,15 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
             if dispatches >= max_turns {
                 return Err(Failure::deny(TOOL_TURN_LIMIT));
             }
+            // Real remaining budget of this tool call: the fixed token/cost
+            // loop budget plus the host-supplied remaining token budget minus
+            // accumulated turn usage (FT-03). The policy receives the computed
+            // value so an over-budget call refuses `budget_exhausted` before
+            // any path check, precheck, gate, read, spawn or journal row.
+            let budget_exhausted = used.exhausted()
+                || controls
+                    .budget_remaining
+                    .is_some_and(|remaining| remaining <= used.tokens);
             match turn {
                 ToolCallTurn::Report(ToolTurn {
                     target_project,
@@ -2079,7 +2093,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         target_project,
                         isolation_required: controls.isolation_required,
                         isolation_satisfied: controls.isolation_satisfied,
-                        budget_exhausted: false,
+                        budget_exhausted,
                         untrusted_context: None,
                     });
                     match decision {
@@ -2213,7 +2227,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         target_project: request.project_id.clone(),
                         isolation_required: controls.isolation_required,
                         isolation_satisfied: controls.isolation_satisfied,
-                        budget_exhausted: false,
+                        budget_exhausted,
                         untrusted_context: None,
                     });
                     match decision {
@@ -2337,7 +2351,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         target_project: request.project_id.clone(),
                         isolation_required: controls.isolation_required,
                         isolation_satisfied: controls.isolation_satisfied,
-                        budget_exhausted: false,
+                        budget_exhausted,
                         untrusted_context: None,
                     });
                     match decision {
@@ -2452,7 +2466,7 @@ fn run_tool_loop<'a, I: IntoIterator<Item = NormalizedEvent>>(
                         target_project: request.project_id.clone(),
                         isolation_required: controls.isolation_required,
                         isolation_satisfied: controls.isolation_satisfied,
-                        budget_exhausted: false,
+                        budget_exhausted,
                         untrusted_context: None,
                     });
                     match decision {
@@ -3245,6 +3259,7 @@ mod repository_tool_tests {
             continuation_gate: None,
             deadline: None,
             clock: None,
+            budget_remaining: None,
         }
     }
 
@@ -3847,6 +3862,7 @@ mod multi_read_tool_tests {
             continuation_gate: None,
             deadline: None,
             clock: None,
+            budget_remaining: None,
         }
     }
 
@@ -4077,6 +4093,75 @@ mod multi_read_tool_tests {
         assert_eq!(result.answer.as_deref(), Some("Read under budget."));
         assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
         assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+
+    #[test]
+    fn tool_loop_budget_remaining_refuses_via_policy_before_gate_with_positive_control() {
+        let project = TempProject::new();
+        project.write("a.txt", b"BUDGET_REMAINING_CANARY");
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", json!({"path": "a.txt"}), None),
+            text_turn("unused"),
+        ]);
+        let gate_calls = Arc::new(AtomicU32::new(0));
+        let gate_counter = gate_calls.clone();
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let mut exhausted = controls();
+        exhausted.budget_remaining = Some(0);
+        exhausted.dispatch_gate = Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            exhausted,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::ToolDenied);
+        assert_eq!(result.denial_reason, Some("budget_exhausted"));
+        assert_eq!(gate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        let rendered = serde_json::to_string(&result).expect("result json");
+        assert!(!rendered.contains("BUDGET_REMAINING_CANARY"));
+
+        // Positive control: remaining budget above usage dispatches once.
+        let (turns, seen) = scripted(vec![
+            tool_turn("c1", json!({"path": "a.txt"}), None),
+            text_turn("Read under remaining budget."),
+        ]);
+        let hook_calls = Arc::new(AtomicU32::new(0));
+        let hook_counter = hook_calls.clone();
+        let mut within = controls();
+        within.budget_remaining = Some(1);
+        let result = run_repository_read_loop(
+            request(),
+            &PolicyEngine::new(),
+            within,
+            &project.root,
+            Box::new(move |_: &RepositoryRead| {
+                hook_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            provider(turns, seen.clone()),
+            empty_job(),
+            || false,
+        );
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("Read under remaining budget.")
+        );
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -4727,6 +4812,7 @@ mod worktree_patch_tests {
             })),
             deadline: None,
             clock: None,
+            budget_remaining: None,
         };
         let tools = WorktreeTools {
             root,
@@ -5073,6 +5159,7 @@ mod worktree_patch_tests {
             continuation_gate: None,
             deadline: None,
             clock: None,
+            budget_remaining: None,
         };
         let result = run_worktree_patch_loop(
             request(),

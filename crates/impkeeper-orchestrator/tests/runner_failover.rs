@@ -1971,18 +1971,20 @@ fn quota_failure_on_handover_target_does_not_switch_again() {
     )
     .expect("run handover attempt");
 
-    // The one-switch guard keeps the pre-existing waiting behavior on the
-    // handover target: no second failover decision, no new handover.
+    // Multiple handovers are allowed; when the only configured route is the
+    // handover target that just failed, no candidate remains and the task
+    // parks in the durable exhausted wait with no second handover.
     assert_eq!(outcome.outcome, "waiting");
     assert_eq!(outcome.status.as_deref(), Some("waiting"));
     assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
-    assert_eq!(outcome.reason.as_deref(), Some("quota_exhausted"));
+    assert_eq!(outcome.reason.as_deref(), Some("quota_wait_exhausted"));
     assert_eq!(outcome.journal_state, Some("confirmed"));
     assert_eq!(server_b.request_count(), 1);
     let decisions = orch
         .list_failover_decisions(PROJECT, TASK)
         .expect("decisions");
     assert_eq!(decisions.len(), 1);
+    assert!(decisions[0].selected_provider.is_some());
     assert_eq!(
         orch.list_handovers(PROJECT, TASK).expect("handovers").len(),
         1
@@ -4365,7 +4367,7 @@ fn resumed_handover_continuation_records_compression_once_and_never_loops() {
         assert_eq!(outcome.status.as_deref(), Some("waiting"), "run {run}");
         assert_eq!(
             outcome.reason.as_deref(),
-            Some("quota_exhausted"),
+            Some("quota_wait_exhausted"),
             "run {run}"
         );
         assert_eq!(outcome.wait_reason.as_deref(), Some("quota"), "run {run}");

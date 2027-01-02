@@ -155,6 +155,264 @@ pub(crate) struct SnapshotBuildInput<'a> {
     pub semantic_entries: &'a [ContextEntryDraft<'a>],
 }
 
+/// Adds one builder-owned entry after the strict non-empty/512-character
+/// non-control fail-closed check: over-length content is refused
+/// `handover_context` instead of being silently truncated (FT-03).
+fn push_builder_entry(
+    entries: &mut Vec<ContextEntry>,
+    kind: &'static str,
+    content: &str,
+) -> Result<(), StorageError> {
+    validate_text("handover_context", content, MAX_CONTEXT_ENTRY_CHARS)?;
+    entries.push(ContextEntry {
+        kind: kind.into(),
+        content: content.to_string(),
+    });
+    Ok(())
+}
+
+/// Sums durable provider-reported token and reported-cost usage of one task
+/// from its `cost_evidence_recorded` events. Returns `(records, tokens,
+/// cost_micros)`; a malformed payload fails closed.
+pub(crate) fn task_loop_usage(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<(u64, u64, u64), StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json FROM events
+         WHERE project_id = ?1 AND task_id = ?2 AND type = ?3
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            project_id,
+            task_id,
+            EventType::CostEvidenceRecorded.as_str()
+        ],
+        |row| row.get::<_, String>(0),
+    )?;
+    let mut records = 0u64;
+    let mut tokens = 0u64;
+    let mut cost_micros = 0u64;
+    for row in rows {
+        let payload_json = row?;
+        let payload = crate::telemetry::parse_payload(&payload_json)?;
+        records = records.saturating_add(1);
+        if payload.token_label != impkeeper_core::quota::TelemetryLabel::Unknown {
+            let sum = |value: Option<u64>| value.unwrap_or(0);
+            tokens = tokens.saturating_add(
+                sum(payload.input_tokens)
+                    .saturating_add(sum(payload.output_tokens))
+                    .saturating_add(sum(payload.reasoning_tokens))
+                    .saturating_add(sum(payload.cache_read_tokens))
+                    .saturating_add(sum(payload.cache_write_tokens)),
+            );
+        }
+        if payload.cost_label != impkeeper_core::quota::TelemetryLabel::Unknown {
+            cost_micros = cost_micros.saturating_add(payload.cost_micros.unwrap_or(0));
+        }
+    }
+    Ok((records, tokens, cost_micros))
+}
+
+fn append_durable_context_entries(
+    tx: &rusqlite::Connection,
+    entries: &mut Vec<ContextEntry>,
+    input: &SnapshotBuildInput<'_>,
+) -> Result<(), StorageError> {
+    // Prefer the most recent referenced-or-earlier checkpoint that carries
+    // progress or pending work: a fresh handover attempt saves an empty step-1
+    // checkpoint that must not discard the plan/pending context of the earlier
+    // confirmed attempt across multiple handovers (FT-03).
+    let mut history = tx.prepare(
+        "SELECT version, state_json FROM checkpoint_history
+         WHERE project_id = ?1 AND task_id = ?2 AND version <= ?3
+         ORDER BY version DESC LIMIT 16",
+    )?;
+    let states = history
+        .query_map(
+            params![
+                input.project_id,
+                input.task_id,
+                i64::from(input.checkpoint_version)
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let list_of = |state: &Value, key: &str| -> String {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default()
+    };
+    let mut plan_found: Option<(u32, String, String)> = None;
+    let mut pending_found: Option<String> = None;
+    for (version, state_json) in &states {
+        let Ok(state) = serde_json::from_str::<Value>(state_json) else {
+            continue;
+        };
+        if plan_found.is_none() {
+            let progress = list_of(&state, "progress");
+            if !progress.is_empty() {
+                let next_step = state
+                    .get("next_step")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                plan_found = Some((
+                    u32::try_from(*version).unwrap_or(input.checkpoint_version),
+                    progress,
+                    next_step,
+                ));
+            }
+        }
+        if pending_found.is_none() {
+            let remaining_work = list_of(&state, "remaining_work");
+            let pending_approvals = list_of(&state, "pending_approvals");
+            if !remaining_work.is_empty() || !pending_approvals.is_empty() {
+                pending_found = Some(format!(
+                    "remaining_work={remaining_work};pending_approvals={pending_approvals}"
+                ));
+            }
+        }
+        if plan_found.is_some() && pending_found.is_some() {
+            break;
+        }
+    }
+    if let Some((version, progress, next_step)) = plan_found {
+        push_builder_entry(
+            entries,
+            "plan",
+            &format!("checkpoint={version};progress={progress};next_step={next_step}"),
+        )?;
+    }
+    if let Some(pending) = pending_found {
+        push_builder_entry(entries, "pending_work", &pending)?;
+    }
+    let mut stmt = tx.prepare(
+        "SELECT idem_key, state, receipt_json FROM journal
+         WHERE project_id = ?1 AND task_id = ?2
+           AND state IN ('confirmed', 'reconciled') AND receipt_json IS NOT NULL
+         ORDER BY idem_key ASC",
+    )?;
+    let receipts = stmt
+        .query_map(params![input.project_id, input.task_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (idem_key, state, receipt_json) in receipts {
+        let receipt: Value = serde_json::from_str(&receipt_json)
+            .map_err(|_| StorageError::Handover("handover_context"))?;
+        if let Some(patch) = receipt.get("repository_patch") {
+            let changes = patch
+                .get("changes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            push_builder_entry(
+                entries,
+                "tool_receipt",
+                &format!(
+                    "idem={idem_key};tool=apply_repository_patch;state={state};changes={}",
+                    changes.len()
+                ),
+            )?;
+            let paths = changes
+                .iter()
+                .filter_map(|change| {
+                    Some(format!(
+                        "{}:{}:{}",
+                        change.get("path")?.as_str()?,
+                        change.get("kind")?.as_str()?,
+                        change.get("change_id")?.as_str()?
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            let diff_bytes = patch
+                .get("diff")
+                .and_then(Value::as_str)
+                .map_or(0, str::len);
+            let truncated = patch
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            push_builder_entry(
+                entries,
+                "diff_reference",
+                &format!(
+                    "idem={idem_key};changes={};paths={paths};diff_bytes={diff_bytes};truncated={truncated}",
+                    changes.len()
+                ),
+            )?;
+        } else if let Some(cargo) = receipt.get("cargo_command") {
+            let command = cargo.get("command").and_then(Value::as_str).unwrap_or("");
+            let status = cargo.get("status").and_then(Value::as_str).unwrap_or("");
+            let exit_code = cargo.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
+            let diagnostics_bytes = cargo
+                .get("diagnostics_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let diagnostics_truncated = cargo
+                .get("diagnostics_truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            push_builder_entry(
+                entries,
+                "tool_receipt",
+                &format!(
+                    "idem={idem_key};tool=run_cargo_command;state={state};command={command};status={status}"
+                ),
+            )?;
+            push_builder_entry(
+                entries,
+                "test_result",
+                &format!(
+                    "idem={idem_key};command={command};status={status};exit_code={exit_code};diagnostics_bytes={diagnostics_bytes};diagnostics_truncated={diagnostics_truncated}"
+                ),
+            )?;
+        } else if receipt.get("repository_read").is_some() {
+            push_builder_entry(
+                entries,
+                "tool_receipt",
+                &format!("idem={idem_key};tool=read_repository_file;state={state}"),
+            )?;
+        } else if receipt.get("report").is_some() {
+            push_builder_entry(
+                entries,
+                "tool_receipt",
+                &format!("idem={idem_key};tool=read_test_report;state={state}"),
+            )?;
+        }
+    }
+    let (records, tokens, cost_micros) = task_loop_usage(tx, input.project_id, input.task_id)?;
+    if records > 0 {
+        let tokens_remaining = impkeeper_core::TOOL_LOOP_TOKEN_BUDGET.saturating_sub(tokens);
+        let cost_remaining =
+            impkeeper_core::TOOL_LOOP_COST_BUDGET_MICROS.saturating_sub(cost_micros);
+        push_builder_entry(
+            entries,
+            "remaining_budget",
+            &format!(
+                "tokens_used={tokens};tokens_remaining={tokens_remaining};cost_micros_used={cost_micros};cost_micros_remaining={cost_remaining};source=durable_cost_evidence"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 fn build_snapshot_entries(
     tx: &rusqlite::Connection,
     task: &crate::db::Task,
@@ -232,6 +490,7 @@ fn build_snapshot_entries(
             content,
         });
     }
+    append_durable_context_entries(tx, &mut entries, input)?;
     for entry in input.semantic_entries {
         push_caller_entry(&mut entries, &mut caller_kinds, entry, true)?;
     }
@@ -649,6 +908,19 @@ impl Database {
         })
     }
 
+    /// Durable provider-reported token and reported-cost usage of one task
+    /// from its `cost_evidence_recorded` events, as `(tokens, cost_micros)`.
+    /// Read-only; used by the runner to derive the real remaining tool-loop
+    /// budget carried by `DispatchControls` and the handover snapshot.
+    pub fn task_loop_budget_usage(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<(u64, u64), StorageError> {
+        let (_, tokens, cost_micros) = task_loop_usage(&self.conn, project_id, task_id)?;
+        Ok((tokens, cost_micros))
+    }
+
     /// Read-only continuation after an authorized provider/model switch: reads
     /// the latest recorded handover, verifies the requested target route and
     /// the reference-only handover attempt, then returns the stored canonical
@@ -730,5 +1002,25 @@ impl Database {
             entries: snapshot.entries,
             loss_notes: snapshot.loss_notes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_entry_length_bound_fails_closed_instead_of_truncating() {
+        let mut entries = Vec::new();
+        let exact = "a".repeat(MAX_CONTEXT_ENTRY_CHARS);
+        push_builder_entry(&mut entries, "plan", &exact).expect("exactly 512 characters accepted");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content.chars().count(), MAX_CONTEXT_ENTRY_CHARS);
+        let over = "a".repeat(MAX_CONTEXT_ENTRY_CHARS + 1);
+        assert!(matches!(
+            push_builder_entry(&mut entries, "plan", &over),
+            Err(StorageError::Handover("handover_context"))
+        ));
+        assert_eq!(entries.len(), 1, "no truncated entry is pushed");
     }
 }

@@ -30,6 +30,13 @@ pub const DB_SCHEMA_VERSION: u32 = 51;
 /// context-engine, checkpoint drift/stagnation, named-resource lease and
 /// per-task impact-budget and result-arbitration contract.
 pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 62;
+/// Shared fixed per-attempt token budget of the runner tool loop (sum of
+/// reported provider usage; unreported usage counts zero). Mirrored by
+/// `impkeeper_runtime::MAX_TOOL_LOOP_TOKENS` and the handover snapshot builder.
+pub const TOOL_LOOP_TOKEN_BUDGET: u64 = 16_384;
+/// Shared fixed per-attempt cost budget of the runner tool loop in micro-units
+/// of the reported provider cost estimate (unreported cost counts zero).
+pub const TOOL_LOOP_COST_BUDGET_MICROS: u64 = 50_000;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 7;
 /// Version of the WP08 project knowledge and memory contract.

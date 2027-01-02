@@ -2482,6 +2482,15 @@ pub fn classify_error_code(
         ErrorKind::QuotaExhausted
     } else if matches!(
         lower.as_str(),
+        "context_length_exceeded"
+            | "context_overflow"
+            | "maximum_context_length_exceeded"
+            | "input_too_long"
+            | "prompt_too_long"
+    ) {
+        ErrorKind::ContextOverflow
+    } else if matches!(
+        lower.as_str(),
         "permission_error"
             | "account_deactivated"
             | "api_key_revoked"
@@ -2545,6 +2554,8 @@ pub fn classify_error_code(
     } else {
         None
     };
+    // Context overflow carries neither a retry delay nor an authoritative
+    // reset: it is a fixed invalid-input refusal, not a quota wait.
     NormalizedEvent::error(kind, retry_after_s, reset_at)
 }
 
